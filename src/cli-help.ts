@@ -83,6 +83,10 @@ Options:
   --mcp-config <path>               MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
   --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)`,
     feishu: `Usage: onlyloops feishu <command> [options]
+  First run: onlyloops feishu up (background) or start (foreground) in a terminal.
+  Follow setup, DM the bot the printed code, then choose access. No IDs or chats.json needed.
+
+  ids                               Find your open_id and a private or group chat_id without granting access
   profile [list]                    Show profiles and the saved selection
   profile use <name>                Switch to a saved profile
   profile use -                     Return to the previous profile
@@ -107,9 +111,9 @@ Startup options for up, install and start
   --chats-file <path>               Default ~/.onlyloops/chats.json
   --no-native-cot                   Use progress cards instead of native CoT messages in all chats
   --mentions-file <path>            Persist per-chat mention names and aliases (default in memory)
-  --allow-chat <chatId>             Repeatable. Restrict to these chats
-  --allow-user <actorId>            Repeatable. Restrict to these operators
-Both filters must match when supplied together. Without filters only wired chats are accepted.`,
+  --allow-chat <oc_...>             Repeatable. Alone, allows everyone in these chats
+  --allow-user <ou_...>             Repeatable. Alone, allows these senders across chats
+Both filters must match when supplied together. Without filters, use wired chats or pair interactively if none exist.`,
     daemon: `Usage: onlyloops daemon [--port N | --socket PATH] [options]
 
 Start the local HTTP JSON-RPC + SSE daemon control plane (exposes sessions.*, peers.*, and mcp.* RPCs).

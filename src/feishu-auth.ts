@@ -23,7 +23,7 @@ class MissingProfile extends Error {}
 
 export function checkBot(profile: string, run = (args: string[]) => spawnSync("lark-cli", args, {
   encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"],
-})) {
+}), onName?: (name: string) => void) {
   const name = `'${profile.replaceAll("'", "'\\''")}'`;
   const config = run(["config", "show", "--profile", profile]);
   if ((config.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new MissingCli();
@@ -41,7 +41,11 @@ export function checkBot(profile: string, run = (args: string[]) => spawnSync("l
     try { body = JSON.parse(result.stdout); } catch { /* Never echo raw API output. */ }
     if (body?.ok === true || body?.code === 0) {
       const id = body.data?.open_id ?? body.data?.bot?.open_id ?? body.bot?.open_id;
-      if (typeof id === "string" && id.trim()) return [id.trim()];
+      if (typeof id === "string" && id.trim()) {
+        const appName = body.data?.app_name ?? body.data?.bot?.app_name ?? body.bot?.app_name;
+        if (typeof appName === "string" && appName.trim() && !/[\x00-\x1f\x7f]/.test(appName)) onName?.(appName.trim());
+        return [id.trim()];
+      }
       throw new Error("Bot API returned no open_id. Update lark-cli with npm install -g @larksuite/cli@latest and retry.");
     }
   }
@@ -81,8 +85,8 @@ export async function withCli<T>(action: () => T, prompt?: Prompt): Promise<T> {
   }
 }
 
-export async function setupBot(profile: string, prompt?: Prompt) {
-  try { return await withCli(() => checkBot(profile), prompt); } catch (error) {
+export async function setupBot(profile: string, prompt?: Prompt, onName?: (name: string) => void) {
+  try { return await withCli(() => checkBot(profile, undefined, onName), prompt); } catch (error) {
     if (!(error instanceof MissingProfile) || !prompt) throw error;
     console.error(`Opening lark-cli setup for profile ${profile}. Choose a new or existing Feishu app.`);
     const result = spawnSync("lark-cli", ["config", "init", "--name", profile], { stdio: "inherit", timeout: 600000 });
@@ -91,7 +95,7 @@ export async function setupBot(profile: string, prompt?: Prompt) {
       const reason = (result.error as NodeJS.ErrnoException | undefined)?.code ?? result.signal ?? result.status;
       throw new Error(`Bot setup failed (${reason}).`);
     }
-    try { return checkBot(profile); } catch (retry) {
+    try { return checkBot(profile, undefined, onName); } catch (retry) {
       if (retry instanceof MissingProfile) throw new Error(`No configuration saved for profile ${profile}.`);
       throw retry;
     }

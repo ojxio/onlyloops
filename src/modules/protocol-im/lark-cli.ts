@@ -261,6 +261,7 @@ export interface LarkCliEventHandlers {
   handleCardCallback(payload: unknown): unknown;
 }
 export interface LarkCliEventOptions {
+  messagesOnly?: boolean;
   profile?: string;
   botIds?: string[];
   spawn?: (command: string, args: string[]) => ChildProcessWithoutNullStreams;
@@ -285,6 +286,7 @@ export class LarkCliEventSource {
     const report = this.options.onError ?? console.error;
     try {
       for (const key of ["im.message.receive_v1", "card.action.trigger"]) {
+        if (this.options.messagesOnly && key === "card.action.trigger") continue;
         const child = (this.options.spawn ?? spawn)("lark-cli", ["event", "consume", key, "--as", "bot", ...profileArgs(this.options.profile)]);
         const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
         this.consumers.set(child, () => { lines.close(); child.stdin.end(); child.kill(); });
@@ -293,7 +295,7 @@ export class LarkCliEventSource {
         child.stderr.setEncoding("utf8").on("data", chunk => {
           diagnostic = (diagnostic + chunk).slice(-2000);
           if (this.consumers.has(child) && !readyFired && this.options.onReady) {
-            for (const errLine of String(chunk).split(/\r?\n/)) {
+            for (const errLine of diagnostic.split(/\r?\n/)) {
               if (errLine.includes("[event] ready")) {
                 readyFired = true;
                 try { this.options.onReady(key, errLine.trim()); } catch (err) { report(err); }

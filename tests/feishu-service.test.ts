@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -170,4 +170,45 @@ it("times out without bootstrapping if launchd never unloads the agent", async (
   await vi.advanceTimersByTimeAsync(10000);
   await result;
   expect(run.mock.calls.some(([, args]) => args[0] === "bootstrap")).toBe(false);
+});
+
+it.runIf(process.platform === "linux").each(["1", "2", ""])('handles private pairing choice "%s" before installing the service', async choice => {
+  const service = servicePaths("test", "linux", home);
+  writeFileSync(path.join(home, "systemctl"), '#!/bin/sh\necho "$@" >> "$HOME/calls"\n', { mode: 0o700 });
+  writeFileSync(path.join(home, "lark-cli"), `#!/bin/sh
+if [ "$1" = event ]; then
+  echo "[event] ready" >&2
+  while [ ! -s "$HOME/code" ]; do sleep 0.02; done
+  printf '{"chat_id":"oc_dm","chat_type":"p2p","sender_type":"user","sender_id":"ou_me","message_id":"om_one","message_type":"text","content":"%s"}\\n' "$(cat "$HOME/code")"
+  read -r line
+else
+  echo '{"code":0,"bot":{"open_id":"ou_self","app_name":"Test Bot"}}'
+fi\n`, { mode: 0o700 });
+  const child = spawn(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=process.stderr.isTTY=true",
+    "dist/cli.js", "feishu", "up", "--profile=test"], {
+    env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, OPENAI_API_KEY: "offline-test" }, timeout: 8000,
+  });
+  let output = "", answered = false;
+  child.stderr.setEncoding("utf8").on("data", data => {
+    output += data;
+    const code = output.match(/onlyloops-[a-f0-9]{16}/)?.[0];
+    if (code && !existsSync(path.join(home, "code"))) writeFileSync(path.join(home, "code"), code);
+    if (!answered && output.includes("[Enter] Cancel")) {
+      answered = true;
+      child.stdin.write(choice + "\n");
+    }
+  });
+  const status = await new Promise(resolve => child.once("close", resolve));
+  expect(status, output).toBe(choice ? 0 : 1);
+  expect(output).toContain("Test Bot");
+  if (!choice) {
+    expect(output).toContain("pairing cancelled");
+    expect(existsSync(service.file)).toBe(false);
+    expect(existsSync(path.join(home, "calls"))).toBe(false);
+    return;
+  }
+  const config = readFileSync(service.file, "utf8");
+  expect(config).toContain("--allow-user=ou_me");
+  expect(config.includes("--allow-chat=oc_dm")).toBe(choice === "1");
+  expect(config).not.toContain(readFileSync(path.join(home, "code"), "utf8"));
 });

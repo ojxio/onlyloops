@@ -154,14 +154,18 @@ Supports `initialize`, `session/new`, `session/load`, `session/prompt`, `session
 
 ### 2. Native Feishu Bot (Background Service)
 
-Run a native Feishu bot with Schema 2.0 progress cards, command approval cards, and `systemd --user` / `launchd` background supervision:
+After configuring a model with `onlyloops login`, run one command in a terminal:
 
 ```bash
-onlyloops feishu auth --profile my-bot
-onlyloops feishu profile
-onlyloops feishu doctor --profile my-bot
-onlyloops feishu up --profile my-bot --allow-user <open_id>
+onlyloops feishu up       # Background service (systemd --user or launchd)
+# Or run onlyloops feishu start for the current foreground session.
 ```
+
+1. Follow the setup prompts to select or create an app. In the [Feishu developer console](https://open.feishu.cn/app), enable the bot and include yourself in its availability range. Under Events & Callbacks, choose long connections, add the `im.message.receive_v1` event and the `card.action.trigger` callback. Grant the required message permissions, including `im:message.p2p_msg:readonly` and `im:message:send_as_bot`. Publish the version and wait for approval if needed.
+2. With no filters or wired chats, send the displayed one-time code to the bot **in a private chat** within five minutes. If publication took longer, rerun the command. Choose `1` for only you in this DM or `2` for only you across chats. Enter cancels. `up` saves the filters in the service configuration. Use `restart` to reuse them. `start` keeps them for this run only.
+3. Send a new message and try a card button to check both subscriptions. `auth` and `doctor` verify bot API access only.
+
+To find IDs without starting a service, run `onlyloops feishu ids` with the same `--profile`. DM the code or add the bot to a group and @mention it followed by the code (requires group mention permission). The terminal shows the sender's app-specific `open_id` (`ou_...`) and that conversation's `chat_id` (`oc_...`). The app ID (`cli_...`) and bot's own open ID are separate. For unattended startup, pass both `--allow-user ou_... --allow-chat oc_...` to restrict by sender and chat. `--allow-user` alone applies across chats. `--allow-chat` alone allows everyone in that chat. Explicit flags override `chats.json` bindings.
 
 For a missing profile, `auth` opens the native setup menu to create an app or configure an existing one. If `lark-cli` is missing, confirm installation under `~/.onlyloops/lark-cli`. OnlyLoops finds it on later runs without shell changes or sudo. Switch profiles with `onlyloops feishu profile use my-bot` and switch back with `onlyloops feishu profile use -`.
 

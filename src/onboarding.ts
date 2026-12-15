@@ -159,5 +159,5 @@ export async function onboard(mode: Mode, cwd = process.cwd()) {
       }
     } finally { rl.close(); }
   }
-  if (init) console.log("Next steps\n  onlyloops\n  onlyloops acp\n  onlyloops feishu start --profile <name>");
+  if (init) console.log("Next steps\n  onlyloops\n  onlyloops acp\n  onlyloops feishu start");
 }
