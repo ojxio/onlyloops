@@ -1,3 +1,4 @@
+import { AGENT_PLAN_URL } from "./agent-plan.js";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -478,6 +479,15 @@ export function buildPiAlignedProviders(params: BuildPiProvidersParams): Provide
   };
 
   const results: ProviderConfig[] = [];
+  const plan = authData["agent-plan"];
+  if (includeBuiltinsFromAuth && plan?.type === "agent_plan") {
+    byEffectiveId.delete("agent-plan");
+    results.push({
+      id: "agent-plan", name: "Agent Plan", source: "onlyloops", api: "openai-chat",
+      baseUrl: AGENT_PLAN_URL, authMode: "oauth", authProviderId: "agent-plan",
+      models: plan.models, defaultModel: plan.models[0]?.id, priority: basePriority,
+    });
+  }
   for (const { effectiveId, rawConfigId, cfg, builtin } of byEffectiveId.values()) {
     const effectiveProviderId = effectiveId;
     const { authProviderId, authEntry } = resolveAuthBinding(effectiveId, rawConfigId, builtin);

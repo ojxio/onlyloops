@@ -1,3 +1,4 @@
+import { isNativeAgentPlan } from "./agent-plan.js";
 import type { ProviderConfig, RouteTarget } from "../../core/types.js";
 import { canonicalizeProviderId } from "./builtin-providers.js";
 
@@ -43,7 +44,7 @@ export class ProviderRouter {
           return previous;
         }
         const next = availableProviders.find(
-          (p) => !failedProviderIds.has(p.id) && (p.apiKey || p.authMode === "none"),
+          (p) => !failedProviderIds.has(p.id) && (p.apiKey || p.authMode === "none" || isNativeAgentPlan(p)),
         );
         if (!next) return undefined;
         return { provider: next, model: next.defaultModel ?? next.models[0]?.id ?? "gpt-5" };
@@ -67,10 +68,10 @@ export class ProviderRouter {
 
   setProviders(providers: ProviderConfig[]): void {
     this.providers = [...providers].sort((a, b) => b.priority - a.priority);
-    const validIds = new Set(this.providers.map((p) => p.id));
     for (const [sid, target] of this.stickyBySession.entries()) {
       const updated = this.providers.find((p) => p.id === target.provider.id);
-      if (!updated || !validIds.has(target.provider.id)) {
+      if (!updated || isNativeAgentPlan(updated) !== isNativeAgentPlan(target.provider) ||
+          (updated.id === "agent-plan" && !updated.models.some(model => model.id === target.model))) {
         this.stickyBySession.delete(sid);
       } else {
         this.stickyBySession.set(sid, { ...target, provider: updated });
@@ -221,7 +222,7 @@ function inferExpectedApis(model: string): Array<ProviderConfig["api"]> | undefi
 
 function hasUsableAuth(p: ProviderConfig): boolean {
   return Boolean(
-    p.oauth?.codexLoginFile || (p.apiKey && p.apiKey.length > 0) ||
+    isNativeAgentPlan(p) || p.oauth?.codexLoginFile || (p.apiKey && p.apiKey.length > 0) ||
       (p.apiKeyConfig && p.apiKeyConfig.length > 0) ||
       p.authMode === "none" ||
       (p.headers && Object.entries(p.headers).some(([k, v]) => /auth|api-?key|token/i.test(k) && v.trim().length > 0)) ||

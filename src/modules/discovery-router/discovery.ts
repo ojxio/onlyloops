@@ -1,3 +1,4 @@
+import { isNativeAgentPlan } from "./agent-plan.js";
 import os from "node:os";
 import type { ProviderApi, ProviderConfig } from "../../core/types.js";
 import {
@@ -82,6 +83,7 @@ export function sanitizeProviders(providers: ProviderConfig[]): SanitizedProvide
     baseUrl: p.baseUrl,
     authMode: p.authMode,
     hasCredential: Boolean(
+      isNativeAgentPlan(p) ||
       p.oauth?.codexLoginFile || (p.apiKey && p.apiKey.length > 0) ||
         (p.apiKeyConfig && p.apiKeyConfig.length > 0) ||
         hasAuthHeader(p.headers) ||

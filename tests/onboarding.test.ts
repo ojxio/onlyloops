@@ -245,29 +245,144 @@ it("links Codex only by consent and uses the current account for GPT without per
   expect(turn("gpt-5.4").stderr).toContain("official Codex Responses endpoint");
 });
 
-it("runs the selected Agent Plan login helpers before discovery and preserves other providers", async () => {
-  const log = path.join(home, "commands");
-  for (const name of ["account-cli", "magpie"]) {
-    fs.writeFileSync(path.join(home, name), `#!/bin/sh\necho "${name} $*" >> "$HOME/commands"\n`, {mode:0o700});
-  }
+function installAgentPlan(ids: string[] = ["test"]) {
+  const dir = path.join(home, "providers", "agent-plan", "dist");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "index.js");
+  fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}');
+  fs.writeFileSync(file, `
+    import fs from "node:fs";
+    import path from "node:path";
+    const record = value => fs.appendFileSync(path.join(process.env.HOME, "events"), value + "\\n");
+    record("load");
+    export async function AgentPlanPlugin() {
+      return {
+        auth: {
+          methods: [{ type: "oauth", async authorize() {
+            record("authorize");
+            if (process.env.FAIL_AUTH) throw new Error("fixture-key");
+            return { method: "auto", callback: async () => ({ type: "success", key: "local" }) };
+          }}],
+          async loader(getAuth) {
+            if ((await getAuth()).key !== "local") throw new Error("missing account");
+            return { async fetch(url, init) {
+              const request = new Request(url, init);
+              const body = await request.json();
+              if (request.headers.has("authorization") || !body.stream || !body.tools.length) throw new Error("bad request");
+              record(body.model);
+              const event = process.env.FAIL_STREAM ? { error: "fixture-key" } : { choices: [{delta: {content: "direct reply"}, finish_reason: "stop"}] };
+              return new Response("data: " + JSON.stringify(event) + "\\n\\ndata: [DONE]\\n\\n", {
+                headers: {"content-type": "text/event-stream"},
+              });
+            }};
+          },
+        },
+        provider: { id: "agent-plan", async models(_, {auth}) {
+          if (auth.key !== "local") throw new Error("missing login");
+          return ${JSON.stringify(ids)}.map(id => ({id, limit: {context: 9999}, headers: {key: "fixture-key"}}));
+        }},
+      };
+    }
+  `);
+  return file;
+}
+
+it.each(["p", "l"])("authorizes direct Agent Plan via %s alongside Codex with no gateway or Magpie", async method => {
+  const file = installAgentPlan(["old", "kept", "bad/model"]);
+  fs.writeFileSync(path.join(home, "account-cli"), '#!/bin/sh\necho "$*" >> "$HOME/events"\n', { mode: 0o700 });
+  fs.mkdirSync(path.join(home, ".codex"));
+  fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
+  const steps: [string, string][] = [["Choose sign-ins", space + down + space], ["Allow read-only reuse", "y"], ["Agent Plan method", method]];
+  if (method === "l") steps.push(["Account CLI executable", "account-cli"]);
+  steps.push(["Create starter catalog", "n"]);
+  const output = await interact(["init"], steps, { PATH: home });
+  expect(output).not.toMatch(/magpie|127\.0\.0\.1/i);
+  const events = path.join(home, "events");
+  expect(fs.readFileSync(events, "utf8")).toBe((method === "l" ? "auth login\n" : "") + "load\nauthorize\n");
+  const authStorePath = path.join(home, "auth.json");
+  const saved = fs.readFileSync(authStorePath, "utf8");
+  expect(saved).not.toContain("fixture-key");
+  expect(Object.keys(JSON.parse(saved)).sort()).toEqual(["agent-plan", "openai-codex"]);
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: home, env: { ...env(), PATH: home }, encoding: "utf8", timeout: 4000 });
+  const provider = discoverLocalProviders({ onlyloopsHome: home, env: {} }).find(p => p.id === "agent-plan")!;
+  expect(provider.models.map(m => m.id)).toEqual(["agent-plan/old", "agent-plan/kept"]);
+  expect(provider.models[0]?.contextWindow).toBe(9999);
+  expect(run("models", "list").stdout).toContain("agent-plan/kept");
+  const turn = run("--provider", "agent-plan", "-m", "agent-plan/kept", "-p", "hello");
+  expect(turn.stdout, turn.stderr).toContain("direct reply");
+  expect(fs.readFileSync(events, "utf8")).toMatch(/load\nkept\n$/);
+  fs.appendFileSync(file, "\n");
+  expect(run("--provider", "agent-plan", "-p", "hi").stderr).toContain("provider changed");
+  const settings = path.join(home, "settings.json");
+  fs.writeFileSync(settings, JSON.stringify({ defaultProvider: "agent-plan", defaultModel: "agent-plan/old" }));
+  installAgentPlan(["kept", "new"]);
+  await interact(["init"], [["Add or change", down + space], ["Agent Plan method", "p"], ["Replacement model (", "1"], ["Create starter catalog", "n"]]);
+  expect(JSON.parse(fs.readFileSync(settings, "utf8")).defaultModel).toBe("agent-plan/kept");
+  expect(run("-p", "test").stdout).toContain("direct reply");
+  expect(run("logout", "agent-plan").status).toBe(0);
+  expect(Object.keys(JSON.parse(fs.readFileSync(authStorePath, "utf8")))).toEqual(["openai-codex"]);
+  await expect(new HttpModelTransport({ authStorePath }).complete(provider, {
+    model: "agent-plan/kept", systemPrompt: "test", items: [], tools: [],
+  })).rejects.toThrow("authorization changed");
+}, 15000);
+
+it("loads the account provider only with consent and preserves a working link on failure", async () => {
+  const login = ["login", "agent-plan"];
+  const steps: [string, string][] = [["Agent Plan method", "p"]];
+  await interact(login, [...steps], {}, "Install the trusted Agent Plan provider");
+  installAgentPlan();
+  await interact(login, [["Agent Plan method", ""]], {}, "setup cancelled");
+  expect(fs.existsSync(path.join(home, "events"))).toBe(false);
+  await interact(login, [...steps]);
+  const auth = path.join(home, "auth.json");
+  const saved = fs.readFileSync(auth, "utf8");
+  await interact(login, [...steps], { FAIL_AUTH: "1" }, "authorization failed");
+  installAgentPlan([]);
+  await interact(login, [...steps], {}, "No usable Agent Plan models");
+  expect(fs.readFileSync(auth, "utf8")).toBe(saved);
+  expect(fs.existsSync(path.join(home, "models.json"))).toBe(false);
+});
+
+it("keeps Codex linked when the second account login fails", async () => {
+  installAgentPlan();
+  fs.mkdirSync(path.join(home, ".codex"));
+  fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
+  fs.writeFileSync(path.join(home, "account-cli"), "#!/bin/sh\nexit 7\n", { mode: 0o700 });
+  await interact(["init"], [["Choose sign-ins", space + down + space], ["Allow read-only reuse", "y"],
+    ["Agent Plan method", "l"], ["Account CLI executable", "account-cli"]], { PATH: home }, "account-cli login failed (7)");
+  expect(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8")))).toEqual(["openai-codex"]);
+  expect(fs.existsSync(path.join(home, "events"))).toBe(false);
+});
+
+it("requires consent to shadow a gateway and restores it on logout without editing models.json", async () => {
+  installAgentPlan();
   const file = path.join(home, "models.json");
-  const local = {baseUrl:"http://127.0.0.1:1234/v1",models:["test"]};
-  fs.writeFileSync(file, JSON.stringify({providers:{local}}));
-  const server = http.createServer((_, res) => res.end(JSON.stringify({data:[{id:"agent-plan/test"}]})));
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  try {
-    const addr = server.address();
-    if (!addr || typeof addr === "string") throw new Error("Missing port");
-    fs.mkdirSync(path.join(home, ".codex"));
-    fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
-    await interact(["init"], [["Add or change", space + down + space], ["Allow read-only reuse", "y"], ["Agent Plan method", "l"], ["Account CLI executable", "account-cli"]], {
-      PATH: home, ONLYLOOPS_AGENT_PLAN_PORT: String(addr.port),
-    });
-    expect(fs.readFileSync(log, "utf8")).toBe("account-cli auth login\nmagpie plugin login agent-plan\n");
-    expect(JSON.parse(fs.readFileSync(file,"utf8")).providers.local).toEqual(local);
-    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8")))).toEqual(["openai-codex"]);
-  } finally { server.close(); }
+  const baseUrl = "http://127.0.0.1:9876/v1";
+  const original = JSON.stringify({ providers: { "agent-plan": { baseUrl, models: ["agent-plan/existing"] } } });
+  fs.writeFileSync(file, original);
+  const steps = (choice: string): [string, string][] => [["Agent Plan method", "p"], ["Use the direct account", choice]];
+  await interact(["login", "agent-plan"], steps("n"), {}, "cancelled");
+  expect(fs.existsSync(path.join(home, "events"))).toBe(false);
+  await interact(["login", "agent-plan"], steps("y"));
+  const providers = () => discoverLocalProviders({ onlyloopsHome: home, env: {} });
+  expect(providers().map(p => p.defaultModel)).toEqual(["agent-plan/test"]);
+  expect(spawnSync(process.execPath, [cli, "logout", "agent-plan"], { cwd: home, env: env() }).status).toBe(0);
+  expect(providers().map(p => p.baseUrl)).toEqual([baseUrl]);
+  expect(fs.readFileSync(file, "utf8")).toBe(original);
+});
+
+it("uses direct Agent Plan automatically and rejects stream errors and unknown models", async () => {
+  installAgentPlan();
+  await interact(["login", "agent-plan"], [["Agent Plan method", "p"]]);
+  const run = (extra: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [cli, ...args, "-p", "hi"], {
+    cwd: home, env: { ...env(), ...extra }, timeout: 4000, encoding: "utf8",
+  });
+  expect(run({}).stdout).toContain("direct reply");
+  const failed = run({ FAIL_STREAM: "1" }, "--provider", "agent-plan");
+  expect(failed.status).toBe(1);
+  expect(failed.stderr).toContain("stream failed");
+  expect(failed.stderr).not.toContain("fixture-key");
+  expect(run({}, "--provider", "agent-plan", "-m", "missing").stderr).toContain("Unknown Agent Plan model");
 });
 
 it("does not link a declined Codex login", async () => {
@@ -290,13 +405,6 @@ it("does not link a declined Codex login", async () => {
   expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
 });
 
-it("does not save a gateway after a failed plugin login", async () => {
-  fs.writeFileSync(path.join(home, "magpie"), "#!/bin/sh\nexit 7\n", { mode: 0o700 });
-  await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan method", "p"]],
-    { PATH: home, ONLYLOOPS_AGENT_PLAN_PORT: "42532" }, "magpie login failed (7)");
-  expect(fs.existsSync(path.join(home, "models.json"))).toBe(false);
-});
-
 it("honors logout even when a running process has cached the linked provider", async () => {
   const authStorePath = path.join(home, "auth.json");
   fs.writeFileSync(authStorePath, JSON.stringify({
@@ -312,12 +420,7 @@ it("honors logout even when a running process has cached the linked provider", a
   })).rejects.toThrow("authorization changed");
 });
 
-const repeatCases = ["r", "p", "l"].flatMap(method => ["auto", "user"].map(scope => ({ method, scope })));
-repeatCases.push({ method: "r", scope: "canonical" }, { method: "r", scope: "legacy" }, { method: "r", scope: "both" });
-it.each(repeatCases)("checks Agent Plan auto via $method with $scope settings", async ({ method, scope }) => {
-  for (const name of ["account-cli", "magpie"]) {
-    fs.writeFileSync(path.join(home, name), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  }
+it.each(["auto", "user", "canonical", "legacy", "both"])("checks Agent Plan gateway with %s settings", async scope => {
   let ids = ["agent-plan/old", "agent-plan/kept"];
   const requested: string[] = [];
   const server = http.createServer(async (req, res) => {
@@ -354,9 +457,7 @@ it.each(repeatCases)("checks Agent Plan auto via $method with $scope settings", 
       : { defaultProvider: "agent-plan", defaultModel: "agent-plan/old", other: 42 }));
     const init = ["init", "--cwd", cwd];
     const steps = (): [string, string][] => {
-      const answers: [string, string][] = [["Add or change", down + space], ["Agent Plan method", method]];
-      if (method === "l") answers.push(["Account CLI executable", "account-cli"]);
-      return answers;
+      return [["Add or change", down + space], ["Agent Plan method", "r"]];
     };
     ids = ["agent-plan/new", "agent-plan/kept"];
     const repair = steps();

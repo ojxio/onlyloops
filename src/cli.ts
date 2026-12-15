@@ -15,9 +15,8 @@ import {
   loginCommand,
   logoutCommand,
   modelsCommand,
-  runInteractiveLogin,
 } from "./modules/discovery-router/cli.js";
-import { inspectRuntime, onboard, requireProvider } from "./onboarding.js";
+import { inspectRuntime, loginAgentPlan, loginInRepl, onboard, requireProvider } from "./onboarding.js";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -76,6 +75,10 @@ async function main(): Promise<void> {
   if (parsed.command === "mcp") return mcpCommand(parsed.positionals, parsed.flags);
   if (parsed.command === "skill") return skillCommand(parsed.positionals, parsed.flags);
   if (parsed.command === "login") {
+    if (parsed.positionals[0] === "agent-plan" && !parsed.flags.help && !parsed.flags.list) {
+      if (process.argv.length !== 4) throw new Error("Usage: onlyloops login agent-plan");
+      return loginAgentPlan();
+    }
     if (process.argv.length === 3 && process.stdin.isTTY && process.stdout.isTTY) return onboard("login");
     return loginCommand(parsed.positionals, parsed.flags);
   }
@@ -636,10 +639,8 @@ async function main(): Promise<void> {
       }
       if (input === "/login" || input.startsWith("/login ")) {
         try {
-          const arg = input.slice(6).trim() || undefined;
-          const res = await runInteractiveLogin({ providerArg: arg, rl });
+          await loginInRepl(input.slice(6).trim() || undefined, rl);
           discoveryRouter.router.setProviders(discoverLocalProviders());
-          console.log(`Saved ${res.credentialType} credential for "${res.providerId}" (providers reloaded)`);
         } catch (err) {
           console.error(`[login:error] ${err instanceof Error ? err.message : String(err)}`);
         }

@@ -130,7 +130,8 @@ Options:
 Check the runtime and providers, sign in and optionally create ~/.onlyloops/models.json.
 Move with the arrow keys, toggle with Space and confirm with Enter. Esc cancels.
 Choose Codex to authorize reuse of a local Codex login or sign in separately.
-Choose Agent Plan to sign in or reuse a local account or gateway through Magpie.
+Choose Agent Plan to use your account directly or reuse an existing gateway.
+Run onlyloops login agent-plan to authorize the local account provider.
 Set ONLYLOOPS_AGENT_PLAN_PORT to change the loopback port (default 42532, 0 disables discovery).`,
     login: `Usage: onlyloops login [provider] [--method oauth|device|api-key] [--api-key <val> | --key-stdin] [--enterprise-domain <host>] [--no-browser] [--list] [--json]
 

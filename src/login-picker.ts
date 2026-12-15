@@ -9,7 +9,7 @@ export function selectLogins(detected: boolean, optional: boolean): Promise<Opti
   const raw = Boolean(input.isRaw), flowing = input.readableFlowing;
   const color = !process.env.NO_COLOR && process.env.TERM !== "dumb" && process.env.FORCE_COLOR !== "0";
   const selected = new Set<Option>();
-  const hints = [detected ? "Codex CLI detected" : "ChatGPT", "Magpie", "OAuth or API key"];
+  const hints = [detected ? "Codex CLI detected" : "ChatGPT", "Direct account or gateway", "OAuth or API key"];
   const title = optional ? "Add or change a login" : "Choose sign-ins";
   let focus = 0, height = 0;
   let message = "";

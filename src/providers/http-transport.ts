@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { isNativeAgentPlan, agentPlanFetch } from "../modules/discovery-router/agent-plan.js";
 import { CODEX_URL, readCodexLogin } from "../modules/discovery-router/codex-login.js";
 import type {
   BashToolCall,
@@ -123,6 +125,28 @@ export class HttpModelTransport implements ModelTransport {
     provider: ProviderConfig,
     request: ModelTurnRequest,
   ): Promise<ModelTurnResponse> {
+    if (isNativeAgentPlan(provider)) {
+      const authPath = this.authStorePath;
+      const link = authPath && readAuthStoreFile(authPath)[provider.id];
+      if (!authPath || !link || link.type !== "agent_plan") {
+        throw new Error("Agent Plan authorization changed. Run onlyloops login agent-plan.");
+      }
+      const model = request.model.replace(/^agent-plan\//, "");
+      if (!link.models.some(item => item.id === `agent-plan/${model}`)) {
+        throw new Error("Unknown Agent Plan model. Run onlyloops login agent-plan to refresh the model list.");
+      }
+      request.signal?.throwIfAborted();
+      const send = await agentPlanFetch(authPath, link);
+      return this.completeOpenAIChat(provider, request, (url, init) => {
+        // A logout or relink can complete during driver loading or retry backoff.
+        if (!isDeepStrictEqual(readAuthStoreFile(authPath)[provider.id], link)) {
+          throw new ProviderRequestError("Agent Plan authorization changed. Run onlyloops login agent-plan.", {
+            providerId: provider.id, retryable: false,
+          });
+        }
+        return send(url, init);
+      }, model);
+    }
     if (provider.oauth?.codexLoginFile) {
       const target = this.materializeRequestConfig(provider, request);
       if (provider.id !== "openai-codex" || target.provider.api !== "openai-responses" || target.provider.baseUrl !== CODEX_URL) {
@@ -382,10 +406,12 @@ export class HttpModelTransport implements ModelTransport {
   private async completeOpenAIChat(
     provider: ProviderConfig,
     request: ModelTurnRequest,
+    send: typeof fetch = fetch,
+    model = request.model,
   ): Promise<ModelTurnResponse> {
     const url = joinEndpoint(provider.baseUrl, "/chat/completions");
     const body: Record<string, unknown> = {
-      model: request.model,
+      model,
       messages: transcriptToChatMessages(request.systemPrompt, request.items),
       tools: request.tools.map((t) => ({
         type: "function",
@@ -403,7 +429,9 @@ export class HttpModelTransport implements ModelTransport {
       provider.apiKey ? { authorization: `Bearer ${provider.apiKey}` } : undefined,
     );
 
-    const res = await fetchChecked(url, { method: "POST", headers, body: JSON.stringify(body), signal: request.signal }, provider.id, this.maxRetries, this.retryBaseDelayMs);
+    const res = await fetchWithRetries(url, {
+      method: "POST", headers, body: JSON.stringify(body), signal: request.signal,
+    }, provider.id, this.maxRetries, this.retryBaseDelayMs, res => res, send);
     if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) {
       return parseOpenAIChatObject((await res.json()) as Record<string, unknown>, provider.id, request.model);
     }
@@ -413,10 +441,28 @@ export class HttpModelTransport implements ModelTransport {
     const toolAcc = new Map<number, { id: string; name: string; args: string }>();
     const usage: UsageMetrics = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
 
+    const native = isNativeAgentPlan(provider);
+    const streamError = () => new ProviderRequestError("Agent Plan stream failed before completion.", {
+      providerId: provider.id, retryable: false,
+    });
+    let terminal = false;
+    if (native && !res.body) throw streamError();
     for await (const ev of iterateSse(res.body!)) {
-      if (!ev.data || ev.data === "[DONE]") continue;
+      if (native && ev.event === "error") throw streamError();
+      if (!ev.data) continue;
+      if (ev.data.trim() === "[DONE]") {
+        if (native) {
+          terminal = true;
+          break;
+        }
+        continue;
+      }
       let chunk: Record<string, unknown>;
-      try { chunk = JSON.parse(ev.data) as Record<string, unknown>; } catch { continue; }
+      try { chunk = JSON.parse(ev.data) as Record<string, unknown>; } catch {
+        if (native) throw streamError();
+        continue;
+      }
+      if (native && (!chunk || typeof chunk !== "object" || chunk.error)) throw streamError();
       if (chunk.usage && typeof chunk.usage === "object") {
         const u = chunk.usage as Record<string, unknown>;
         const details = u.prompt_tokens_details as Record<string, unknown> | undefined;
@@ -429,6 +475,11 @@ export class HttpModelTransport implements ModelTransport {
       }
       const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
       const choice0 = choices[0] as Record<string, unknown> | undefined;
+      if (native && choice0?.finish_reason != null) {
+        if (typeof choice0.finish_reason !== "string" ||
+            !["stop", "length", "tool_calls", "function_call"].includes(choice0.finish_reason)) throw streamError();
+        terminal = true;
+      }
       if (choice0?.finish_reason === "length") hitMaxTokens = true;
       const delta = choice0?.delta as Record<string, unknown> | undefined;
       if (!delta) continue;
@@ -453,6 +504,7 @@ export class HttpModelTransport implements ModelTransport {
       }
     }
 
+    if (native && !terminal) throw streamError();
     const toolCalls = [...toolAcc.values()]
       .filter((tc) => tc.name === "bash")
       .map((tc) => parseBashToolCall(tc.id, tc.args));
@@ -717,7 +769,7 @@ async function* iterateSse(stream: ReadableStream<Uint8Array>, responsesProvider
       buffer = lines.pop() ?? "";
       for (const line of lines) {
         if (line === "") {
-          if (dataLines.length > 0) {
+          if (dataLines.length > 0 || currentEvent === "error") {
             yield { event: currentEvent, data: dataLines.join("\n") };
             dataLines = [];
           }
@@ -729,10 +781,10 @@ async function* iterateSse(stream: ReadableStream<Uint8Array>, responsesProvider
         else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
       }
     }
-    if (dataLines.length > 0) yield { event: currentEvent, data: dataLines.join("\n") };
+    if (dataLines.length > 0 || currentEvent === "error") yield { event: currentEvent, data: dataLines.join("\n") };
   } finally {
     // A terminal event or early failure may leave an HTTP body open.
-    if (responsesProviderId) void reader.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

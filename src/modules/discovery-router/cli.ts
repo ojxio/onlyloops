@@ -1,3 +1,4 @@
+import { isNativeAgentPlan } from "./agent-plan.js";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -390,6 +391,7 @@ export async function loginCommand(
   if (flags.help) {
     console.log(`Usage:
   onlyloops login [provider] [--method oauth|device|api-key] [--api-key <val> | --key-stdin] [--enterprise-domain <host>] [--no-browser]
+  onlyloops login agent-plan              Link the local Agent Plan account provider
   onlyloops login --list [--json]
 
 With no arguments, choose one or more sign-ins with the arrow keys and Space.
@@ -414,6 +416,7 @@ Built-in OAuth providers: anthropic, openai-codex, openrouter, github-copilot.`)
     }
     for (const item of items) {
       const detail =
+        item.type === "agent_plan" ? "linked Agent Plan account" :
         item.type === "codex_cli" ? "linked Codex CLI login" : item.type === "oauth"
           ? `oauth${item.hasRefresh ? " (refreshable)" : ""}${formatExpiry(item.expiresAtMs)}`
           : item.isCommand
@@ -608,7 +611,7 @@ export async function modelsCommand(
 export function formatProvidersModelList(providers: ProviderConfig[]): string {
   const lines: string[] = [];
   for (const p of providers) {
-    lines.push(`[${p.id}] ${p.name} (${p.source}, ${p.api}, auth=${p.apiKey || p.apiKeyConfig ? p.authMode : "none"})`);
+    lines.push(`[${p.id}] ${p.name} (${p.source}, ${p.api}, auth=${isNativeAgentPlan(p) || p.apiKey || p.apiKeyConfig ? p.authMode : "none"})`);
     if (p.models.length === 0) {
       lines.push(`  - ${p.defaultModel ?? "(no declared models)"}`);
     } else {

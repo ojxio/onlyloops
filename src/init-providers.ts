@@ -1,3 +1,4 @@
+import { agentPlanFile, authorizeAgentPlan } from "./modules/discovery-router/agent-plan.js";
 import { spawnSync } from "node:child_process";
 import type readline from "node:readline";
 import { codexLoginPath, readCodexLogin } from "./modules/discovery-router/codex-login.js";
@@ -120,33 +121,51 @@ function runLogin(rl: readline.Interface, program: string, args: string[]) {
 }
 
 export async function setupAgentPlan(file: string, rl: readline.Interface, ask: Ask) {
+  const store = new AuthStorage();
+  const filePath = agentPlanFile(store.authPath);
   const port = process.env.ONLYLOOPS_AGENT_PLAN_PORT ?? "42532";
-  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error("Set ONLYLOOPS_AGENT_PLAN_PORT to a valid gateway port.");
+  const gateway = /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
   const url = `http://127.0.0.1:${Number(port)}/v1`;
+  const previous = store.get("agent-plan");
+  const allowGateway = gateway && !previous;
+  console.log("Agent Plan can use your account directly, without a gateway.");
+  console.log(`Only authorize a trusted provider. This runs ${JSON.stringify(filePath)} with your local account until logout.`);
+  console.log("  p  Authorize direct access using your existing account login");
+  console.log("  l  Sign in with your account CLI and authorize direct access");
+  if (allowGateway) console.log(`  r  Reuse a trusted running gateway (Agent Plan at ${url})`);
+  const method = (await ask(`Agent Plan method [p/l${allowGateway ? "/r" : ""}, Enter to cancel]: `)).trim().toLowerCase();
+  if (method === "p" || method === "l") {
+    if (previous && previous.type !== "agent_plan") throw new Error("Remove the existing Agent Plan credential with onlyloops logout agent-plan first.");
+    if (!fs.existsSync(filePath)) throw new Error(`Install the trusted Agent Plan provider with its dependencies at ${filePath}, then run onlyloops login agent-plan.`);
+    if (loadModelsConfigFile(file).config?.providers?.["agent-plan"]) {
+      const answer = await ask("Use the direct account instead of the configured Agent Plan endpoint until logout? [y/N] ");
+      if (!/^y(es)?$/i.test(answer.trim())) throw new Error("Agent Plan setup cancelled.");
+    }
+    if (method === "l") {
+      const program = (await ask("Account CLI executable to run with 'auth login': ")).trim();
+      if (!program) throw new Error("Account login cancelled.");
+      runLogin(rl, program, ["auth", "login"]);
+    }
+    const link = await authorizeAgentPlan(filePath);
+    await store.modify("agent-plan", async current => {
+      if (!isDeepStrictEqual(current, previous)) throw new Error("Agent Plan credentials changed during sign-in. Retry login.");
+      return link;
+    });
+    console.log(`Signed in to agent-plan directly (${link.models.length} models). Run onlyloops logout agent-plan to unlink.`);
+    return new Set(link.models.map(model => model.id));
+  }
+  if (method !== "r" || !allowGateway) throw new Error("Agent Plan setup cancelled.");
   const original = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
   const catalog = loadModelsConfigFile(file);
   const existing = catalog.config?.providers?.["agent-plan"];
   if (catalog.exists && !catalog.config) throw new Error("Check models.json with onlyloops models validate first.");
   if (existing && existing.baseUrl !== url) throw new Error("The saved Agent Plan endpoint differs. Set ONLYLOOPS_AGENT_PLAN_PORT to match it.");
-  if (!existing && new AuthStorage().has("agent-plan")) throw new Error("Configure the endpoint for your saved Agent Plan credential in models.json first.");
-  console.log(`Agent Plan at ${url}. Only continue if you trust this gateway to receive prompts.`);
-  console.log("  r  Reuse a running gateway login");
-  console.log("  p  Reuse a local account via magpie plugin login agent-plan");
-  console.log("  l  Sign in with your account CLI, then run magpie plugin login agent-plan");
-  const method = (await ask("Agent Plan method [r/p/l, Enter to cancel]: ")).trim().toLowerCase();
-  if (!["r", "p", "l"].includes(method)) throw new Error("Agent Plan setup cancelled.");
-  if (method === "l") {
-    const program = (await ask("Account CLI executable to run with 'auth login': ")).trim();
-    if (!program) throw new Error("Account login cancelled.");
-    runLogin(rl, program, ["auth", "login"]);
-  }
-  if (method !== "r") runLogin(rl, "magpie", ["plugin", "login", "agent-plan"]);
   let agent = await findAgentPlan(port);
   if (!agent) {
-    await ask("No Agent Plan models yet. Start magpie serve in another terminal, then press Enter to retry. ");
+    await ask("No Agent Plan models yet. Check your gateway, then press Enter to retry. ");
     agent = await findAgentPlan(port);
   }
-  if (!agent) throw new Error(`No Agent Plan chat models at ${url}. Check the plugin login and gateway port.`);
+  if (!agent) throw new Error(`No Agent Plan chat models at ${url}. Check the gateway or choose direct account access.`);
   if (existing) return new Set(agent.models.map(model => model.id));
   if (new AuthStorage().has("agent-plan")) throw new Error("Agent Plan credentials changed during setup. Run init again.");
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

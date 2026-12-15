@@ -53,11 +53,11 @@ function saveDefault(file: string, provider: string, model: string) {
 
 type Mode = "init" | "login" | "repl";
 
-// Only repair an existing Agent Plan route that the gateway has retired.
+// Only repair an existing Agent Plan route that the provider has retired.
 async function checkAgentPlan(live: ReadonlySet<string>, mode: Mode, cwd: string, ask: (question: string) => Promise<string>) {
   const providers = discoverLocalProviders();
   const models = providers.find(p => p.id === "agent-plan")?.models.filter(model => live.has(model.id));
-  if (!models?.length) throw new Error("No configured Agent Plan models are available at this gateway. Update the agent-plan models in models.json and run onlyloops init again.");
+  if (!models?.length) throw new Error("No configured Agent Plan models are available for this account or gateway. Update the agent-plan models in models.json and run onlyloops init again.");
   const { settings, projectDefaultsPath, userPath } = loadOnlyloopsSettings({ cwd });
   if (settings.provider && settings.provider !== "agent-plan") return;
   const target = new ProviderRouter({ providers }).resolve({
@@ -93,6 +93,24 @@ async function checkAgentPlan(live: ReadonlySet<string>, mode: Mode, cwd: string
     }
     console.log("Choose an available model by number or ID.");
   }
+}
+
+export async function loginAgentPlan(existing?: readline.Interface) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Run onlyloops login agent-plan in a terminal to authorize account access.");
+  const rl = existing ?? readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const { ask } = createPromptHelper(rl);
+    const live = await setupAgentPlan(resolveModelsConfigPath(), rl, ask);
+    if (live) await checkAgentPlan(live, "login", process.cwd(), ask);
+  } finally {
+    if (!existing) rl.close();
+  }
+}
+
+export async function loginInRepl(arg: string | undefined, rl: readline.Interface) {
+  if (arg === "agent-plan") return loginAgentPlan(rl);
+  const res = await runInteractiveLogin({ providerArg: arg, rl });
+  console.log(`Saved ${res.credentialType} credential for "${res.providerId}" (providers reloaded)`);
 }
 
 export async function onboard(mode: Mode, cwd = process.cwd()) {

@@ -1,3 +1,4 @@
+import { normalizeAgentPlanLink, type AgentPlanLink } from "./agent-plan.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,7 +23,7 @@ export interface OAuthCredential {
   [key: string]: unknown;
 }
 
-export type AuthCredential = ApiKeyCredential | OAuthCredential | { type: "codex_cli"; file: string; accountId: string };
+export type AuthCredential = AgentPlanLink | ApiKeyCredential | OAuthCredential | { type: "codex_cli"; file: string; accountId: string };
 export type AuthStorageData = Record<string, AuthCredential>;
 
 export interface CredentialSummary {
@@ -87,6 +88,7 @@ function isLockStaleAndDead(filePath: string, staleMs: number): boolean {
 export function normalizeAuthCredential(raw: unknown): AuthCredential | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
+  if (obj.type === "agent_plan") return normalizeAgentPlanLink(obj);
   if (obj.type === "codex_cli") {
     if (typeof obj.file !== "string" || !path.isAbsolute(obj.file) || path.basename(obj.file) !== "auth.json" ||
         typeof obj.accountId !== "string" || !/^[\w-]+$/.test(obj.accountId)) return;
@@ -251,7 +253,7 @@ export class AuthStorage {
     return Object.entries(all)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([providerId, cred]) => {
-        if (cred.type === "codex_cli") return { providerId, type: cred.type };
+        if (cred.type === "agent_plan" || cred.type === "codex_cli") return { providerId, type: cred.type };
         if (cred.type === "oauth") {
           return {
             providerId,

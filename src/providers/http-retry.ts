@@ -41,12 +41,13 @@ export function fetchChecked(
 export async function fetchWithRetries<T>(
   url: string, init: RequestInit, providerId: string, maxRetries: number, retryBaseDelayMs: number,
   consume: (res: Response) => T | Promise<T>,
+  send: typeof fetch = fetch,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     init.signal?.throwIfAborted();
     let res: Response | undefined;
     try {
-      res = await fetch(url, init).catch((err: unknown) => {
+      res = await send(url, init).catch((err: unknown) => {
         throw new ProviderRequestError(`Network error calling ${url}: ${err instanceof Error ? err.message : String(err)}`, {
           retryable: !init.signal?.aborted && !(err instanceof Error && err.name === "AbortError"), providerId,
         });
