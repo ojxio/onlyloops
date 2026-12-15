@@ -436,6 +436,19 @@ it("routes matching model IDs with Pi settings, catalog and API-key files", asyn
   } finally { server.close(); }
 });
 
+it.each(["help", "--help", "-h"])("prints %s without onboarding in pipes and terminals", arg => {
+  for (const prefix of [[], terminal]) {
+    const result = spawnSync(process.execPath, [...prefix, cli, arg], {
+      cwd: home, env: env(), encoding: "utf8", timeout: 2000,
+    });
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("Usage:");
+    expect(result.stdout).not.toMatch(/No providers configured|Choose sign-ins/);
+    expect(fs.readdirSync(home)).toEqual([]);
+  }
+});
+
 it.each(["version", "--version"])("prints %s without any onboarding", async arg => {
   const output = await interact([arg], []);
   expect(output.trim()).toMatch(/^\d+\.\d+\.\d+/);

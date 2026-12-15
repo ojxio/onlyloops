@@ -6,6 +6,7 @@ export function printHelp(): void {
 Usage:
   onlyloops [OPTIONS]                      Start interactive REPL session
   onlyloops -p "<task>" [OPTIONS]          Run a headless task
+  onlyloops help, --help, -h               Show this help and exit
   onlyloops version, --version             Print the installed version
   onlyloops init                           Check the runtime, sign in and optionally create models.json
   onlyloops upgrade [--check | --yes]      Check for updates or upgrade the global npm CLI
