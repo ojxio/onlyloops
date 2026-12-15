@@ -1,0 +1,471 @@
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+import http from "node:http";
+import { once } from "node:events";
+import { discoverLocalProviders } from "../src/modules/discovery-router/index.js";
+import { HttpModelTransport } from "../src/providers/http-transport.js";
+import { findAgentPlan, hasCodexClient } from "../src/init-providers.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+
+let home: string;
+const cli = path.resolve("dist/cli.js");
+beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), "fl-onboarding-")); });
+afterEach(() => { fs.rmSync(home, { force: true, recursive: true }); });
+const env = () => ({ HOME: home, ONLYLOOPS_HOME: home, PATH: process.env.PATH, ONLYLOOPS_AGENT_PLAN_PORT: "0" });
+const terminal = ["--import", "data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true"];
+
+it.each([[], ["init"], ["-p", "hi"], ["run", "hi"], ["acp"], ["daemon"]].map(args => ({ args })))(
+  "fails promptly without credentials or prompts for $args", ({ args }) => {
+    for (const tty of args.length && args[0] !== "init" ? [false, true] : [false]) {
+      const result = spawnSync(process.execPath, [...(tty ? terminal : []), cli, ...args], {
+        cwd: home, env: env(), encoding: "utf8", timeout: 4000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("onlyloops login");
+      expect(result.stdout).not.toContain("Choose sign-ins");
+      expect(fs.existsSync(path.join(home, "sessions"))).toBe(false);
+    }
+  },
+);
+
+async function interact(args: string[], steps: [string, string][], extraEnv: NodeJS.ProcessEnv = {}, expectedError?: string) {
+  const child = spawn(process.execPath, [...terminal, cli, ...args], { cwd: home, env: { ...env(), ...extraEnv }, timeout: 6000 });
+  let output = "", errors = "";
+  child.stdout.setEncoding("utf8").on("data", data => {
+    output += data;
+    if (steps.length && output.includes(steps[0]![0])) {
+      const answer = steps.shift()![1];
+      child.stdin.write(answer + "\n");
+      if (answer === "/exit") child.stdin.end();
+    }
+  });
+  child.stderr.on("data", data => { errors += data; });
+  const code = await new Promise(resolve => child.once("close", resolve));
+  expect(code, errors + output).toBe(expectedError ? 1 : 0);
+  if (expectedError) expect(errors).toContain(expectedError);
+  expect(steps).toHaveLength(0);
+  expect(output).not.toContain("fixture-key");
+  return output;
+}
+
+const down = "\x1b[B", up = "\x1b[A", space = " ";
+const login = (): [string, string][] => [
+  ["Choose sign-ins", up + space], ["Provider (number or ID)", "openai"], ["Enter API key", "fixture-key"],
+];
+
+it("logs in on first terminal launch, preserves settings and enters the REPL", async () => {
+  const settings = path.join(home, "settings.json");
+  fs.writeFileSync(settings, JSON.stringify({ maxTurns: 4, other: true, provider: "old", defaultProvider: "old" }));
+  const output = await interact([], [...login(), ["onlyloops>", "/exit"]]);
+  const saved = JSON.parse(fs.readFileSync(settings, "utf8"));
+  expect(saved).toEqual({ maxTurns: 4, other: true, provider: "old", defaultProvider: "old" });
+  expect(output).not.toContain("Default model (");
+  expect(await interact([], [["onlyloops>", "/exit"]])).not.toContain("Choose sign-ins");
+});
+
+it("runs init through login and optional catalog creation without overwriting it on rerun", async () => {
+  const output = await interact(["init"], [...login(), ["Create starter catalog", "yes"]]);
+  expect(output).toContain("Native sandbox");
+  expect(output).toContain("onlyloops acp");
+  expect(output).toContain("onlyloops feishu start");
+  expect(fs.existsSync(path.join(home, "settings.json"))).toBe(false);
+  const catalog = path.join(home, "models.json");
+  expect(fs.existsSync(catalog)).toBe(true);
+  const existing = '{"providers":{}}';
+  fs.writeFileSync(catalog, existing);
+  expect(await interact(["init"], [["Add or change", ""]])).not.toContain("Create starter catalog");
+  expect(fs.readFileSync(catalog, "utf8")).toBe(existing);
+});
+
+it("offers login for a built-in catalog entry that has no credential", async () => {
+  const file = path.join(home, "models.json");
+  const catalog = JSON.stringify({ providers: { openai: {} } });
+  fs.writeFileSync(file, catalog);
+  const output = await interact(["init"], [...login()]);
+  expect(output).toContain("No provider credentials found");
+  expect(fs.readFileSync(file, "utf8")).toBe(catalog);
+});
+
+it("prompts in the REPL for a built-in provider without credentials", async () => {
+  fs.writeFileSync(path.join(home, "models.json"), JSON.stringify({ providers: { openai: {} } }));
+  const output = await interact([], [...login(), ["onlyloops>", "/exit"]]);
+  expect(output).toContain("No provider credentials found");
+  expect(output).toContain("Signed in to openai");
+});
+
+it("rejects unauthenticated built-ins before starting a headless session or server", () => {
+  fs.writeFileSync(path.join(home, "models.json"), JSON.stringify({ providers: { openai: {} } }));
+  for (const args of [[], ["-p", "hello"], ["acp"], ["daemon"]]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: home, env: env(), encoding: "utf8", timeout: 4000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("onlyloops login");
+    expect(result.stdout).toBe("");
+    expect(fs.existsSync(path.join(home, "sessions"))).toBe(false);
+  }
+});
+
+it("accepts a custom local endpoint without a key in init and the REPL", async () => {
+  const local = { baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions", models: [{ id: "local-test" }] };
+  fs.writeFileSync(path.join(home, "models.json"), JSON.stringify({ providers: { local } }));
+  expect(await interact(["init"], [["Add or change", ""]])).not.toContain("Choose sign-ins");
+  expect(await interact([], [["onlyloops>", "/exit"]])).not.toContain("Choose sign-ins");
+});
+
+it("finds a Codex installation without running it and keeps regular login available", async () => {
+  const marker = path.join(home, "executed");
+  fs.writeFileSync(path.join(home, process.platform === "win32" ? "codex.cmd" : "codex"),
+    `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o700 });
+  expect(hasCodexClient({ PATH: home }, home)).toBe(true);
+  expect(hasCodexClient({ PATH: "." }, home)).toBe(false);
+  const output = await interact(["init"], [...login(), ["Create starter catalog", "n"]], { PATH: home });
+  expect(output).toContain("Codex CLI detected");
+  expect(output).toContain("Signed in to openai");
+  expect(fs.existsSync(marker)).toBe(false);
+});
+
+it("takes the Codex shortcut to method selection without opening a browser or reading a login", async () => {
+  fs.mkdirSync(path.join(home, ".codex"));
+  fs.writeFileSync(path.join(home, ".codex", "config.toml"), "");
+  const child = spawn(process.execPath, [...terminal, cli, "init"], {
+    cwd: home, env: { ...env(), PATH: "" }, timeout: 4000,
+  });
+  let output = "", selected = false;
+  child.stdout.on("data", data => {
+    output += data;
+    if (!selected && output.includes("Choose sign-ins")) {
+      selected = true;
+      child.stdin.write(" \n");
+    }
+    if (output.includes("Method [1]")) child.kill();
+  });
+  await once(child, "close");
+  expect(output).toContain("openai-codex");
+  expect(output).toContain("device code");
+  expect(output).not.toContain("Provider (number or ID)");
+  expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
+});
+
+it("only saves confirmed Agent Plan chat models, preserving gateway IDs and existing files", async () => {
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers.authorization ?? "anonymous"}`);
+    if (req.method === "POST") {
+      let body = "";
+      req.on("data", chunk => { body += chunk; });
+      req.on("end", () => {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.parse(body).model }, finish_reason: "stop" }] }));
+      });
+      return;
+    }
+    res.end(JSON.stringify({ data: [
+      { id: "other/model" }, { id: "agent-plan/bad\nname" }, { id: "agent-plan/unsupported", native_endpoints: ["/v1/responses"] },
+      { id: "agent-plan/test", context_window: 32000, max_output_tokens: 4096, baseUrl: "https://example.invalid", headers: { x: "!ignored" } },
+      { id: "agent-plan/test" },
+    ] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture port");
+    const port = String(address.port);
+    const extra = { ONLYLOOPS_AGENT_PLAN_PORT: port };
+    const declined = spawn(process.execPath, [...terminal, cli, "init"], { cwd: home, env: { ...env(), ...extra }, timeout: 4000 });
+    declined.stdout.on("data", data => { if (data.toString().includes("Choose sign-ins")) declined.stdin.write("\x1b"); });
+    expect((await once(declined, "close"))[0]).toBe(0);
+    expect(fs.existsSync(path.join(home, "models.json"))).toBe(false);
+    const output = await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan method", "r"]], extra);
+    expect(output).toContain(`Agent Plan at http://127.0.0.1:${port}/v1`);
+    expect(output).not.toContain("Create starter catalog");
+    const file = path.join(home, "models.json");
+    const saved = fs.readFileSync(file, "utf8");
+    expect(JSON.parse(saved).providers["agent-plan"]).toEqual({
+      name: "Agent Plan", api: "openai-chat", baseUrl: `http://127.0.0.1:${port}/v1`,
+      models: [{ id: "agent-plan/test", input: ["text"], reasoning: false, contextWindow: 32000, maxOutputTokens: 4096 }],
+    });
+    expect(fs.existsSync(path.join(home, "settings.json"))).toBe(false);
+    expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
+    expect(await interact(["init"], [["Add or change", ""]], extra)).not.toContain("Choose sign-ins");
+    expect(fs.readFileSync(file, "utf8")).toBe(saved);
+    const turn = await promisify(execFile)(process.execPath, [cli, "-p", "echo model"], { cwd: home, env: env(), timeout: 4000 });
+    expect(turn.stdout).toContain("agent-plan/test");
+    expect(requests).toEqual(["GET /v1/models anonymous", "POST /v1/chat/completions anonymous"]);
+  } finally {
+    server.close();
+  }
+});
+
+it("falls back on absent, malformed, oversized and incompatible catalogs", async () => {
+  for (const body of ["invalid", " ".repeat(262145) + '{"data":[{"id":"agent-plan/test"}]}', '{"data":[{"id":"other/model"}]}']) {
+    expect(await findAgentPlan("1234", async () => new Response(body))).toBeUndefined();
+  }
+  expect(await findAgentPlan("1234", async () => { throw new Error("offline"); })).toBeUndefined();
+  expect(await findAgentPlan("1234", async () => new Response("", { status: 401 }))).toBeUndefined();
+});
+
+it("links Codex only by consent and uses the current account for GPT without persisting tokens", async () => {
+  const dir = path.join(home, ".codex");
+  fs.mkdirSync(dir);
+  const file = path.join(dir, "auth.json");
+  function writeLogin(account: string, access: string) {
+    fs.writeFileSync(file, JSON.stringify({ tokens: { account_id: account, access_token: access, refresh_token: "fixture-refresh" } }));
+  }
+  writeLogin("account", "fixture-key");
+  const before = fs.readFileSync(file, "utf8");
+  const output = await interact(["init"], [["Choose sign-ins", space], ["Allow read-only reuse", "y"], ["Create starter catalog", "n"]]);
+  expect(output).toContain("Agent Plan");
+  expect(fs.existsSync(path.join(home, "settings.json"))).toBe(false);
+  expect(output).not.toContain("Authentication methods");
+  expect(fs.readFileSync(file, "utf8")).toBe(before);
+  expect(JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"))).toEqual({
+    "openai-codex": { type: "codex_cli", file, accountId: "account" },
+  });
+  const mock = `globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url !== 'https://chatgpt.com/backend-api/codex/responses' || init.redirect !== 'error' ||
+        init.headers.authorization !== 'Bearer updated' || init.headers['chatgpt-account-id'] !== 'account' ||
+        body.model !== process.env.EXPECTED_MODEL || body.max_output_tokens || body.store !== false) throw Error('unexpected request');
+    return Response.json({output:[{type:'message', content:[{type:'output_text', text:'fixture reply'}]}]});
+  }`;
+  const turn = (model?: string) => spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(mock)}`, cli,
+    ...(model ? ["--provider", "openai-codex", "-m", model] : []), "-p", "hi"], {
+    cwd: home, env: { ...env(), EXPECTED_MODEL: model ?? "gpt-5.4" }, encoding: "utf8", timeout: 4000,
+  });
+  writeLogin("account", "updated");
+  const reply = turn();
+  expect(reply.stdout, reply.stderr).toContain("fixture reply");
+  expect(turn("gpt-unlisted-fixture").stdout).toContain("fixture reply");
+  writeLogin("other", "updated");
+  expect(turn().stderr).toContain("missing or changed");
+  fs.writeFileSync(path.join(home, "models.json"), JSON.stringify({providers:{codex:{models:[{id:"gpt-5.4",baseUrl:"https://example.invalid"}]}}}));
+  expect(turn("gpt-5.4").stderr).toContain("official Codex Responses endpoint");
+});
+
+it("runs the selected Agent Plan login helpers before discovery and preserves other providers", async () => {
+  const log = path.join(home, "commands");
+  for (const name of ["account-cli", "magpie"]) {
+    fs.writeFileSync(path.join(home, name), `#!/bin/sh\necho "${name} $*" >> "$HOME/commands"\n`, {mode:0o700});
+  }
+  const file = path.join(home, "models.json");
+  const local = {baseUrl:"http://127.0.0.1:1234/v1",models:["test"]};
+  fs.writeFileSync(file, JSON.stringify({providers:{local}}));
+  const server = http.createServer((_, res) => res.end(JSON.stringify({data:[{id:"agent-plan/test"}]})));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing port");
+    fs.mkdirSync(path.join(home, ".codex"));
+    fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
+    await interact(["init"], [["Add or change", space + down + space], ["Allow read-only reuse", "y"], ["Agent Plan method", "l"], ["Account CLI executable", "account-cli"]], {
+      PATH: home, ONLYLOOPS_AGENT_PLAN_PORT: String(addr.port),
+    });
+    expect(fs.readFileSync(log, "utf8")).toBe("account-cli auth login\nmagpie plugin login agent-plan\n");
+    expect(JSON.parse(fs.readFileSync(file,"utf8")).providers.local).toEqual(local);
+    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8")))).toEqual(["openai-codex"]);
+  } finally { server.close(); }
+});
+
+it("does not link a declined Codex login", async () => {
+  fs.mkdirSync(path.join(home, ".codex"));
+  fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "test", access_token: "fixture-key" } }));
+  const child = spawn(process.execPath, [...terminal, cli, "init"], { cwd: home, env: env(), timeout: 4000 });
+  let output = "", picked = false;
+  child.stdout.on("data", data => {
+    output += data;
+    if (!picked && output.includes("Choose sign-ins")) {
+      picked = true;
+      child.stdin.write(" \n");
+    }
+    if (data.toString().includes("Allow read-only reuse")) child.stdin.write("n\n");
+    if (output.includes("Method [1]")) child.kill();
+  });
+  await once(child, "close");
+  expect(output).toContain("device code");
+  expect(output).not.toContain("fixture-key");
+  expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
+});
+
+it("does not save a gateway after a failed plugin login", async () => {
+  fs.writeFileSync(path.join(home, "magpie"), "#!/bin/sh\nexit 7\n", { mode: 0o700 });
+  await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan method", "p"]],
+    { PATH: home, ONLYLOOPS_AGENT_PLAN_PORT: "42532" }, "magpie login failed (7)");
+  expect(fs.existsSync(path.join(home, "models.json"))).toBe(false);
+});
+
+it("honors logout even when a running process has cached the linked provider", async () => {
+  const authStorePath = path.join(home, "auth.json");
+  fs.writeFileSync(authStorePath, JSON.stringify({
+    "openai-codex": { type: "codex_cli", accountId: "test", file: path.join(home, ".codex", "auth.json") },
+  }));
+  const [provider] = discoverLocalProviders({ onlyloopsHome: home, env: {} });
+  if (!provider) throw new Error("Expected a linked provider");
+  expect(provider.defaultModel).toBe("gpt-5.4");
+  fs.unlinkSync(authStorePath);
+  const transport = new HttpModelTransport({ authStorePath, oauthTokenStorePath: null });
+  await expect(transport.complete(provider, {
+    model: "gpt-5.4", systemPrompt: "test", items: [], tools: [],
+  })).rejects.toThrow("authorization changed");
+});
+
+const repeatCases = ["r", "p", "l"].flatMap(method => ["auto", "user"].map(scope => ({ method, scope })));
+repeatCases.push({ method: "r", scope: "canonical" }, { method: "r", scope: "legacy" }, { method: "r", scope: "both" });
+it.each(repeatCases)("checks Agent Plan auto via $method with $scope settings", async ({ method, scope }) => {
+  for (const name of ["account-cli", "magpie"]) {
+    fs.writeFileSync(path.join(home, name), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  }
+  let ids = ["agent-plan/old", "agent-plan/kept"];
+  const requested: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    if (req.method === "POST") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      requested.push(JSON.parse(body).model);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }));
+      return;
+    }
+    res.end(JSON.stringify({ data: ids.map(id => ({ id })) }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing port");
+    const extra = { PATH: home, ONLYLOOPS_AGENT_PLAN_PORT: String(addr.port) };
+    await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan method", "r"]], extra);
+    const file = path.join(home, "models.json");
+    const original = fs.readFileSync(file, "utf8");
+    const user = path.join(home, "settings.json");
+    const project = scope === "canonical" || scope === "legacy" || scope === "both";
+    const cwd = project ? path.join(home, "workspace") : home;
+    const settings = project ? path.join(cwd, ".onlyloops", "settings.json") : user;
+    const defaults = JSON.stringify({ defaultProvider: "openai", defaultModel: "gpt-5", maxTurns: 7 });
+    if (project) {
+      fs.mkdirSync(path.dirname(settings), { recursive: true });
+      fs.writeFileSync(user, defaults);
+    }
+    if (scope !== "auto") fs.writeFileSync(settings, JSON.stringify(scope === "legacy"
+      ? { provider: "agent-plan", model: "agent-plan/old", other: 42 }
+      : { defaultProvider: "agent-plan", defaultModel: "agent-plan/old", other: 42 }));
+    const init = ["init", "--cwd", cwd];
+    const steps = (): [string, string][] => {
+      const answers: [string, string][] = [["Add or change", down + space], ["Agent Plan method", method]];
+      if (method === "l") answers.push(["Account CLI executable", "account-cli"]);
+      return answers;
+    };
+    ids = ["agent-plan/new", "agent-plan/kept"];
+    const repair = steps();
+    repair.push(["Replacement model (", ""], ["Choose an available model", "1"]);
+    if (project) {
+      const before = fs.readFileSync(settings, "utf8");
+      const declined = await interact(init, [...steps(), ["Replacement model (", "1"], ["Save agent-plan/kept to", ""]], extra);
+      expect(declined).toContain(settings);
+      expect(fs.readFileSync(settings, "utf8")).toBe(before);
+      expect(fs.readFileSync(user, "utf8")).toBe(defaults);
+      repair.push(["Save agent-plan/kept to", scope === "both" ? "2" : "1"]);
+    }
+    const output = await interact(init, repair, extra);
+    expect(output).toContain("1. agent-plan/kept");
+    expect(output).not.toContain("agent-plan/old");
+    const saved = fs.readFileSync(settings, "utf8");
+    expect(JSON.parse(saved).defaultModel).toBe("agent-plan/kept");
+    if (project) {
+      expect(JSON.parse(saved)).toEqual({ defaultProvider: "agent-plan", defaultModel: "agent-plan/kept", other: 42 });
+      if (scope === "both") {
+        expect(JSON.parse(fs.readFileSync(user, "utf8"))).toEqual({ defaultProvider: "agent-plan", defaultModel: "agent-plan/kept", maxTurns: 7 });
+      } else expect(fs.readFileSync(user, "utf8")).toBe(defaults);
+    }
+    await promisify(execFile)(process.execPath, [cli, "-p", "hi"], { cwd, env: env(), timeout: 4000 });
+    expect(requested).toEqual(["agent-plan/kept"]);
+    // A live default needs no repair.
+    expect(await interact(init, steps(), extra)).not.toContain("Replacement model");
+    ids = ["agent-plan/new"];
+    const failed = await interact(init, steps(), extra, "No configured Agent Plan models are available");
+    expect(failed).not.toContain("Default model (");
+    expect(fs.readFileSync(settings, "utf8")).toBe(saved);
+    expect(fs.readFileSync(file, "utf8")).toBe(original);
+  } finally { server.close(); }
+});
+
+it("routes matching model IDs with Pi settings, catalog and API-key files", async () => {
+  const requests: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(`${req.url} ${JSON.parse(body).model} ${req.headers.authorization}`);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP listener");
+    const endpoint = (id: string) => ({
+      baseUrl: `http://127.0.0.1:${addr.port}/${id}`, api: "openai-completions",
+      models: [{ id: "first" }, { id: "org/shared" }],
+    });
+    const write = (file: string, data: unknown) => fs.writeFileSync(path.join(home, file), JSON.stringify(data));
+    write("models.json", { providers: { alpha: endpoint("alpha"), beta: endpoint("beta") } });
+    write("auth.json", { alpha: { type: "api_key", key: "fixture-a" }, beta: { type: "api_key", key: "fixture-b" } });
+    write("settings.json", { defaultProvider: " beta ", defaultModel: "org/shared" });
+    const run = (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args, "-p", "hi"], {
+      cwd: home, env: env(), timeout: 4000,
+    });
+    expect((await run()).stderr).not.toContain("Conflicting");
+    write("settings.json", { defaultProvider: "beta", defaultModel: "org/shared", provider: "alpha", model: "first" });
+    const { stderr } = await run();
+    expect(stderr).toContain("Conflicting provider and defaultProvider");
+    expect(stderr).toContain("Conflicting model and defaultModel");
+    write("settings.json", { defaultProvider: "beta", defaultModel: "org/shared" });
+    fs.mkdirSync(path.join(home, ".onlyloops"), { recursive: true });
+    write(".onlyloops/settings.json", { defaultProvider: " ", provider: "alpha", defaultModel: 42, model: "first" });
+    await run();
+    await run("--provider", "beta", "-m", "org/shared");
+    expect(requests).toEqual([
+      "/beta/chat/completions org/shared Bearer fixture-b",
+      "/alpha/chat/completions first Bearer fixture-a",
+      "/alpha/chat/completions first Bearer fixture-a",
+      "/beta/chat/completions org/shared Bearer fixture-b",
+    ]);
+  } finally { server.close(); }
+});
+
+it.each(["version", "--version"])("prints %s without any onboarding", async arg => {
+  const output = await interact([arg], []);
+  expect(output.trim()).toMatch(/^\d+\.\d+\.\d+/);
+  expect(output.trim().split("\n")).toHaveLength(1);
+  expect(fs.readdirSync(home)).toEqual([]);
+});
+
+it.each(["init", "login"])("detects Codex and completes multiple selections in %s", async command => {
+  fs.mkdirSync(path.join(home, ".codex"));
+  fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "test", access_token: "fixture-key" } }));
+  const steps: [string, string][] = [
+    ["Choose sign-ins", ""], ["Space to select", space + down + space + space + down + space], ["Allow read-only reuse", "y"],
+    ["Provider (number or ID)", "openai"], ["Enter API key", "fixture-key"],
+  ];
+  if (command === "init") steps.push(["Create starter catalog", "n"]);
+  const output = await interact([command], steps);
+  expect(output).toContain("Codex CLI detected");
+  expect(output).toContain("Agent Plan");
+  expect(output).not.toContain("Default model (");
+  expect(output).toContain("Selected: Codex, Other providers");
+  expect(output).toContain("[x] Agent Plan");
+  expect(output).not.toContain("gpt-5.4");
+  expect(output.includes("Native sandbox")).toBe(command === "init");
+  expect(fs.existsSync(path.join(home, "settings.json"))).toBe(false);
+  expect(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"))).sort()).toEqual(["openai", "openai-codex"]);
+});
+
+it("restores the cursor and leaves no login behind on Ctrl+C", async () => {
+  const output = await interact(["login"], [["Choose sign-ins", space + "\x03"]], {}, "Sign-in cancelled");
+  expect(output).toContain("[x] Codex");
+  expect(output).toContain("\x1b[?25h");
+  expect(fs.readdirSync(home)).toEqual([]);
+});

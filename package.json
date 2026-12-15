@@ -1,0 +1,59 @@
+{
+  "name": "onlyloops",
+  "version": "0.1.0",
+  "description": "TypeScript rewrite of FreeHand's minimal model-facing agent harness with auto credential discovery, OS sandbox, tree sessions, daemon/ACP/RPC protocols, and IM event adapters.",
+  "type": "module",
+  "bin": {
+    "onlyloops": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/onlyloops/onlyloops.git"
+  },
+  "homepage": "https://github.com/onlyloops/onlyloops#readme",
+  "bugs": {
+    "url": "https://github.com/onlyloops/onlyloops/issues"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "tsx src/cli.ts"
+  },
+  "keywords": [
+    "ai-agent",
+    "coding-agent",
+    "freehand",
+    "harness",
+    "acp",
+    "sandbox",
+    "typescript"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@xterm/headless": "6.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

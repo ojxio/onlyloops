@@ -1,0 +1,208 @@
+import { environmentProfile, currentProfile, manageProfiles } from "./feishu-profile.js";
+import { checkBot, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
+export { checkBot } from "./feishu-auth.js";
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { manageService, servicePaths, showLogs } from "./feishu-service.js";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { printSubcommandHelp } from "./cli-help.js";
+import {
+  ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
+  FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
+  discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource,
+  resolveOnlyloopsHome, resolveSessionDir, type LarkCliEventOptions,
+} from "./index.js";
+
+export const profileHelp = `Usage:
+  onlyloops feishu profile             List profiles and mark the current one
+  onlyloops feishu profile list        Same as above
+  onlyloops feishu profile use <name>  Switch to a saved profile
+  onlyloops feishu profile use -       Return to the previous profile
+  onlyloops feishu auth --profile dev  Set up or verify a profile named dev`;
+
+export function parseFeishuArgs(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    help: { type: "boolean", short: "h" }, profile: { type: "string" },
+    follow: { type: "boolean", short: "f" }, lines: { type: "string", short: "n" },
+    cwd: { type: "string" }, model: { type: "string", short: "m" },
+    sandbox: { type: "string", short: "s" }, "no-net": { type: "boolean" },
+    "no-native-cot": { type: "boolean" },
+    "sessions-dir": { type: "string" }, "chats-file": { type: "string" }, "mentions-file": { type: "string" },
+    "allow-chat": { type: "string", multiple: true }, "allow-user": { type: "string", multiple: true },
+  } });
+  for (const [key, value] of Object.entries(values)) {
+    if ([value].flat().some(v => typeof v === "string" && !v.trim())) throw new Error(`Empty --${key}`);
+  }
+  const [command = "", action, target] = positionals;
+  const commands = ["profile", "auth", "start", "doctor", "up", "install", "status", "logs", "restart", "stop", "uninstall"];
+  if (command === "profile" && !values.help) {
+    const valid = positionals.length === 1 || (action === "list" && positionals.length === 2) ||
+      (action === "use" && positionals.length === 3 && target?.trim());
+    if (!valid || Object.keys(values).length) throw new Error(profileHelp);
+  } else if (!values.help && (positionals.length !== 1 || !commands.includes(command))) {
+    throw new Error(`Usage: onlyloops feishu ${commands.join("|")} [options]`);
+  }
+  if (values.lines && !/^\d+$/.test(values.lines)) throw new Error("Expected -n <non-negative line count>");
+  if (command !== "logs" && (values.follow || values.lines)) throw new Error("-n and -f require logs");
+  if (!["start", "up", "install", "doctor"].includes(command) && !values.help &&
+      Object.keys(values).some(key => !["profile", "lines", "follow"].includes(key))) {
+    throw new Error("Change startup options with onlyloops feishu up");
+  }
+  const sandbox = values.sandbox;
+  if (sandbox !== undefined && sandbox !== "off" && sandbox !== "workspace-write" && sandbox !== "read-only") {
+    throw new Error("Expected --sandbox off | workspace-write | read-only");
+  }
+  if (sandbox === "off" && values["no-net"]) throw new Error("--no-net requires a sandbox");
+  const profile = values.profile ?? environmentProfile();
+  return { ...values, command, profile, sandbox, target } as const;
+}
+
+type Options = ReturnType<typeof parseFeishuArgs>;
+
+export function chatPolicy(options: Options, store: ChatBindingStore) {
+  const chats = options["allow-chat"], users = options["allow-user"];
+  const explicit = Boolean(chats || users);
+  return {
+    wiring: explicit ? undefined : { store, ownerIds: [] },
+    authorize(chat: string, actor: string) {
+      if (!chat.trim() || !actor.trim()) return false;
+      if (explicit) return (!chats || chats.includes(chat)) && (!users || users.includes(actor));
+      const binding = store.get(chat);
+      return !!binding?.wired && (!binding.collaborators.length || binding.collaborators.includes(actor));
+    },
+  };
+}
+
+export function serveFeishu(bridge: FeishuSessionBridge, options: Pick<LarkCliEventOptions, "profile" | "authorize" | "spawn" | "botIds">,
+  signals: NodeJS.EventEmitter = process): Promise<void> {
+  let stopped = false;
+  let retry: NodeJS.Timeout | undefined;
+  let delay = 1000;
+  const ready = new Set<string>();
+  const retryLater = () => {
+    if (stopped || retry) return;
+    console.error(`Feishu disconnected. Retrying in ${delay / 1000}s.`);
+    retry = setTimeout(connect, delay);
+    delay = Math.min(60000, delay * 2);
+  };
+  const source = new LarkCliEventSource({ ...options,
+    onReady(key) {
+      ready.add(key);
+      if (ready.size === 2) {
+        delay = 1000;
+        console.error("Feishu message and card streams ready.");
+      }
+    },
+    onExit: retryLater,
+    onError() { if (!retry && !stopped) console.error("Feishu event error. Run onlyloops feishu doctor with the same profile."); },
+  });
+  function connect() {
+    retry = undefined;
+    ready.clear();
+    try { bridge.attachEventSource(source); } catch { retryLater(); }
+  }
+  return new Promise<void>((resolve, reject) => {
+    function stop() {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(retry);
+      bridge.shutdown().finally(() => {
+        signals.off("SIGINT", stop);
+        signals.off("SIGTERM", stop);
+      }).then(resolve, reject);
+    }
+    signals.on("SIGINT", stop);
+    signals.on("SIGTERM", stop);
+    connect();
+  });
+}
+
+async function prompt(question: string) {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try { return (await rl.question(question)).trim(); } finally { rl.close(); }
+}
+
+async function doctor(profile: string, interactive: boolean) {
+  await setupBot(profile, interactive ? prompt : undefined);
+  console.log("Enable long connections for im.message.receive_v1 and card.action.trigger in the app console, then publish the app.");
+  console.log("lark-cli profile and bot API reachable. Verify subscriptions by sending a message and clicking a card.");
+}
+
+export function startArgs(opts: Options) {
+  const args: string[] = [];
+  for (const key of ["cwd", "model", "sandbox", "sessions-dir", "chats-file", "mentions-file", "allow-chat", "allow-user"] as const) {
+    for (const value of [opts[key]].flat()) if (value) args.push(`--${key}=${value}`);
+  }
+  if (opts["no-net"]) args.push("--no-net");
+  if (opts["no-native-cot"]) args.push("--no-native-cot");
+  return args;
+}
+
+export async function feishuCommand(args: string[]) {
+  const opts = { ...parseFeishuArgs(args) };
+  if (opts.help && opts.command === "profile") return console.log(profileHelp);
+  if (opts.help) { printSubcommandHelp("feishu"); return; }
+  includeLocalCli();
+  const { model, command } = opts;
+  const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY);
+  if (command === "profile") {
+    await manageProfiles(opts.target, interactive ? prompt : undefined);
+    if (args.length === 1 && interactive) console.log(profileHelp);
+    return;
+  }
+  const setup = interactive && ["auth", "up", "install"].includes(command);
+  const profile = opts.profile ?? await withCli(currentProfile, setup ? prompt : undefined);
+  if (command === "doctor" || command === "auth") return doctor(profile, setup);
+  const service = command === "start" ? undefined : servicePaths(profile);
+  if (service) {
+    if (command === "logs") return showLogs(service, opts.lines, opts.follow);
+    if (command !== "up" && command !== "install") {
+      console.log(await manageService(service, command));
+      if (command === "status" && existsSync(service.log)) showLogs(service, "10");
+      return;
+    }
+    await doctor(profile, interactive);
+  }
+  const store = new ChatBindingStore({ filePath: opts["chats-file"] });
+  if (service && interactive && !opts["allow-user"] && !opts["allow-chat"] && !store.list().some(b => b.wired)) {
+    const actor = await prompt("No wired chats. Enter your Feishu open ID to allow only you across chats (blank to cancel): ");
+    if (actor) opts["allow-user"] = [actor];
+  }
+  const { authorize, wiring } = chatPolicy(opts, store);
+  if (wiring && !store.list().some(b => b.wired)) {
+    throw new Error(`No wired chats in ${store.path}. Pass --allow-user <actorId> or --allow-chat <chatId>.`);
+  }
+  const providers = discoverLocalProviders();
+  if (!providers.length) throw new Error("No providers configured. Run onlyloops login first.");
+  if (service) {
+    console.log(await manageService(service, command, startArgs(opts)));
+    return;
+  }
+  const botIds = checkBot(profile);
+  const root = path.resolve(opts["sessions-dir"] ?? path.join(resolveOnlyloopsHome(), "sessions"));
+  const gate = new ApprovalGate();
+  const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
+    nativeCot: !opts["no-native-cot"],
+    mentionsPath: opts["mentions-file"] && path.resolve(opts["mentions-file"]),
+    listModels: () => [...new Set(providers.flatMap(p => p.models.map(m => m.id)))],
+    onError: error => console.error(error instanceof FeishuHistoryPermissionError ? error.message : "Feishu bridge operation failed."),
+    createSession(id, context) {
+      const binding = context?.binding;
+      const allowNetwork = !opts["no-net"] && binding?.allowNetwork !== false;
+      const sandboxMode = opts.sandbox ?? (binding?.sandboxMode === "off" && allowNetwork ? "off" : "workspace-write");
+      if (sandboxMode === "off" && (!allowNetwork || binding?.sandboxMode === "strict")) {
+        throw new Error("Chat requires a sandbox");
+      }
+      return assembleKernel({ ...resolveSessionDir(root, id), providers,
+        ...(context?.readUnseenScopeMessages ? {
+          extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages)],
+          extraEnv: { ONLYLOOPS_FEISHU_HISTORY_COMMAND: FEISHU_HISTORY_COMMAND },
+        } : {}),
+        cwd: path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd()), model: binding?.model ?? model,
+        sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),
+      }).kernel;
+    },
+  });
+  await serveFeishu(bridge, { profile, authorize, botIds });
+}

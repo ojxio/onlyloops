@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OnlyLoops — Less harness. Fewer tokens.</title>
+<meta name="description" content="OnlyLoops is a minimal TypeScript agent kernel for any ACP-compatible wrapper: a ~200-word prompt, a single bash tool, and a transcript the model can edit.">
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<meta property="og:title" content="OnlyLoops — Less harness. Fewer tokens.">
+<meta property="og:description" content="A minimal TypeScript agent kernel: a ~200-word prompt, one bash tool, and a transcript the model can edit.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://onlyloops.github.io/onlyloops/">
+<meta property="og:image" content="https://onlyloops.github.io/onlyloops/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://onlyloops.github.io/onlyloops/og-card.png">
+<script>
+(function () {
+  var d = document.documentElement, l = null, t = null;
+  try { l = localStorage.getItem('onlyloops:lang'); t = localStorage.getItem('onlyloops:theme'); } catch (e) {}
+  if (l === 'zh-CN') l = 'zh';
+  if (l !== 'zh' && l !== 'en') l = /^zh/i.test(navigator.language || '') ? 'zh' : 'en';
+  if (t !== 'dark' && t !== 'light') t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  d.lang = l === 'zh' ? 'zh-CN' : 'en';
+  d.setAttribute('data-theme', t);
+})();
+</script>
+<style>
+:root{
+  --paper:#FAF7F2; --panel:#F1ECE3; --ink:#151413; --gray:#5E5952; --hair:#DFD9CE; --accent:#9E2A2B;
+  --seg-a:#151413; --seg-b:#4A4640; --seg-c:#8C857A; --seg-d:#C4BCAE;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua","Source Serif 4",Georgia,"Songti SC","Noto Serif CJK SC","Source Han Serif SC","STSong","SimSun",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  --ease:cubic-bezier(.2,.7,.1,1);
+}
+html[data-theme="dark"]{
+  --paper:#131211; --panel:#1B1917; --ink:#EEE8DE; --gray:#A29B90; --hair:#322E29; --accent:#D8594F;
+  --seg-a:#EEE8DE; --seg-b:#B5AEA2; --seg-c:#7A746A; --seg-d:#4A453F;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+html[lang^="zh"], html[lang^="zh"] *{font-style:normal !important}
+html[lang^="zh"] .en{display:none !important}
+html:not([lang^="zh"]) .zh{display:none !important}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--serif);font-size:18px;line-height:1.6;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;transition:background .4s,color .4s}
+::selection{background:var(--accent);color:var(--paper)}
+a{color:inherit;text-decoration:none;border-bottom:1px solid var(--hair);transition:border-color .2s,color .2s}
+a:hover{border-color:var(--accent);color:var(--accent)}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+code,.mono{font-family:var(--mono);font-size:.86em;font-variant-ligatures:none}
+.wrap{max-width:1080px;margin:0 auto;padding:0 32px}
+.label{font-family:var(--sans);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--gray)}
+html[lang^="zh"] .label{letter-spacing:.2em}
+.num{font-variant-numeric:tabular-nums lining-nums}
+
+/* masthead */
+.mast{display:flex;align-items:center;justify-content:space-between;padding:26px 0 18px;border-bottom:1px solid var(--hair)}
+.brand{display:flex;align-items:center;gap:11px;border:0;font-size:20px;letter-spacing:.01em}
+.brand svg{width:22px;height:22px;display:block}
+.brand:hover{color:var(--ink)}
+.tools{display:flex;align-items:center;gap:22px}
+.tools a{border:0}
+.tbtn{font-family:var(--sans);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--gray);
+  display:inline-flex;align-items:center;gap:7px;padding:6px 0;transition:color .2s}
+.tbtn:hover{color:var(--accent)}
+.tbtn svg{width:14px;height:14px}
+
+/* hero */
+.hero{padding:76px 0 68px}
+.hero-top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,480px);gap:48px;align-items:center}
+.hero-top>div{min-width:0}
+h1{font-weight:400;font-size:clamp(44px,5.6vw,70px);line-height:1.04;letter-spacing:-.022em;margin:0 0 26px}
+h1 .dot{color:var(--accent)}
+.manifesto{font-size:clamp(19px,1.9vw,23px);line-height:1.45;margin:0;padding-left:18px;border-left:2px solid var(--accent);color:var(--ink)}
+.stet{margin:0}
+.stet svg{display:block;width:100%;height:auto}
+.hero-bar{margin-top:44px;padding-top:28px;border-top:1px solid var(--hair);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,480px);gap:48px;align-items:center}
+.hero-bar>div{min-width:0}
+.about{margin:0;color:var(--gray);font-size:15.5px;line-height:1.62}
+.about code{color:var(--ink)}
+.install{margin:0;display:inline-flex;align-items:stretch;border:1px solid var(--ink);max-width:100%}
+.install .cmd{display:flex;align-items:center;gap:14px;padding:15px 26px 15px 20px;font-family:var(--mono);font-size:15.5px;white-space:nowrap;overflow-x:auto}
+.install .cmd b{font-weight:400;color:var(--accent)}
+.install button{font-family:var(--sans);font-size:11px;letter-spacing:.16em;text-transform:uppercase;padding:0 22px;min-width:104px;
+  border-left:1px solid var(--ink);background:var(--ink);color:var(--paper);transition:background .25s,border-color .25s}
+.install button:hover,.install button.done{background:var(--accent);border-color:var(--accent)}
+
+/* plates */
+.plate{padding:76px 0;border-top:1px solid var(--hair)}
+.phead{margin-bottom:40px}
+h2{font-weight:400;font-size:clamp(27px,3.3vw,38px);line-height:1.16;letter-spacing:-.012em;margin:0 0 12px}
+html[lang^="zh"] h2{letter-spacing:.01em;font-weight:500;line-height:1.3}
+.phead p{margin:0;color:var(--gray);max-width:38em;font-size:17px}
+.cap{margin:22px 0 0;font-family:var(--sans);font-size:12.5px;line-height:1.65;color:var(--gray);max-width:62em}
+.cap sup,.note sup{color:var(--accent);font-size:.8em}
+
+/* principles */
+.tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:64px;border-top:1px solid var(--ink)}
+.tri div{padding:22px 28px 0 0}
+.tri div+div{padding-left:28px;border-left:1px solid var(--hair)}
+.tri .n{font-family:var(--sans);font-size:11px;letter-spacing:.2em;color:var(--accent)}
+.tri h3{font-weight:400;font-size:23px;line-height:1.25;margin:10px 0 8px}
+html[lang^="zh"] .tri h3{font-weight:500}
+.tri p{margin:0;font-size:15.5px;color:var(--gray);line-height:1.62}
+.tri p code{color:var(--ink)}
+.outside{margin:40px 0 0;font-size:15.5px;color:var(--gray);line-height:1.75;max-width:58em}
+.outside strong{font-weight:400;color:var(--ink)}
+.outside code{color:var(--ink)}
+
+/* FIG 01 */
+.ev{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);border-top:1px solid var(--ink);border-bottom:1px solid var(--ink)}
+.ev>div{padding:30px 38px 34px 0}
+.ev>div:nth-child(even){padding-left:38px;padding-right:0;border-left:1px solid var(--hair)}
+.ev>div:nth-child(n+3){border-top:1px solid var(--hair)}
+.ev .duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:30px}
+.ev .duo .bars{margin-top:18px}
+.ev .sub-l{font-family:var(--sans);font-size:12.5px;color:var(--gray);margin:0}
+.ev .lead{font-size:16.5px;line-height:1.6;color:var(--ink);margin:14px 0 22px;max-width:30em}
+.ev .hero-n{font-size:clamp(60px,8vw,96px);line-height:1;letter-spacing:-.035em;color:var(--accent);margin:16px 0 6px}
+.ev .mid-n{font-size:clamp(38px,4.4vw,52px);line-height:1;letter-spacing:-.025em;margin:16px 0 6px}
+.ev .mid-n small{font-size:.44em;color:var(--gray);letter-spacing:0;margin:0 6px}
+.ev .mid-n span{color:var(--gray)}
+.ev .d{font-family:var(--sans);font-size:13px;color:var(--gray);line-height:1.6;margin:0}
+.bars{margin-top:24px;display:grid;gap:11px}
+.bar{display:grid;grid-template-columns:74px minmax(0,1fr) 66px;gap:12px;align-items:center;font-family:var(--sans);font-size:12px;color:var(--gray)}
+.bar .t{height:9px;background:transparent;border-bottom:1px solid var(--hair);position:relative}
+.bar .t::after{content:"";position:absolute;left:0;top:0;bottom:-1px;width:0;background:var(--seg-c);transition:width 1.2s var(--ease)}
+.bar.fl{color:var(--ink)} .bar.fl .t::after{background:var(--accent)}
+.in .bar .t::after{width:var(--w)}
+.bar .r{text-align:right;color:var(--ink)}
+.rule{height:1px;background:var(--hair);margin:22px 0 16px}
+.kv{display:flex;justify-content:space-between;gap:12px;font-family:var(--sans);font-size:12.5px;color:var(--gray);padding:3px 0}
+.kv b{font-weight:400;color:var(--ink)}
+.note{margin:22px 0 0;font-family:var(--sans);font-size:12.5px;line-height:1.7;color:var(--gray);max-width:66em}
+
+/* FIG 02 */
+.tabs{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--ink)}
+.tabs button{font-family:var(--mono);font-size:13px;padding:12px 22px 12px 0;margin-right:22px;color:var(--gray);position:relative;transition:color .2s}
+.tabs button .k{font-family:var(--sans);font-size:10.5px;letter-spacing:.14em;margin-right:8px;color:var(--gray)}
+.tabs button::after{content:"";position:absolute;left:0;right:22px;bottom:-1px;height:3px;background:var(--accent);transform:scaleX(0);transform-origin:left;transition:transform .35s var(--ease)}
+.tabs button[aria-selected="true"]{color:var(--ink)}
+.tabs button[aria-selected="true"]::after{transform:scaleX(1)}
+.tabs .sp{flex:1}
+.tabs .replay{font-family:var(--sans);font-size:11px;letter-spacing:.16em;text-transform:uppercase;margin:0;padding-right:0}
+.tabs .replay::after{display:none}
+.tabs .replay:hover{color:var(--accent)}
+.term{background:var(--panel);border:1px solid var(--hair);border-top:0;padding:28px 32px;min-height:372px;font-family:var(--mono);font-size:13.5px;line-height:1.85;overflow-x:auto}
+.term div{white-space:pre;min-height:1.85em}
+.term .c .p{color:var(--accent);margin-right:10px}
+.term .o{color:var(--gray)}
+.term .ok::before{content:"\2713";color:var(--accent);margin-right:10px}
+.term .n{color:var(--gray);opacity:.8}
+.term .hl{color:var(--accent)}
+.caret{display:inline-block;width:.55em;height:1.05em;background:var(--ink);vertical-align:-.18em;margin-left:1px;animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+
+/* footer */
+footer{border-top:1px solid var(--ink);padding:26px 0 54px;margin-top:8px;font-family:var(--sans);font-size:12.5px;color:var(--gray);
+  display:flex;flex-wrap:wrap;gap:8px 26px;align-items:center}
+footer .sp{flex:1}
+footer a{color:var(--ink)}
+
+@media (max-width:1080px){
+  .hero-top,.hero-bar{grid-template-columns:minmax(0,1fr);gap:28px}
+  .stet{max-width:548px}
+}
+@media (max-width:860px){
+  body{font-size:17px}.wrap{padding:0 20px}
+  .hero{padding:56px 0 48px}.hero-bar{margin-top:32px;padding-top:22px;gap:20px}
+  .plate{padding:56px 0}
+  .tri,.ev{grid-template-columns:1fr}
+  .tri div+div,.ev>div+div{padding-left:0;border-left:0;border-top:1px solid var(--hair)}
+  .tri div{padding-bottom:22px}
+  .ev>div,.ev>div:nth-child(even){padding-left:0;padding-right:0;border-left:0}
+  .ev .duo{gap:20px}
+  .term{padding:20px 16px;font-size:12px}
+  .tools .gh{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:.01ms !important;animation:none !important}
+  html{scroll-behavior:auto}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="mast">
+  <a class="brand" href="#top" aria-label="OnlyLoops">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19.6 7.2A9 9 0 1 0 21 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="21" cy="7.4" r="1.7" fill="var(--accent)"/></svg>
+    <span>OnlyLoops</span>
+  </a>
+  <nav class="tools">
+    <a class="tbtn" href="./docs.html"><span class="en">Docs</span><span class="zh">文档</span></a>
+    <a class="tbtn gh" href="https://github.com/onlyloops/onlyloops" rel="noopener">GitHub</a>
+    <button class="tbtn" id="langBtn" type="button" aria-label="Switch language"><span class="en">中文</span><span class="zh">EN</span></button>
+    <button class="tbtn" id="themeBtn" type="button" aria-label="Toggle light and dark theme">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg>
+      <span class="en" id="themeEn">Dark</span><span class="zh" id="themeZh">深色</span>
+    </button>
+  </nav>
+</header>
+
+<main id="top">
+<section class="hero">
+  <div class="hero-top">
+    <div>
+      <h1>Less harness<span class="dot">.</span><br>Fewer tokens<span class="dot">.</span></h1>
+      <p class="manifesto">
+        <span class="en">We believe the best harness is no harness at all.</span>
+        <span class="zh">我们相信，最好的 Harness 就是没有 Harness。</span>
+      </p>
+    </div>
+    <figure class="stet">
+      <svg viewBox="0 0 548 268" fill="none" role="img" aria-label="A system prompt with everything struck out except: You are an agent with one bash tool.">
+        <rect x="0.5" y="0.5" width="547" height="267" fill="var(--panel)" stroke="var(--hair)" stroke-width="1"/>
+        <text x="32" y="38" fill="var(--gray)" font-family="var(--mono)" font-size="13" letter-spacing="1.4">SYSTEM PROMPT</text>
+        <line x1="32" y1="54" x2="516" y2="54" stroke="var(--hair)" stroke-width="1"/>
+        <text x="32" y="102" fill="var(--ink)" font-family="var(--serif)" font-size="24" textLength="226" lengthAdjust="spacingAndGlyphs">You are an agent with</text>
+        <text x="268" y="102" fill="var(--gray)" font-family="var(--serif)" font-size="24" textLength="192" lengthAdjust="spacingAndGlyphs">a planner, a router,</text>
+        <text x="32" y="146" fill="var(--gray)" font-family="var(--serif)" font-size="24" textLength="396" lengthAdjust="spacingAndGlyphs">a memory layer, forty-two tools, nine</text>
+        <text x="32" y="190" fill="var(--gray)" font-family="var(--serif)" font-size="24" textLength="388" lengthAdjust="spacingAndGlyphs">sub-agents, a 6,000-word prompt, and</text>
+        <text x="32" y="234" fill="var(--ink)" font-family="var(--serif)" font-size="24" textLength="150" lengthAdjust="spacingAndGlyphs">one bash tool.</text>
+        <path d="M264 95 q 100 -3 200 1" stroke="var(--accent)" stroke-width="2.25" stroke-linecap="round"/>
+        <path d="M28 140 q 200 -4 402 0 C 476 138 512 126 508 108 C 505 94 484 98 488 114 C 492 130 514 128 530 114" stroke="var(--accent)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M28 183 q 196 4 396 0" stroke="var(--accent)" stroke-width="2.25" stroke-linecap="round"/>
+        <line x1="34" y1="246" x2="180" y2="246" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-dasharray="0.1 8"/>
+        <text x="208" y="234" fill="var(--accent)" font-family="var(--serif)" font-size="22">stet</text>
+      </svg>
+    </figure>
+  </div>
+  <div class="hero-bar">
+    <div>
+      <div class="install">
+        <div class="cmd"><b>$</b><span id="installCmd">npm install -g onlyloops</span></div>
+        <button type="button" id="copyBtn" aria-live="polite"><span class="en" id="copyEn">Copy</span><span class="zh" id="copyZh">复制</span></button>
+      </div>
+    </div>
+    <p class="about">
+      <span class="en">A minimal TypeScript agent kernel for ACP clients, Feishu, and headless scripts — ~200-word prompt, one <code>bash</code> tool, and an editable <code>transcript.json</code>.</span>
+      <span class="zh">极简内核的 TypeScript Agent，支持 ACP 客户端、飞书与无头脚本——约 200 词提示词、一个 <code>bash</code> 工具、可自编辑的 <code>transcript.json</code>。</span>
+    </p>
+  </div>
+</section>
+
+<section class="plate" id="benchmarks">
+  <div class="phead">
+    <h2><span class="en">Terminal-Bench 2.0, 77 tasks × 3 rounds</span><span class="zh">Terminal-Bench 2.0，77 个任务 × 3 轮</span></h2>
+    <p><span class="en">Measured, not modelled. OnlyLoops and Codex on the same base model, 231 runs each.</span><span class="zh">全部为实测数据，没有任何示意公式。OnlyLoops 与 Codex 使用同一基座模型，各 231 次运行。</span></p>
+  </div>
+
+  <div class="ev" id="ev">
+    <div>
+      <div class="label"><span class="en">Total tokens vs Codex</span><span class="zh">总 Token，相对 Codex</span></div>
+      <div class="hero-n num">−44.5%</div>
+      <p class="d"><span class="en">Across 219 valid task pairs.</span><span class="zh">基于 219 组有效配对。</span></p>
+      <div class="bars">
+        <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">203.34M</span></div>
+        <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:55.5%"></span><span class="r num">112.92M</span></div>
+      </div>
+      <div class="rule"></div>
+      <div class="kv"><span><span class="en">Uncached input</span><span class="zh">未缓存输入</span></span><b class="num">−4.1%</b></div>
+      <div class="kv"><span><span class="en">Output</span><span class="zh">输出</span></span><b class="num">+5.6%</b></div>
+    </div>
+    <div>
+      <div class="label"><span class="en">Where the saving comes from</span><span class="zh">节省来自哪里</span></div>
+      <p class="lead"><span class="en">Fewer round-trips, and leaner input on each one. A prompt of about 200 words and a single <code>bash</code> tool leave little to resend.</span><span class="zh">往返次数更少，每次携带的输入也更轻。约 200 词的提示词加上一个 <code>bash</code> 工具，几乎没有什么需要反复重发。</span></p>
+      <div class="duo">
+        <div>
+          <div class="mid-n num">−31.1%</div>
+          <p class="sub-l"><span class="en">Model requests</span><span class="zh">模型请求数</span></p>
+          <div class="bars">
+            <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">6,149</span></div>
+            <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:68.9%"></span><span class="r num">4,235</span></div>
+          </div>
+        </div>
+        <div>
+          <div class="mid-n num">−19.8%</div>
+          <p class="sub-l"><span class="en">Average input per request</span><span class="zh">单次请求平均输入</span></p>
+          <div class="bars">
+            <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">32.9K</span></div>
+            <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:80.2%"></span><span class="r num">26.3K</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <div class="label"><span class="en">Pass rate</span><span class="zh">通过率</span></div>
+      <div class="mid-n num">82.3%<small>vs</small><span>80.5%</span></div>
+      <p class="d"><span class="en">A four-run margin is modest. Read it as parity or better.</span><span class="zh">仅 4 次运行的差距并不大，应理解为持平或略优。</span></p>
+      <div class="bars">
+        <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:82.3%"></span><span class="r num">190/231</span></div>
+        <div class="bar"><span>Codex</span><span class="t" style="--w:80.5%"></span><span class="r num">186/231</span></div>
+      </div>
+      <div class="rule"></div>
+      <div class="kv"><span><span class="en">Passed all 3 rounds</span><span class="zh">3 轮全部通过</span></span><b class="num">60/77 · 58/77</b></div>
+    </div>
+    <div>
+      <div class="label"><span class="en">Estimated baseline cost</span><span class="zh">估算基准成本</span></div>
+      <div class="mid-n num">$147.77<small>vs</small><span>$183.12</span></div>
+      <p class="d"><span class="en">19.3% lower, on the same 219 pairs.</span><span class="zh">低 19.3%，同样基于 219 组配对。</span></p>
+      <div class="bars">
+        <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">$183.12</span></div>
+        <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:80.7%"></span><span class="r num">$147.77</span></div>
+      </div>
+      <div class="rule"></div>
+      <div class="kv"><span><span class="en">Standard list rates. Illustrative, not an invoice.</span><span class="zh">按标准目录价估算，仅供参考，并非账单。</span></span></div>
+    </div>
+  </div>
+  <p class="note"><span class="en"><sup>†</sup> Method. A 77-task subset of Terminal-Bench 2.0 (89 tasks in total), 3 rounds, same base model for both agents. Pass rate counts all 231 runs per agent. Tokens, requests, input per request and cost use the 219 valid pairs that remain after excluding a disk-anomaly window. No OnlyLoops run edited its own transcript: peak single-turn input was about 135.5K in a 272K window, so none of the saving comes from context pruning.</span><span class="zh"><sup>†</sup> 方法说明：取 Terminal-Bench 2.0（共 89 个任务）中的 77 个任务子集，运行 3 轮，两个智能体使用同一基座模型。通过率按各自全部 231 次运行统计；Token、请求数、单次请求输入与成本排除磁盘异常窗口后，采用 219 组有效配对。全部 OnlyLoops 运行中没有一次主动编辑 transcript：单轮输入峰值约 135.5K，窗口为 272K，因此上述节省与上下文裁剪无关。</span></p>
+
+  <div class="tri">
+    <div>
+      <span class="n">I</span>
+      <h3><span class="en">One prompt, about 200 words</span><span class="zh">一段提示词，约 200 词</span></h3>
+      <p><span class="en">Descriptive, not procedural. It tells the model where it is and gets out of the way.</span><span class="zh">只做描述，不写流程。告诉模型身在何处，然后让开。</span></p>
+    </div>
+    <div>
+      <span class="n">II</span>
+      <h3><span class="en">One tool: <code>bash</code></span><span class="zh">一个工具：<code>bash</code></span></h3>
+      <p><span class="en">No schema catalog to resend every turn. The shell already speaks to everything on the machine.</span><span class="zh">没有需要逐轮重发的 Schema 目录。Shell 本来就能调动机器上的一切。</span></p>
+    </div>
+    <div>
+      <span class="n">III</span>
+      <h3><span class="en">One file the model can edit</span><span class="zh">一份模型可以编辑的文件</span></h3>
+      <p><span class="en"><code>$ONLYLOOPS_SESSION/transcript.json</code> is an ordinary file. When a long session nears the window limit or needs pruning, the model can edit it. Edits are SHA-256 verified before adoption, with automatic rollback to <code>last_good</code>. An escape hatch for long sessions, not a routine.</span><span class="zh"><code>$ONLYLOOPS_SESSION/transcript.json</code> 只是一份普通文件。当长会话逼近窗口上限或需要裁剪时，模型可以直接编辑它。改动经 SHA-256 校验后才被采纳，出错时自动回滚到 <code>last_good</code>。它是长会话的安全出口，而不是例行动作。</span></p>
+    </div>
+  </div>
+  <p class="outside">
+    <span class="en"><strong>Outside <code>src/core/</code>, 15 decoupled host modules:</strong> provider auth and model catalog, an OS-native sandbox (<code>bwrap</code> on Linux, Seatbelt on macOS), tree sessions (<code>tree</code>, <code>fork</code>), MCP, detached jobs, ACP v1, a daemon, Feishu IM, and more. The core is closed to modification; an architecture test keeps it from importing any of them.</span>
+    <span class="zh"><strong><code>src/core/</code> 之外，是 15 个解耦的宿主模块：</strong>认证与模型目录、操作系统原生沙箱（Linux <code>bwrap</code>、macOS Seatbelt）、树状会话（<code>tree</code>、<code>fork</code>）、MCP、后台任务、ACP v1、Daemon、飞书 IM 等。内核对修改关闭，并由架构测试禁止它引入任何业务模块。</span>
+  </p>
+</section>
+
+<section class="plate" id="usage">
+  <div class="phead">
+    <h2><span class="en">Four ways in</span><span class="zh">四种用法</span></h2>
+    <p><span class="en">Any ACP wrapper first. Then a Feishu chat, OnlyLoops extending itself while it runs, or a headless script and a daemon.</span><span class="zh">首先是任意 ACP 客户端；其次是飞书会话、让 OnlyLoops 在运行中扩展自己，以及无头脚本与 Daemon。</span></p>
+  </div>
+  <div class="tabs" role="tablist" id="tabs">
+    <button type="button" role="tab" data-tab="acp" aria-selected="true"><span class="k">01</span>acp (any wrapper)</button>
+    <button type="button" role="tab" data-tab="feishu" aria-selected="false"><span class="k">02</span>feishu &amp; botmux</button>
+    <button type="button" role="tab" data-tab="evolve" aria-selected="false"><span class="k">03</span>self-evolve /reload</button>
+    <button type="button" role="tab" data-tab="headless" aria-selected="false"><span class="k">04</span>headless &amp; daemon</button>
+    <span class="sp"></span>
+    <button type="button" class="replay" id="replayBtn"><span class="en">Replay</span><span class="zh">重播</span></button>
+  </div>
+  <div class="term" id="term" role="tabpanel" aria-label="Terminal demonstration"></div>
+  <p class="cap"><span class="en">Simulated output. Commands and flags are real; session IDs, paths and timings are for demonstration.</span><span class="zh">演示输出。命令与参数真实存在；会话 ID、路径与耗时仅为演示。</span></p>
+</section>
+</main>
+
+<footer>
+  <a href="./docs.html"><span class="en">Docs</span><span class="zh">文档</span></a>
+  <a href="https://github.com/onlyloops/onlyloops" rel="noopener">github.com/onlyloops/onlyloops</a>
+  <a href="https://www.npmjs.com/package/onlyloops" rel="noopener">npm <code>onlyloops</code></a>
+  <span><span class="en">MIT License</span><span class="zh">MIT 许可证</span></span>
+  <span class="sp"></span>
+  <span><span class="en">In the lineage of</span><span class="zh">承袭自</span> FreeHand · pi · Codex</span>
+</footer>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var root = document.documentElement;
+  var $ = function (id) { return document.getElementById(id); };
+  var store = function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} };
+  var lang = function () { return /^zh/.test(root.lang) ? 'zh' : 'en'; };
+  var reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var TITLE = { en: 'OnlyLoops — Less harness. Fewer tokens.', zh: 'OnlyLoops — Less harness. Fewer tokens.' };
+
+  /* ---------- theme + language ---------- */
+  function syncChrome() {
+    var dark = root.getAttribute('data-theme') === 'dark';
+    $('themeEn').textContent = dark ? 'Light' : 'Dark';
+    $('themeZh').textContent = dark ? '浅色' : '深色';
+    document.title = TITLE[lang()];
+  }
+  $('themeBtn').addEventListener('click', function () {
+    var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next); store('onlyloops:theme', next); syncChrome();
+  });
+  $('langBtn').addEventListener('click', function () {
+    var next = lang() === 'zh' ? 'en' : 'zh';
+    root.lang = next === 'zh' ? 'zh-CN' : 'en'; store('onlyloops:lang', next);
+    syncChrome(); renderTerm(true);
+  });
+
+  /* ---------- copy ---------- */
+  $('copyBtn').addEventListener('click', function () {
+    var text = $('installCmd').textContent, btn = this;
+    var done = function () {
+      btn.classList.add('done'); $('copyEn').textContent = 'Copied'; $('copyZh').textContent = '已复制';
+      setTimeout(function () { btn.classList.remove('done'); $('copyEn').textContent = 'Copy'; $('copyZh').textContent = '复制'; }, 1600);
+    };
+    var fallback = function () {
+      var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) {}
+      document.body.removeChild(ta);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+  });
+
+  /* ---------- FIG. 01: reveal bars ---------- */
+  var ev = $('ev');
+  if ('IntersectionObserver' in window && !reduced) {
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) { ev.classList.add('in'); io.disconnect(); } });
+    }, { threshold: 0.2 });
+    io.observe(ev);
+  } else ev.classList.add('in');
+
+  /* ---------- FIG. 02: command strip ---------- */
+  var SCRIPTS = {
+    acp: [
+      { k: 'n', en: '# sign in once, then serve ACP v1 over stdio to Zed, JetBrains, T3, Orca or BotMux', zh: '# 登录一次，随后通过 stdio 向 Zed、JetBrains、T3、Orca 或 BotMux 提供 ACP v1' },
+      { k: 'c', p: '$', s: 'onlyloops init' },
+      { k: 'ok', s: 'runtime · OS sandbox · providers' },
+      { k: 'ok', s: 'signed in · saved ~/.onlyloops/auth.json' },
+      { k: 'c', p: '$', s: 'onlyloops acp --sandbox workspace-write' },
+      { k: 'o', s: '<- {"jsonrpc":"2.0","id":1,"method":"initialize"}' },
+      { k: 'o', s: '-> {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' },
+      { k: 'o', s: '<- {"jsonrpc":"2.0","id":2,"method":"session/new"}' },
+      { k: 'o', s: '<- {"jsonrpc":"2.0","id":3,"method":"session/prompt"}' },
+      { k: 'o', s: '<- {"jsonrpc":"2.0","id":4,"method":"session/set_model"}' },
+      { k: 'n', en: '# the wrapper owns the interface; OnlyLoops is the kernel underneath', zh: '# 界面交给客户端，OnlyLoops 只做底下的内核' }
+    ],
+    feishu: [
+      { k: 'n', en: '# after `onlyloops login`, from a persistent workspace on Linux or macOS', zh: '# 先执行 `onlyloops login`，然后在 Linux 或 macOS 的常驻工作目录中运行' },
+      { k: 'c', p: '$', s: 'onlyloops feishu up' },
+      { k: 'ok', s: 'lark-cli · profile default · bot open ID' },
+      { k: 'ok', s: 'registered systemd user service (launchd login agent on macOS)' },
+      { k: 'ok', s: 'sandbox workspace-write · commands require card approval' },
+      { k: 'c', p: '$', s: 'onlyloops feishu status' },
+      { k: 'o', s: 'active (running) · pid 48213 · ~/.onlyloops/logs/feishu-default.log' },
+      { k: 'c', p: '$', s: 'onlyloops feishu logs -f -n 100' },
+      { k: 'o', s: 'message received · approval card answered · final card sent' },
+      { k: 'n', en: '# BotMux reaches the same kernel over ACP', zh: '# BotMux 则通过 ACP 接入同一个内核' },
+      { k: 'c', p: '$', s: 'onlyloops acp' }
+    ],
+    evolve: [
+      { k: 'n', en: '# ask for a capability; it lands as an extension, never in src/core/', zh: '# 提出一个能力需求；它以扩展的形式落地，不会改动 src/core/' },
+      { k: 'c', p: '>', s: 'Build an extension that logs a changelog line for every turn that edits files' },
+      { k: 'o', s: '$ cat > ~/.onlyloops/extensions/changelog.ts' },
+      { k: 'o', s: '$ git status --short src/core/' },
+      { k: 'ok', s: 'src/core/ untouched' },
+      { k: 'c', p: '>', s: '/reload' },
+      { k: 'hl', s: 'Reloaded: 1 provider(s), 3 skill(s), 2 prompt template(s), 1 extension(s).' },
+      { k: 'c', p: '>', s: '/extensions' },
+      { k: 'o', s: 'changelog  ~/.onlyloops/extensions/changelog.ts  (user)' },
+      { k: 'n', en: '# on the Feishu host the same reload lands at the next turn boundary', zh: '# 在飞书宿主上，同样的重载会在下一个轮次边界生效' }
+    ],
+    headless: [
+      { k: 'n', en: '# scripts and CI: configure a provider first (`onlyloops login` or an env var)', zh: '# 脚本与 CI：先配置好模型供应方（`onlyloops login` 或环境变量）' },
+      { k: 'c', p: '$', s: 'onlyloops -p "Inspect this repository and summarize its test setup" --sandbox workspace-write' },
+      { k: 'o', s: '$ ls && cat package.json' },
+      { k: 'o', s: '$ pnpm test' },
+      { k: 'ok', s: 'final answer on stdout · exit 0' },
+      { k: 'n', en: '# add --json for newline-delimited KernelEvent JSON on stdout', zh: '# 加上 --json，可在 stdout 得到按行分隔的 KernelEvent JSON' },
+      { k: 'c', p: '$', s: 'onlyloops daemon --port 4180' },
+      { k: 'o', s: 'listening on http://127.0.0.1:4180 · HTTP JSON-RPC + SSE' },
+      { k: 'c', p: '$', s: 'onlyloops session list' },
+      { k: 'n', en: '# several clients can observe one live session, or take it over', zh: '# 多个客户端可以同时观察同一个运行中的会话，也可以接管它' }
+    ]
+  };
+  var tab = 'acp', run = 0, term = $('term');
+  function lineEl(step) {
+    var d = document.createElement('div'); d.className = step.k;
+    if (step.k === 'c') { var p = document.createElement('span'); p.className = 'p'; p.textContent = step.p; d.appendChild(p); d.appendChild(document.createElement('span')); }
+    return d;
+  }
+  function textOf(step) { return step.k === 'n' ? step[lang()] : step.s; }
+  function renderTerm(instant) {
+    var my = ++run, steps = SCRIPTS[tab], i = 0;
+    term.textContent = '';
+    if (instant || reduced) {
+      steps.forEach(function (s) { var d = lineEl(s); (s.k === 'c' ? d.lastChild : d).appendChild(document.createTextNode(textOf(s))); term.appendChild(d); });
+      return;
+    }
+    var caret = document.createElement('span'); caret.className = 'caret';
+    function next() {
+      if (my !== run) return;
+      if (i >= steps.length) { if (caret.parentNode) caret.parentNode.removeChild(caret); return; }
+      var s = steps[i++], d = lineEl(s), txt = textOf(s);
+      term.appendChild(d);
+      if (s.k !== 'c') { d.appendChild(document.createTextNode(txt)); setTimeout(next, s.k === 'n' ? 420 : 240); return; }
+      var tgt = d.lastChild, n = 0; d.appendChild(caret);
+      (function type() {
+        if (my !== run) return;
+        if (n < txt.length) { n += 1; tgt.textContent = txt.slice(0, n); setTimeout(type, 16 + (n % 5) * 5); }
+        else setTimeout(next, 380);
+      })();
+    }
+    setTimeout(next, 200);
+  }
+  var tabBtns = document.querySelectorAll('#tabs [role=tab]');
+  Array.prototype.forEach.call(tabBtns, function (b) {
+    b.addEventListener('click', function () {
+      tab = b.getAttribute('data-tab');
+      Array.prototype.forEach.call(tabBtns, function (x) { x.setAttribute('aria-selected', String(x === b)); });
+      renderTerm(false);
+    });
+  });
+  $('replayBtn').addEventListener('click', function () { renderTerm(false); });
+
+  /* ---------- boot ---------- */
+  syncChrome(); renderTerm(true);
+  if ('IntersectionObserver' in window && !reduced) {
+    var tio = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) { renderTerm(false); tio.disconnect(); } });
+    }, { threshold: 0.4 });
+    tio.observe(term);
+  }
+})();
+</script>
+</body>
+</html>

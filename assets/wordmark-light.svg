@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="56" viewBox="0 0 260 56" fill="none">
+  <g transform="translate(6, 6)">
+    <path d="M33.2 12.6 A15 15 0 1 0 36.8 24.6" stroke="#151413" stroke-width="3.2" stroke-linecap="round"/>
+    <circle cx="36.2" cy="14.2" r="3.3" fill="#9E2A2B"/>
+  </g>
+  <text x="58" y="37" fill="#151413" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, Songti SC, Noto Serif CJK SC, Source Han Serif SC, serif" font-size="31" font-weight="400" letter-spacing="0.2">OnlyLoops</text>
+</svg>

@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OnlyLoops Docs</title>
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<meta property="og:title" content="OnlyLoops Docs">
+<meta property="og:description" content="Documentation for OnlyLoops: minimal TypeScript agent kernel, ACP server, Feishu gateway, and 15 host modules.">
+<meta property="og:image" content="https://onlyloops.github.io/onlyloops/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://onlyloops.github.io/onlyloops/og-card.png">
+<script>
+(function () {
+  var d = document.documentElement, l = null, t = null;
+  try { l = localStorage.getItem("onlyloops:lang"); t = localStorage.getItem("onlyloops:theme"); } catch (e) {}
+  if (l === "zh") l = "zh-CN";
+  if (l !== "en" && l !== "zh-CN") l = /^zh/i.test(navigator.language || "") ? "zh-CN" : "en";
+  if (t !== "dark" && t !== "light") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  d.setAttribute("lang", l); d.setAttribute("data-theme", t);
+})();
+</script>
+<style>
+:root{
+  --paper:#FAF7F2; --paper-2:#F1ECE3; --ink:#151413; --ink-2:#5E5952; --ink-3:#8C857A; --rule:#DFD9CE; --accent:#9E2A2B;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua","Source Serif 4",Georgia,"Songti SC","Noto Serif CJK SC","Source Han Serif SC","STSong","SimSun",serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+}
+[data-theme="dark"]{--paper:#131211; --paper-2:#1B1917; --ink:#EEE8DE; --ink-2:#A29B90; --ink-3:#7A746A; --rule:#322E29; --accent:#D8594F}
+html[lang="en"] body [lang="zh-CN"]{display:none!important}
+html[lang^="zh"] body [lang="en"]{display:none!important}
+html,body,body *{font-style:normal!important}
+*{box-sizing:border-box}
+html{scroll-padding-top:70px}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--serif);font-size:17.5px;line-height:1.72;-webkit-font-smoothing:antialiased;transition:background .25s,color .25s}
+a{color:var(--accent);text-decoration:none;border-bottom:1px solid var(--rule)}
+a:hover{border-bottom-color:var(--accent)}
+code,pre{font-family:var(--mono);font-size:.82em}
+:not(pre)>code{background:var(--paper-2);padding:.05em .3em;border-radius:2px}
+
+.top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--paper) 92%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--rule)}
+.top .in{max-width:1160px;margin:0 auto;padding:.75rem 1.5rem;display:flex;align-items:center;gap:.5rem}
+.brand{display:inline-flex;align-items:center;gap:10px;font-family:var(--serif);font-weight:400;font-size:20px;letter-spacing:.01em;border:0;color:var(--ink)}
+.brand svg{width:22px;height:22px;display:block}
+.brand:hover{color:var(--ink)}
+.crumb{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);flex:1;margin-left:.4rem}
+.home{font-family:var(--mono);font-size:12.5px;color:var(--ink-2);border:0;margin-right:.6rem}
+.home:hover{color:var(--accent)}
+.btn{font-family:var(--mono);font-size:12px;background:none;color:var(--ink-2);border:1px solid var(--rule);border-radius:2px;padding:.22rem .6rem;cursor:pointer;min-width:5.6em}
+.btn:hover{color:var(--ink);border-color:var(--ink-3)}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#langBtn .o{color:var(--ink-3)}
+html[lang="en"] #langBtn .en,html[lang^="zh"] #langBtn .zh{color:var(--accent);font-weight:700}
+
+.wrap{max-width:1160px;margin:0 auto;padding:0 1.5rem;display:grid;grid-template-columns:230px minmax(0,1fr);gap:3.5rem}
+.side{position:sticky;top:58px;align-self:start;max-height:calc(100vh - 58px);overflow:auto;padding:2.2rem 0 2rem;font-family:var(--mono);font-size:12.5px}
+.side .g{color:var(--ink-3);letter-spacing:.14em;text-transform:uppercase;font-size:10.5px;margin:1.4rem 0 .4rem}
+.side .g:first-child{margin-top:0}
+.side .g b{color:var(--accent);font-weight:500;margin-right:.4rem}
+.side ul{list-style:none;margin:0;padding:0}
+.side a{display:block;color:var(--ink-2);border:0;border-left:1px solid var(--rule);padding:.16rem 0 .16rem .8rem}
+.side a:hover{color:var(--ink)}
+.side a.on{color:var(--accent);border-left-color:var(--accent)}
+
+main{max-width:720px;padding:2.4rem 0 5rem}
+h1{font-size:2.3rem;line-height:1.15;font-weight:600;margin:0 0 .8rem;letter-spacing:-.01em}
+.manifesto{font-size:1.05rem;color:var(--ink);margin:0 0 1rem;padding-left:.9rem;border-left:2px solid var(--accent)}
+.lede{color:var(--ink-2);font-size:1.08rem;margin:0 0 1rem}
+.part{font-family:var(--mono);font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-3);margin:4rem 0 .4rem;padding-top:1.4rem;border-top:2px solid var(--ink)}
+.part b{color:var(--accent);font-weight:500;margin-right:.6rem}
+h2{font-size:1.55rem;font-weight:600;margin:2.6rem 0 .6rem}
+h3{font-size:1.12rem;font-weight:600;margin:1.8rem 0 .4rem}
+p{margin:.75rem 0}
+ul.plain{padding-left:1.2rem} ul.plain li{margin:.25rem 0}
+.note{font-size:.93rem;color:var(--ink-2);border-left:2px solid var(--accent);padding:.1rem 0 .1rem .8rem;margin:1rem 0}
+
+.code{position:relative;border:1px solid var(--rule);background:var(--paper-2);border-radius:2px;margin:1rem 0 1.3rem}
+.code pre{margin:0;padding:.85rem 1rem;overflow-x:auto;line-height:1.62;color:var(--ink)}
+.code .c{color:var(--ink-3)}
+.copy{position:absolute;top:.4rem;right:.4rem;font-family:var(--mono);font-size:11px;background:var(--paper);color:var(--ink-2);border:1px solid var(--rule);border-radius:2px;padding:.1rem .5rem;cursor:pointer;min-width:4.4em}
+.copy:hover{color:var(--ink);border-color:var(--ink-3)}
+
+table{width:100%;border-collapse:collapse;font-size:.92rem;margin:1rem 0}
+th{text-align:left;font-weight:600;border-top:2px solid var(--ink);border-bottom:1px solid var(--ink);padding:.45rem .5rem .45rem 0}
+td{border-bottom:1px solid var(--rule);padding:.45rem .5rem .45rem 0;vertical-align:top}
+td:first-child{font-family:var(--mono);font-size:.84em;white-space:nowrap;padding-right:1.2rem}
+
+.mod{border-top:1px solid var(--rule);padding:1.2rem 0 .4rem}
+.mod h3{margin:0;display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap}
+.mod h3 code{background:none;padding:0;font-size:.78em;color:var(--ink-3);font-weight:400}
+.mod p{margin:.4rem 0;color:var(--ink-2)}
+.mod dl{display:grid;grid-template-columns:5.5rem 1fr;gap:.2rem .8rem;margin:.5rem 0 .6rem;font-size:.88rem}
+.mod dt{font-family:var(--mono);font-size:.82em;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);padding-top:.15rem}
+.mod dd{margin:0}
+
+.schem{border:1px solid var(--rule);margin:1.2rem 0 .4rem;padding:1.2rem 1rem 1rem}
+.schem svg{width:100%;height:auto;display:block}
+.dl{stroke:var(--ink);stroke-width:1;fill:none}
+.dd{stroke:var(--ink-3);stroke-width:1;fill:none;stroke-dasharray:4 3}
+.dk{fill:var(--paper-2);stroke:var(--accent);stroke-width:1.2}
+.tx{fill:var(--ink);font-family:var(--mono);font-size:12px}
+.ts{fill:var(--ink-2);font-family:var(--mono);font-size:10.5px}
+.tla{fill:var(--accent);font-family:var(--mono);font-size:10px;letter-spacing:.14em}
+.ar{fill:var(--ink)}
+.cap{font-size:.86rem;color:var(--ink-3);margin:.4rem 0 1.4rem}
+
+.foot{margin-top:4rem;padding-top:1.4rem;border-top:1px solid var(--rule);font-family:var(--mono);font-size:11.5px;color:var(--ink-3);display:flex;gap:1.4rem;flex-wrap:wrap}
+.foot a{color:var(--ink-2)}
+
+@media (max-width:860px){
+  .wrap{grid-template-columns:1fr;gap:0}
+  .side{position:static;max-height:none;padding:1.4rem 0 1rem;border-bottom:1px solid var(--rule);columns:2;column-gap:1.5rem}
+  .side .g{break-after:avoid}
+  .crumb{display:none}
+  .brand{margin-right:auto}
+}
+@media (max-width:540px){
+  .top .in{padding:.65rem 1rem;gap:.4rem}
+  .brand{gap:7px;font-size:18px}
+  .brand svg{width:20px;height:20px}
+  .home{display:none}
+  .btn{padding:.2rem .45rem;min-width:0;font-size:11.5px;white-space:nowrap}
+}
+</style>
+</head>
+<body>
+
+<header class="top"><div class="in">
+  <a class="brand" href="./" aria-label="OnlyLoops"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19.6 7.2A9 9 0 1 0 21 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="21" cy="7.4" r="1.7" fill="var(--accent)"/></svg><span>OnlyLoops</span></a>
+  <span class="crumb">/ docs</span>
+  <a class="home" href="./">← <span lang="en">Home</span><span lang="zh-CN">首页</span></a>
+  <button class="btn" id="langBtn" type="button"><span class="o en">EN</span> / <span class="o zh">中文</span></button>
+  <button class="btn" id="themeBtn" type="button">◐ Dark</button>
+</div></header>
+
+<div class="wrap">
+<nav class="side" aria-label="Docs">
+  <div class="g"><b>1</b><span lang="en">Start</span><span lang="zh-CN">开始</span></div>
+  <ul>
+    <li><a href="#install"><span lang="en">Install</span><span lang="zh-CN">安装</span></a></li>
+    <li><a href="#first-run"><span lang="en">First run</span><span lang="zh-CN">首次运行</span></a></li>
+    <li><a href="#providers"><span lang="en">Providers &amp; models</span><span lang="zh-CN">Provider 与模型</span></a></li>
+  </ul>
+  <div class="g"><b>2</b><span lang="en">Guides</span><span lang="zh-CN">接入指南</span></div>
+  <ul>
+    <li><a href="#cli"><span lang="en">REPL &amp; headless</span><span lang="zh-CN">REPL 与 headless</span></a></li>
+    <li><a href="#feishu"><span lang="en">Feishu bot</span><span lang="zh-CN">飞书机器人</span></a></li>
+    <li><a href="#botmux">BotMux</a></li>
+    <li><a href="#acp"><span lang="en">Editors (ACP v1)</span><span lang="zh-CN">编辑器（ACP v1）</span></a></li>
+    <li><a href="#daemon"><span lang="en">Daemon &amp; mesh</span><span lang="zh-CN">Daemon 与 mesh</span></a></li>
+    <li><a href="#self-improve"><span lang="en">Self-improvement</span><span lang="zh-CN">自我改进</span></a></li>
+  </ul>
+  <div class="g"><b>3</b><span lang="en">Architecture</span><span lang="zh-CN">架构</span></div>
+  <ul>
+    <li><a href="#core"><span lang="en">Closed core</span><span lang="zh-CN">封闭内核</span></a></li>
+    <li><a href="#transcript"><span lang="en">Editable transcript</span><span lang="zh-CN">可编辑 transcript</span></a></li>
+  </ul>
+  <div class="g"><b>4</b><span lang="en">Modules</span><span lang="zh-CN">模块参考</span></div>
+  <ul>
+    <li><a href="#m-discovery-router">discovery-router</a></li>
+    <li><a href="#m-sandbox-guard">sandbox-guard</a></li>
+    <li><a href="#m-detached-jobs">detached-jobs</a></li>
+    <li><a href="#m-tree-session">tree-session</a></li>
+    <li><a href="#m-meter-xray">meter-xray</a></li>
+    <li><a href="#m-user-instructions">user-instructions</a></li>
+    <li><a href="#m-multimodal">multimodal</a></li>
+    <li><a href="#m-protocol-acp">protocol-acp</a></li>
+    <li><a href="#m-protocol-daemon">protocol-daemon</a></li>
+    <li><a href="#m-protocol-im">protocol-im</a></li>
+    <li><a href="#m-session-mesh">session-mesh</a></li>
+    <li><a href="#m-peer-exchange">peer-exchange</a></li>
+    <li><a href="#m-mcp-bridge">mcp-bridge</a></li>
+    <li><a href="#m-skills">skills</a></li>
+    <li><a href="#m-extensions">extensions</a></li>
+  </ul>
+</nav>
+
+<main>
+  <h1 lang="en">OnlyLoops documentation</h1>
+  <h1 lang="zh-CN">OnlyLoops 文档</h1>
+  <p class="manifesto" lang="en">We believe the best harness is no harness at all. Less harness, fewer tokens.</p>
+  <p class="manifesto" lang="zh-CN">我们相信，最好的 Harness 就是没有 Harness。Less harness, fewer tokens.</p>
+  <p class="lede" lang="en">The model gets a ~200-word prompt, a single <code>bash</code> tool and a <code>transcript.json</code> it trims itself. Everything else (auth, the OS sandbox, sessions, MCP, and the terminal, Feishu, BotMux, ACP editor and daemon front ends) lives on the host, outside the context window. These docs cover setup for each front end, how the kernel is built, and all 15 modules.</p>
+  <p class="lede" lang="zh-CN">模型只拿到约 200 词的 prompt、一个 <code>bash</code> 工具和一份自己裁剪的 <code>transcript.json</code>。其余一切（认证、OS 沙箱、会话、MCP，以及终端、飞书、BotMux、ACP 编辑器与 daemon 这些入口）都在宿主侧、在上下文窗口之外。本文档介绍各入口的接入、内核的构成，以及全部 15 个模块。</p>
+
+  <!-- 1 START -->
+  <div class="part"><b>1</b><span lang="en">Start</span><span lang="zh-CN">开始</span></div>
+
+  <h2 id="install"><span lang="en">Install</span><span lang="zh-CN">安装</span></h2>
+  <p lang="en">OnlyLoops needs Node.js 22 or later. Install it from npm:</p>
+  <p lang="zh-CN">需要 Node.js 22 或更高版本。从 npm 安装：</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>npm install -g onlyloops
+onlyloops --version</pre></div>
+  <h3 id="install-release"><span lang="en">From a GitHub release</span><span lang="zh-CN">从 GitHub Release 安装</span></h3>
+  <p lang="en">Each tagged release also attaches a verified tarball to GitHub. Download it with an authenticated <code>gh</code>.</p>
+  <p lang="zh-CN">每个版本也会把验证过的 tarball 附在 GitHub Release 上，用已登录的 <code>gh</code> 下载。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>gh release download v0.1.0 --repo onlyloops/onlyloops --pattern onlyloops-0.1.0.tgz
+npm install --global ./onlyloops-0.1.0.tgz</pre></div>
+  <h3 id="install-source"><span lang="en">From source</span><span lang="zh-CN">从源码构建</span></h3>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/onlyloops/onlyloops.git &amp;&amp; cd onlyloops
+pnpm install
+pnpm run build
+pnpm test
+node dist/cli.js doctor</pre></div>
+
+  <h2 id="first-run"><span lang="en">First run</span><span lang="zh-CN">首次运行</span></h2>
+  <p lang="en">Run <code>onlyloops</code>. If no provider is configured, it offers the same sign-in options as <code>onlyloops login</code>, then opens the REPL using your settings or automatic routing.</p>
+  <p lang="zh-CN">直接运行 <code>onlyloops</code>。若还没有配置 provider，它会提供与 <code>onlyloops login</code> 相同的登录选项，随后按现有设置或自动路由进入 REPL。</p>
+  <p lang="en">For a guided check, run <code>onlyloops init</code>. It checks the runtime, sandbox and providers, offers login, and can create a starter <code>~/.onlyloops/models.json</code> for a local server. Existing catalogs are preserved.</p>
+  <p lang="zh-CN">想要一次完整检查，运行 <code>onlyloops init</code>：检查运行时、沙箱与 provider，需要时引导登录，并可为本地模型服务生成初始的 <code>~/.onlyloops/models.json</code>。已有的目录文件不会被覆盖。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops          <span class="c"><span lang="en"># guided login, then the REPL</span><span lang="zh-CN"># 引导登录，然后进入 REPL</span></span>
+onlyloops init     <span class="c"><span lang="en"># check runtime, sandbox, providers</span><span lang="zh-CN"># 检查运行时、沙箱和 provider</span></span>
+onlyloops doctor   <span class="c"><span lang="en"># runtime, sandbox backend, providers, MCP servers</span><span lang="zh-CN"># 运行时、沙箱后端、provider、MCP 服务</span></span></pre></div>
+  <p class="note" lang="en">Headless <code>-p</code>, ACP and daemon modes don't prompt. Configure a provider first with <code>onlyloops login</code> or an environment variable such as <code>OPENAI_API_KEY</code>; otherwise they exit with an error.</p>
+  <p class="note" lang="zh-CN">headless <code>-p</code>、ACP 与 daemon 模式不会交互引导。请先用 <code>onlyloops login</code> 或 <code>OPENAI_API_KEY</code> 等环境变量配置 provider，否则会报错退出。</p>
+
+  <h2 id="providers"><span lang="en">Providers &amp; models</span><span lang="zh-CN">Provider 与模型</span></h2>
+  <p lang="en">Choose a built-in provider if you have an account or API key. For a local server or a custom URL, skip to <a href="#custom-models">compatible endpoints</a>.</p>
+  <p lang="zh-CN">已有账号或 API 密钥，先看内置服务。使用本地模型或自定义网关，直接看<a href="#custom-models">兼容接口</a>。</p>
+  <p lang="en">OnlyLoops keeps saved logins in <code>auth.json</code>, custom endpoints and model IDs in <code>models.json</code>, and your startup choice in <code>settings.json</code>. The user directory defaults to <code>~/.onlyloops/</code>. Set <code>ONLYLOOPS_HOME</code> to use a different directory.</p>
+  <p lang="zh-CN">OnlyLoops 用 <code>auth.json</code> 保存登录信息，用 <code>models.json</code> 定义自建服务地址和模型 ID，用 <code>settings.json</code> 指定启动时的默认选择。用户目录默认为 <code>~/.onlyloops/</code>，可通过 <code>ONLYLOOPS_HOME</code> 更改。</p>
+  <h3 id="builtin-models"><span lang="en">Sign in and test a model</span><span lang="zh-CN">登录并验证模型</span></h3>
+  <p lang="en">In <code>onlyloops login</code> or <code>onlyloops init</code>, move with ↑ and ↓, press Space to toggle each choice and Enter to confirm. Esc cancels. You can also sign in directly. Choose one of these commands.</p>
+  <p lang="zh-CN">运行 <code>onlyloops login</code> 或 <code>onlyloops init</code>，用 ↑ ↓ 移动，空格勾选或取消勾选，回车确认，Esc 退出。也可以按账号类型选择下面一条命令直接登录。</p>
+  <p lang="en"><strong>OpenAI API key.</strong> Enter it at the prompt, or skip login if your shell already exports <code>OPENAI_API_KEY</code>.</p>
+  <p lang="zh-CN"><strong>OpenAI API 密钥。</strong>按提示输入密钥。如果当前终端已设置 <code>OPENAI_API_KEY</code>，可以跳过登录。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops login openai</pre></div>
+  <p lang="en"><strong>ChatGPT subscription.</strong> Choose browser or device sign-in. Use <code>openai-codex</code> as the provider in the test below and pick a model from its list.</p>
+  <p lang="zh-CN"><strong>ChatGPT 订阅。</strong>选择浏览器或设备码登录。验证时把下方的服务名换成 <code>openai-codex</code>，并选择该服务下列出的模型。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops login openai-codex</pre></div>
+  <p lang="en">Check the provider and model IDs. The last command sends a real request and may incur charges. A reply confirms the connection.</p>
+  <p lang="zh-CN">先查看服务和模型 ID。最后一条命令会实际调用模型，可能产生费用。收到回复说明请求已跑通。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops providers
+onlyloops models list
+onlyloops --provider openai -m gpt-5-mini -p "Reply with OK"</pre></div>
+  <p lang="en">OnlyLoops stores saved logins in <code>~/.onlyloops/auth.json</code>. Keep this file private. To remove one saved login, run <code>onlyloops logout openai</code> with the relevant provider ID. This leaves environment variables unchanged.</p>
+  <p lang="zh-CN">OnlyLoops 将登录信息保存在 <code>~/.onlyloops/auth.json</code>，请勿分享该文件。退出单个服务可运行 <code>onlyloops logout openai</code>，将 <code>openai</code> 换成对应服务 ID。该操作不会清除环境变量。</p>
+  <h3 id="custom-models"><span lang="en">Connect a local server or gateway</span><span lang="zh-CN">接入本地模型或自定义网关</span></h3>
+  <p lang="en">Start an OpenAI Chat Completions compatible server with tool calling enabled. For Ollama, run <code>ollama list</code> to check installed model tags. Find the active configuration paths first.</p>
+  <p lang="zh-CN">先启动支持工具调用、兼容 OpenAI Chat Completions 的服务。使用 Ollama 时，可用 <code>ollama list</code> 查看已安装的模型标签。先确认配置路径。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops models path</pre></div>
+  <p lang="en">If <code>~/.onlyloops/models.json</code> is missing, run <code>onlyloops models init</code> to generate a starter. For an existing catalog, merge the <code>local-openai</code> entry into <code>providers</code> under an unused name. This minimal example assumes the model is already running.</p>
+  <p lang="zh-CN">若没有 <code>~/.onlyloops/models.json</code>，运行 <code>onlyloops models init</code> 生成模板。已有配置时，给 <code>providers</code> 增加一个名称未被占用的服务条目，保留原有内容。下面的最小示例假设本地模型已可用。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>{
+  "providers": {
+    "local-openai": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "api": "openai-completions",
+      "models": [{ "id": "qwen2.5-coder:32b" }]
+    }
+  }
+}</pre></div>
+  <p lang="en">Replace <code>baseUrl</code> with the API root, omitting <code>/chat/completions</code>. Use the exact model ID, including tags or slashes. For a trusted HTTPS gateway that requires a key, add <code>&quot;apiKey&quot;: &quot;$MY_GATEWAY_KEY&quot;</code> next to <code>api</code> and set <code>MY_GATEWAY_KEY</code> in the launching environment. A local service without authentication needs no key.</p>
+  <p lang="zh-CN">将 <code>baseUrl</code> 换成 API 根地址，不要附加 <code>/chat/completions</code>。模型 ID 要保留完整标签或斜杠。可信的 HTTPS 网关若要求密钥，在 <code>api</code> 同级添加 <code>&quot;apiKey&quot;: &quot;$MY_GATEWAY_KEY&quot;</code>，并在启动进程的环境中设置 <code>MY_GATEWAY_KEY</code>。免认证的本地服务可省略此字段。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops models validate
+onlyloops models list
+onlyloops --provider local-openai -m qwen2.5-coder:32b -p "Reply with OK"</pre></div>
+  <p lang="en">Validation checks the file locally. The last command tests the server. Adjust both IDs if you changed the example. In an open session, run <code>/reload</code> after editing the catalog.</p>
+  <p lang="zh-CN"><code>validate</code> 只检查配置文件，最后一条命令才会请求服务。修改示例后，请同步替换命令里的服务名和模型 ID。已打开的会话可用 <code>/reload</code> 重新读取模型目录。</p>
+  <p lang="en">Match <code>api</code> to your server protocol. Use <code>openai-completions</code> for Chat Completions, <code>openai-responses</code> for Responses, <code>anthropic-messages</code> for Messages or <code>google-generative-ai</code> for Gemini.</p>
+  <p lang="zh-CN">按服务的接口协议选择 <code>api</code>。Chat Completions 用 <code>openai-completions</code>，Responses 用 <code>openai-responses</code>，Anthropic Messages 用 <code>anthropic-messages</code>，Gemini 用 <code>google-generative-ai</code>。</p>
+  <h3 id="model-defaults"><span lang="en">Switch models or save a default</span><span lang="zh-CN">切换模型或保存默认值</span></h3>
+  <p lang="en"><strong>One run.</strong> Pass <code>--provider</code> and <code>-m</code> together to disambiguate identical IDs. <strong>Current session.</strong> In OnlyLoops, <code>/model</code> lists choices, <code>/model gpt-5-mini</code> switches and <code>/model auto</code> resets the model. A pinned provider stays pinned.</p>
+  <p lang="zh-CN"><strong>单次运行。</strong>同时传 <code>--provider</code> 和 <code>-m</code> 区分不同服务下的同名模型。<strong>当前会话。</strong>在 OnlyLoops 中输入 <code>/model</code> 查看列表，<code>/model gpt-5-mini</code> 切换模型，<code>/model auto</code> 恢复自动选择。已固定的服务仍会保留。</p>
+  <p lang="en"><strong>Future sessions.</strong> Merge these fields into <code>~/.onlyloops/settings.json</code>. Project <code>.onlyloops/settings.json</code> overrides user settings. CLI flags take priority for that run.</p>
+  <p lang="zh-CN"><strong>后续会话。</strong>将以下字段合并到 <code>~/.onlyloops/settings.json</code>。项目内的 <code>.onlyloops/settings.json</code> 可覆盖用户设置，单次命令行参数优先级最高。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>{ "defaultProvider": "local-openai", "defaultModel": "qwen2.5-coder:32b" }</pre></div>
+  <p lang="en">Use the model ID exactly as listed in the catalog. If both names in one file specify different nonblank values, OnlyLoops warns and keeps the old value (<code>provider</code> or <code>model</code>).</p>
+  <p lang="zh-CN">模型 ID 按目录原样填写。同一文件中新旧字段都有值且冲突时，OnlyLoops 会提示并保留旧字段（<code>provider</code> 或 <code>model</code>）的值。</p>
+  <p lang="en"><strong>No reply?</strong> Run <code>onlyloops doctor</code> and <code>onlyloops models validate</code>. For 401/403, check the chosen account and model access. For 404, check the API root and model ID. For connection refused, check the server and port from the machine running OnlyLoops.</p>
+  <p lang="zh-CN"><strong>没有收到回复？</strong>先运行 <code>onlyloops doctor</code> 和 <code>onlyloops models validate</code>。401/403 请核对账号和模型权限，404 请核对 API 根地址及模型 ID。连接被拒绝时，在运行 OnlyLoops 的机器上检查服务和端口。</p>
+
+  <!-- 2 GUIDES -->
+  <div class="part"><b>2</b><span lang="en">Guides</span><span lang="zh-CN">接入指南</span></div>
+
+  <h2 id="cli"><span lang="en">REPL &amp; headless</span><span lang="zh-CN">REPL 与 headless</span></h2>
+  <p lang="en">In the REPL, slash commands include <code>/login</code>, <code>/logout</code>, <code>/model</code>, <code>/providers</code>, <code>/tree</code>, <code>/fork</code>, <code>/xray</code>, <code>/skills</code>, <code>/mcp</code>, <code>/reload</code> and <code>/exit</code>. <code>/model &lt;id&gt;</code> switches the model for the next turn.</p>
+  <p lang="zh-CN">REPL 中可用的 slash command 包括 <code>/login</code>、<code>/logout</code>、<code>/model</code>、<code>/providers</code>、<code>/tree</code>、<code>/fork</code>、<code>/xray</code>、<code>/skills</code>、<code>/mcp</code>、<code>/reload</code>、<code>/exit</code>。<code>/model &lt;id&gt;</code> 从下一轮起切换模型。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops -c                                  <span class="c"><span lang="en"># continue the latest session here</span><span lang="zh-CN"># 继续当前目录最近的会话</span></span>
+onlyloops -r "router"                         <span class="c"><span lang="en"># resume by ID prefix, name or keyword</span><span lang="zh-CN"># 按 ID 前缀、名称或关键词恢复</span></span>
+onlyloops -p "Summarize the test setup" --sandbox workspace-write
+echo "Explain this diff" | onlyloops -p - --json
+onlyloops -p "Describe the screenshot" -i ./shot.png</pre></div>
+  <table>
+    <tr><th lang="en">Flag</th><th lang="zh-CN">参数</th><th lang="en">Meaning</th><th lang="zh-CN">含义</th></tr>
+    <tr><td>-m, --model &lt;id&gt;</td><td lang="en">Model or virtual model (default: auto)</td><td lang="zh-CN">模型或虚拟模型（默认 auto）</td></tr>
+    <tr><td>-s, --sandbox &lt;mode&gt;</td><td lang="en"><code>off</code> | <code>workspace-write</code> | <code>read-only</code> (default: off)</td><td lang="zh-CN"><code>off</code> | <code>workspace-write</code> | <code>read-only</code>（默认 off）</td></tr>
+    <tr><td>--no-net</td><td lang="en">Disable network inside the sandbox</td><td lang="zh-CN">禁止沙箱内联网</td></tr>
+    <tr><td>--reasoning-effort</td><td lang="en">off | minimal | low | medium | high | xhigh</td><td lang="zh-CN">off | minimal | low | medium | high | xhigh</td></tr>
+    <tr><td>--max-turns &lt;n&gt;</td><td lang="en">Maximum ReAct turns per run (default: 100)</td><td lang="zh-CN">每次运行的最大轮数（默认 100）</td></tr>
+    <tr><td>--json</td><td lang="en">Newline-delimited KernelEvent JSON on stdout</td><td lang="zh-CN">在 stdout 输出逐行 KernelEvent JSON</td></tr>
+  </table>
+
+  <h2 id="feishu"><span lang="en">Feishu bot</span><span lang="zh-CN">飞书机器人</span></h2>
+  <p lang="en">After signing in to a model provider, run <code>onlyloops feishu auth</code>. It offers a user-local installation of <code>lark-cli</code> if needed and opens native setup for a missing profile.</p>
+  <p lang="zh-CN">登录模型 provider 后，运行 <code>onlyloops feishu auth</code>。缺少 <code>lark-cli</code> 时可确认安装到用户目录，缺少配置时会打开原生向导。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops feishu auth --profile my-bot
+onlyloops feishu profile
+onlyloops feishu doctor --profile my-bot
+onlyloops feishu start --profile my-bot --allow-user &lt;actorId&gt;</pre></div>
+  <ul class="plain" lang="en">
+    <li>In the Feishu app: enable the bot, grant permission to receive messages and send replies, configure long connections for <code>im.message.receive_v1</code> and <code>card.action.trigger</code>, and publish the app.</li>
+    <li>Replace <code>&lt;actorId&gt;</code> with your Feishu open ID. <code>--allow-user</code> and <code>--allow-chat</code> are repeatable; when both are given, both must match. The same checks apply to card clicks.</li>
+    <li>Without filters, only chats wired in <code>~/.onlyloops/chats.json</code> are accepted.</li>
+    <li>The default sandbox is <code>workspace-write</code>, and every command needs card approval. Add <code>--no-net</code> to block shell networking.</li>
+    <li>In a chat, send <code>/stop</code> to cancel, <code>/model &lt;id&gt;</code> to switch models, or another message to steer or queue work.</li>
+  </ul>
+  <ul class="plain" lang="zh-CN">
+    <li>在飞书应用后台：启用机器人，授予接收消息与回复的权限，为 <code>im.message.receive_v1</code> 和 <code>card.action.trigger</code> 配置长连接，然后发布应用。</li>
+    <li>把 <code>&lt;actorId&gt;</code> 换成你的飞书 open ID。<code>--allow-user</code> 与 <code>--allow-chat</code> 都可重复；同时提供时须两者都匹配。卡片点击也做同样的校验。</li>
+    <li>不加过滤参数时，只接受 <code>~/.onlyloops/chats.json</code> 中已绑定的群。</li>
+    <li>默认沙箱为 <code>workspace-write</code>，每条命令都需在卡片上审批。加 <code>--no-net</code> 可禁止 shell 联网。</li>
+    <li>在会话中发送 <code>/stop</code> 中止，<code>/model &lt;id&gt;</code> 切换模型，其他消息用于引导或排队。</li>
+  </ul>
+
+  <p class="note" lang="en">Running in the background: for production supervision, the repository's <code>scripts/feishu-host/</code> provides a supervisor with <code>systemd --user</code> and <code>launchd</code> templates, readiness checks with rollback, and hot reload between turns. This is being folded into one-command daemon management under <code>onlyloops feishu</code>.</p>
+  <p class="note" lang="zh-CN">后台常驻：生产环境的托管目前可用仓库中的 <code>scripts/feishu-host/</code>，它提供 supervisor、<code>systemd --user</code> 与 <code>launchd</code> 模板、就绪检查与自动回滚，以及在轮次之间的热更新。这些能力正在并入 <code>onlyloops feishu</code> 的一条命令式 daemon 管理。</p>
+
+  <h3 id="connectbot"><span lang="en">Advanced: embedding with connectBot</span><span lang="zh-CN">进阶：用 connectBot 嵌入</span></h3>
+  <p lang="en">Hosts that need their own authorization or personal-send policy can wire <code>FeishuSessionBridge</code> directly.</p>
+  <p lang="zh-CN">需要自定义授权或代发策略的宿主，可以直接装配 <code>FeishuSessionBridge</code>。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>import path from "node:path";
+import {
+  ApprovalGate, createIMApprovalGuardian, createSandboxGuardModule,
+  FeishuSessionBridge, OnlyLoopsKernel, LarkCliEventSource,
+  type OnlyLoopsKernelOptions, type PersonalTransport,
+} from "onlyloops";
+
+export function connectBot(root: string, kernel: OnlyLoopsKernelOptions, profile: string,
+  authorize: (chatId: string, actorId: string) =&gt; boolean, personalTransport?: PersonalTransport) {
+  const gate = new ApprovalGate();
+  const bridge = new FeishuSessionBridge({
+    profile, gate, personalTransport,
+    createSession(sessionId) {
+      const guardian = createIMApprovalGuardian(gate);
+      return new OnlyLoopsKernel({ ...kernel, sessionId, sessionDir: path.join(root, sessionId),
+        modules: [...(kernel.modules ?? []), createSandboxGuardModule({ guardian })],
+      });
+    },
+  });
+  bridge.attachEventSource(new LarkCliEventSource({ profile, authorize, onError: console.error }));
+  return bridge; // Call bridge.stop() to close both event consumers.
+}</pre></div>
+
+  <h2 id="botmux">BotMux</h2>
+  <p lang="en">BotMux drives OnlyLoops as an ACP v1 agent: it launches <code>onlyloops acp</code> and exchanges JSON-RPC 2.0 over stdio. OnlyLoops exposes:</p>
+  <p lang="zh-CN">BotMux 把 OnlyLoops 当作 ACP v1 agent 使用：启动 <code>onlyloops acp</code>，在 stdio 上用 JSON-RPC 2.0 通信。OnlyLoops 提供：</p>
+  <table>
+    <tr><th lang="en">Method</th><th lang="zh-CN">方法</th><th lang="en">Use</th><th lang="zh-CN">用途</th></tr>
+    <tr><td>session/new · session/load</td><td lang="en">Start a session, or reopen a saved one from <code>~/.onlyloops/sessions</code></td><td lang="zh-CN">新建会话，或从 <code>~/.onlyloops/sessions</code> 重新打开已保存的会话</td></tr>
+    <tr><td>session/fork</td><td lang="en">Branch an existing session into a new one</td><td lang="zh-CN">把已有会话分叉为新会话</td></tr>
+    <tr><td>session/set_model</td><td lang="en">Switch the model of a live session</td><td lang="zh-CN">切换运行中会话的模型</td></tr>
+    <tr><td>session/set_config_option</td><td lang="en">Change <code>model</code> or <code>reasoning_effort</code></td><td lang="zh-CN">修改 <code>model</code> 或 <code>reasoning_effort</code></td></tr>
+    <tr><td>agent_thought_chunk</td><td lang="en">Reasoning streamed in <code>session/update</code> as it is produced</td><td lang="zh-CN">思考过程通过 <code>session/update</code> 流式推送</td></tr>
+  </table>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops login
+onlyloops acp --sandbox workspace-write</pre></div>
+  <p class="note" lang="en">ACP mode does not prompt for login, so configure a provider first. BotMux-side configuration will be linked here once its documentation is published.</p>
+  <p class="note" lang="zh-CN">ACP 模式不会交互引导登录，请先配置 provider。BotMux 侧的配置说明会在其文档发布后链接到这里。</p>
+
+  <h2 id="acp"><span lang="en">Editors (ACP v1)</span><span lang="zh-CN">编辑器（ACP v1）</span></h2>
+  <p lang="en">Register <code>onlyloops acp</code> as an agent in Zed, JetBrains or any ACP v1 client. It speaks JSON-RPC 2.0 over stdio and supports <code>initialize</code>, <code>session/new</code>, <code>session/load</code>, <code>session/prompt</code>, <code>session/steer</code>, <code>session/cancel</code>, <code>session/fork</code>, <code>session/set_model</code> and <code>session/set_config_option</code> (<code>model</code>, <code>reasoning_effort</code>). Clients may pass <code>mcpServers</code> and <code>image</code> blocks.</p>
+  <p lang="zh-CN">在 Zed、JetBrains 或任意 ACP v1 客户端中把 <code>onlyloops acp</code> 注册为 agent。它在 stdio 上使用 JSON-RPC 2.0，支持 <code>initialize</code>、<code>session/new</code>、<code>session/load</code>、<code>session/prompt</code>、<code>session/steer</code>、<code>session/cancel</code>、<code>session/fork</code>、<code>session/set_model</code> 和 <code>session/set_config_option</code>（<code>model</code>、<code>reasoning_effort</code>）。客户端可以传入 <code>mcpServers</code> 和 <code>image</code> block。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops acp --sandbox workspace-write</pre></div>
+
+  <h2 id="daemon"><span lang="en">Daemon &amp; session mesh</span><span lang="zh-CN">Daemon 与 session mesh</span></h2>
+  <p lang="en"><code>onlyloops daemon</code> serves HTTP JSON-RPC plus SSE event streams (<code>sessions.*</code>, <code>peers.*</code>, <code>mcp.*</code>) on 127.0.0.1 or a Unix socket, so several clients can observe and take over sessions. On TCP, each session's bash environment gets <code>ONLYLOOPS_DAEMON_URL</code>, <code>ONLYLOOPS_SESSION_ID</code> and its own <code>ONLYLOOPS_DAEMON_TOKEN</code>, which lets sessions talk to each other.</p>
+  <p lang="zh-CN"><code>onlyloops daemon</code> 在 127.0.0.1 或 Unix socket 上提供 HTTP JSON-RPC 与 SSE 事件流（<code>sessions.*</code>、<code>peers.*</code>、<code>mcp.*</code>），多个客户端可以观察并接管会话。监听 TCP 时，每个会话的 bash 环境会获得 <code>ONLYLOOPS_DAEMON_URL</code>、<code>ONLYLOOPS_SESSION_ID</code> 和独立的 <code>ONLYLOOPS_DAEMON_TOKEN</code>，会话之间据此互相通信。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>onlyloops daemon --port 4180
+onlyloops session list --json
+onlyloops session spawn --name reviewer --prompt "Review the pending diff"
+onlyloops session peek reviewer --turns 2
+onlyloops session ask reviewer "Which files need attention?"</pre></div>
+
+  <h2 id="self-improve"><span lang="en">Self-improvement &amp; hot reload</span><span lang="zh-CN">自我改进与热重载</span></h2>
+  <p lang="en">Tell OnlyLoops what you want and it can build it for you. Capabilities live in modules, extensions and skills rather than in <code>src/core/</code>, so these changes never touch the kernel loop. There are two ways for a change to take effect without restarting.</p>
+  <p lang="zh-CN">想要什么功能，直接告诉 OnlyLoops，它可以自己实现。能力都放在模块、extension 和 skill 里，而不在 <code>src/core/</code> 中，所以这些改动从不触及内核循环。改动无需重启即可生效，有两条路径。</p>
+
+  <h3 id="reload-repl"><span lang="en">In the REPL: /reload</span><span lang="zh-CN">在 REPL 中：/reload</span></h3>
+  <p lang="en">Ask OnlyLoops to write or edit an extension (extensions can add their own slash commands), a skill (<code>SKILL.md</code>) or a prompt template. Then run <code>/reload</code>: it re-reads providers, skills, prompt templates and extensions in the live session, prints a summary, and lists any load errors by file.</p>
+  <p lang="zh-CN">让 OnlyLoops 编写或修改一个 extension（extension 可以注册自己的 slash command）、一个 skill（<code>SKILL.md</code>）或一个 prompt 模板，然后运行 <code>/reload</code>：它会在当前会话中重新读取 provider、skill、prompt 模板和 extension，打印汇总，并按文件列出加载错误。</p>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>/reload</pre></div>
+  <ul class="plain" lang="en">
+    <li>Extensions: <code>~/.onlyloops/extensions/</code> and <code>&lt;cwd&gt;/.onlyloops/extensions/</code>. Project extensions load only once the project is trusted.</li>
+    <li>Skills: <code>~/.onlyloops/skills/</code> and <code>&lt;cwd&gt;/.onlyloops/skills/</code>.</li>
+  </ul>
+  <ul class="plain" lang="zh-CN">
+    <li>Extension：<code>~/.onlyloops/extensions/</code> 与 <code>&lt;cwd&gt;/.onlyloops/extensions/</code>。项目级 extension 需在项目被信任后才会加载。</li>
+    <li>Skill：<code>~/.onlyloops/skills/</code> 与 <code>&lt;cwd&gt;/.onlyloops/skills/</code>。</li>
+  </ul>
+
+  <h3 id="reload-feishu"><span lang="en">Feishu host: turn-boundary hot reload</span><span lang="zh-CN">飞书宿主：轮次边界热重载</span></h3>
+  <p lang="en">For long-running bots, <code>scripts/feishu-host/</code> keeps the Feishu event connection alive across upgrades. After OnlyLoops changes its own module code, <code>reload-cli.mjs</code> builds a versioned release under <code>$ONLYLOOPS_HOST_HOME/releases/&lt;id&gt;/</code> and requests a reload.</p>
+  <p lang="zh-CN">对于长期运行的机器人，<code>scripts/feishu-host/</code> 让飞书事件连接在升级过程中保持不断。OnlyLoops 修改自己的模块代码后，<code>reload-cli.mjs</code> 在 <code>$ONLYLOOPS_HOST_HOME/releases/&lt;id&gt;/</code> 下构建一个带版本的 release，并请求重载。</p>
+  <ul class="plain" lang="en">
+    <li><b>Hot (default).</b> Running turns are never interrupted: they finish, final card included, and the new build is loaded before the next turn, with no disconnect. Sessions carry on because transcripts live on disk. If the build fails to import or lacks required exports, the host stays on the last working module and reports the error.</li>
+    <li><b>Cold (<code>--cold</code>).</b> The supervisor drains in-flight turns and restarts the worker. If the new release is not ready within <code>ONLYLOOPS_READY_TIMEOUT_MS</code> (default 25 s), it rolls <code>current</code> back to <code>previous</code>.</li>
+  </ul>
+  <ul class="plain" lang="zh-CN">
+    <li><b>热重载（默认）。</b>进行中的轮次不会被打断：它们正常结束（包括最终卡片），新构建在下一轮开始前加载，连接不中断。会话的 transcript 保存在磁盘上，所以对话照常继续。若新构建无法导入或缺少必需的导出，宿主保留上一个可用的模块并报告错误。</li>
+    <li><b>冷切换（<code>--cold</code>）。</b>supervisor 先等进行中的轮次完成，再重启 worker。若新 release 在 <code>ONLYLOOPS_READY_TIMEOUT_MS</code>（默认 25 秒）内未就绪，会把 <code>current</code> 回滚到 <code>previous</code>。</li>
+  </ul>
+  <div class="code"><button class="copy" type="button">Copy</button><pre>node scripts/feishu-host/reload-cli.mjs --repo /path/to/onlyloops
+node scripts/feishu-host/reload-cli.mjs --repo /path/to/onlyloops --cold</pre></div>
+  <p class="note" lang="en">A turn that requests its own upgrade should send its final answer first; the new code takes over after that turn ends. These scripts live in the repository and are not part of the npm package.</p>
+  <p class="note" lang="zh-CN">请求升级自己的那一轮应先发出最终回答，新代码在该轮结束后接管。这些脚本位于代码仓库中，不包含在 npm 包里。</p>
+
+  <!-- 3 ARCHITECTURE -->
+  <div class="part"><b>3</b><span lang="en">Architecture</span><span lang="zh-CN">架构</span></div>
+
+  <h2 id="core"><span lang="en">The closed core</span><span lang="zh-CN">封闭的内核</span></h2>
+  <p lang="en"><code>src/core/</code> holds four files: <code>kernel.ts</code> (the ReAct loop), <code>prompt.ts</code> (a static, roughly 200-word prompt and the single <code>bash</code> tool), <code>transcript.ts</code> (self-edit adoption) and <code>types.ts</code> (the typed <code>OnlyLoopsModule</code> extension points). The core is closed to modification, and architecture tests forbid it from importing anything under <code>src/modules/</code>. Every capability in section 4 attaches through those extension points.</p>
+  <p lang="zh-CN"><code>src/core/</code> 只有四个文件：<code>kernel.ts</code>（ReAct 循环）、<code>prompt.ts</code>（约 200 词的静态 prompt 与唯一的 <code>bash</code> 工具）、<code>transcript.ts</code>（自编辑的采纳）和 <code>types.ts</code>（类型化的 <code>OnlyLoopsModule</code> 扩展点）。内核对修改关闭，架构测试禁止它 import <code>src/modules/</code> 下的任何内容。第 4 部分的所有能力都通过这些扩展点挂载。</p>
+  <div class="schem">
+    <svg viewBox="0 0 640 230" role="img" aria-label="core and modules">
+      <defs><marker id="a" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path class="ar" d="M0 .8L7.5 4L0 7.2z"/></marker></defs>
+      <rect class="dd" x="20" y="10" width="600" height="210" rx="2"/>
+      <text class="ts" x="34" y="30">src/modules/ · 15</text>
+      <rect class="dk" x="190" y="50" width="260" height="130" rx="2"/>
+      <text class="tla" x="320" y="72" text-anchor="middle">src/core/</text>
+      <text class="tx" x="320" y="100" text-anchor="middle">kernel.ts · prompt.ts</text>
+      <text class="tx" x="320" y="122" text-anchor="middle">transcript.ts · types.ts</text>
+      <text class="ts" x="320" y="150" text-anchor="middle">OnlyLoopsModule hooks</text>
+      <path class="dl" d="M80 115H186" marker-end="url(#a)"/>
+      <path class="dl" d="M560 115H454" marker-end="url(#a)"/>
+      <text class="ts" x="34" y="108">module</text>
+      <text class="ts" x="606" y="108" text-anchor="end">module</text>
+      <text class="tla" x="320" y="205" text-anchor="middle">core ↛ modules</text>
+    </svg>
+  </div>
+  <p class="cap" lang="en">Modules depend on the core; the core never depends on a module.</p>
+  <p class="cap" lang="zh-CN">模块依赖内核，内核从不依赖模块。</p>
+
+  <h2 id="transcript"><span lang="en">The editable transcript</span><span lang="zh-CN">可编辑的 transcript</span></h2>
+  <p lang="en">The conversation lives in <code>$ONLYLOOPS_SESSION/transcript.json</code>, and the model may rewrite it with <code>bash</code>, for example to fold a finished phase or drop spent tool output. Before the next model call, the kernel compares the file's SHA-256 with the last saved value. If it changed, the kernel parses it and checks that tool calls and results still pair up.</p>
+  <p lang="zh-CN">对话保存在 <code>$ONLYLOOPS_SESSION/transcript.json</code>，模型可以用 <code>bash</code> 改写它，比如折叠已完成的阶段、删掉用过的工具输出。下一次调用模型前，内核把文件的 SHA-256 与上次保存的值比较；若有变化，就解析文件并检查 tool call 与 result 是否仍然配对。</p>
+  <ul class="plain" lang="en">
+    <li>Valid edits are adopted and recorded as <code>items a -&gt; b, bytes x -&gt; y</code>.</li>
+    <li>Invalid edits are rejected with <code>transcript.json edit invalid (…); previous transcript kept.</code> A copy is kept in <code>.state/transcript.last_good.json</code>.</li>
+    <li><code>onlyloops xray &lt;sessionId&gt;</code> shows every self-edit and the session tree.</li>
+  </ul>
+  <ul class="plain" lang="zh-CN">
+    <li>合法的编辑被采纳，并记录为 <code>items a -&gt; b, bytes x -&gt; y</code>。</li>
+    <li>非法的编辑被拒绝，返回 <code>transcript.json edit invalid (…); previous transcript kept.</code>；完好的副本保存在 <code>.state/transcript.last_good.json</code>。</li>
+    <li><code>onlyloops xray &lt;sessionId&gt;</code> 展示每次自编辑与会话树。</li>
+  </ul>
+
+  <!-- 4 MODULES -->
+  <div class="part"><b>4</b><span lang="en">Modules reference</span><span lang="zh-CN">模块参考</span></div>
+  <p lang="en">All 15 modules under <code>src/modules/</code>, grouped by what they do.</p>
+  <p lang="zh-CN"><code>src/modules/</code> 下的全部 15 个模块，按用途分组。</p>
+
+  <h2><span lang="en">Model &amp; runtime</span><span lang="zh-CN">模型与运行时</span></h2>
+
+  <div class="mod" id="m-discovery-router"><h3>discovery-router <code>src/modules/discovery-router/</code></h3>
+    <p lang="en">Provider login and model routing. Reads <code>auth.json</code>, <code>models.json</code> and standard provider environment variables; supports virtual models and cooldown failover with prompt-cache sticky affinity.</p>
+    <p lang="zh-CN">Provider 登录与模型路由。读取 <code>auth.json</code>、<code>models.json</code> 和标准 provider 环境变量；支持虚拟模型，以及带 prompt-cache 粘性的 cooldown 故障切换。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops login</code> · <code>logout</code> · <code>models</code> · <code>providers</code> · <code>-m</code> · <code>--provider</code></dd>
+        <dt>Files</dt><dd><code>~/.onlyloops/auth.json</code> · <code>~/.onlyloops/models.json</code></dd></dl></div>
+
+  <div class="mod" id="m-sandbox-guard"><h3>sandbox-guard <code>src/modules/sandbox-guard/</code></h3>
+    <p lang="en">Runs every bash call inside an OS-native sandbox (<code>bwrap</code> on Linux, <code>sandbox-exec</code> on macOS), strips secrets from the shell environment, masks secrets in output, and blocks high-risk commands: <code>destructive-root-rm</code>, <code>fork-bomb</code>, <code>credential-store-exfil</code>, <code>pipe-remote-to-shell</code>. A custom guardian can add checks or human approval.</p>
+    <p lang="zh-CN">让每次 bash 调用都在 OS 原生沙箱中执行（Linux 用 <code>bwrap</code>，macOS 用 <code>sandbox-exec</code>），剥离 shell 环境中的密钥、对输出中的密钥做掩码，并拦截高危命令：<code>destructive-root-rm</code>、<code>fork-bomb</code>、<code>credential-store-exfil</code>、<code>pipe-remote-to-shell</code>。可通过自定义 guardian 增加检查或人工审批。</p>
+    <dl><dt>CLI</dt><dd><code>-s, --sandbox off|workspace-write|read-only</code> · <code>--no-net</code> · <code>onlyloops doctor</code></dd></dl></div>
+
+  <div class="mod" id="m-detached-jobs"><h3>detached-jobs <code>src/modules/detached-jobs/</code></h3>
+    <p lang="en">When you steer while a bash command is still running, the command is detached to the background instead of being killed. This module lists those jobs, reads their output incrementally, and stops their process groups.</p>
+    <p lang="zh-CN">在 bash 命令仍在运行时引导会话，命令会被转到后台而不是被终止。本模块列出这些任务、增量读取输出，并可停止其进程组。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops jobs list|poll|kill</code> · <code>poll &lt;jobId&gt; --wait &lt;sec&gt;</code> · <code>kill &lt;jobId&gt; --signal TERM|KILL</code></dd>
+        <dt>Env</dt><dd><code>$ONLYLOOPS_SESSION</code> · <code>--session-dir &lt;dir&gt;</code></dd></dl></div>
+
+  <div class="mod" id="m-tree-session"><h3>tree-session <code>src/modules/tree-session/</code></h3>
+    <p lang="en">Append-only JSONL session trees with checkout, sibling branches and fork.</p>
+    <p lang="zh-CN">append-only 的 JSONL 会话树，支持 checkout、兄弟分支与 fork。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops sessions</code> · <code>tree &lt;id&gt;</code> · <code>fork &lt;id&gt; [entryId]</code> · <code>-c</code> · <code>-r</code> · REPL <code>/tree</code> <code>/fork</code></dd>
+        <dt>ACP</dt><dd><code>session/fork</code></dd>
+        <dt>Files</dt><dd><code>~/.onlyloops/sessions/</code></dd></dl></div>
+
+  <div class="mod" id="m-meter-xray"><h3>meter-xray <code>src/modules/meter-xray/</code></h3>
+    <p lang="en">Per-turn token, cache, cost and elapsed-time meter. Above a soft context ratio (default 0.7) it hints the model to fold its transcript, and it recovers from context overflow by keeping the tail. Also renders the Context Edit X-Ray timeline.</p>
+    <p lang="zh-CN">逐轮统计 token、cache、成本与耗时。上下文占用超过软阈值（默认 0.7）时提示模型折叠 transcript，上下文溢出时保留尾部恢复。同时生成 Context Edit X-Ray 时间线。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops xray &lt;id&gt;</code> · <code>--context-window &lt;tokens&gt;</code></dd></dl></div>
+
+  <div class="mod" id="m-user-instructions"><h3>user-instructions <code>src/modules/user-instructions/</code></h3>
+    <p lang="en">Loads an optional <code>~/.onlyloops/AGENTS.md</code> once per session so the prompt cache stays stable, plus hierarchical project <code>AGENTS.md</code> files and merged user and project <code>settings.json</code>.</p>
+    <p lang="zh-CN">每个会话只读取一次可选的 <code>~/.onlyloops/AGENTS.md</code>，以保持 prompt cache 稳定；同时处理分层的项目 <code>AGENTS.md</code>，并合并用户级与项目级 <code>settings.json</code>。</p>
+    <dl><dt>CLI</dt><dd><code>--no-project-agents</code></dd>
+        <dt>Files</dt><dd><code>~/.onlyloops/AGENTS.md</code> · <code>~/.onlyloops/settings.json</code> · <code>&lt;cwd&gt;/.onlyloops/settings.json</code></dd></dl></div>
+
+  <div class="mod" id="m-multimodal"><h3>multimodal <code>src/modules/multimodal/</code></h3>
+    <p lang="en">Image input (PNG, JPEG, GIF, WEBP; local paths, <code>file://</code>, <code>data:</code> and HTTP URLs) for the openai-responses, openai-chat and anthropic-messages wire formats.</p>
+    <p lang="zh-CN">图片输入（PNG、JPEG、GIF、WEBP；本地路径、<code>file://</code>、<code>data:</code> 与 HTTP URL），支持 openai-responses、openai-chat、anthropic-messages 三种接口格式。</p>
+    <dl><dt>CLI</dt><dd><code>-i, --image &lt;path|url&gt;</code></dd>
+        <dt>ACP</dt><dd><code>image</code> blocks · Daemon <code>images</code></dd></dl></div>
+
+  <h2><span lang="en">Front ends</span><span lang="zh-CN">入口协议</span></h2>
+
+  <div class="mod" id="m-protocol-acp"><h3>protocol-acp <code>src/modules/protocol-acp/</code></h3>
+    <p lang="en">ACP v1 NDJSON server over stdio for editors and workbenches. See <a href="#acp">Editors (ACP v1)</a>.</p>
+    <p lang="zh-CN">stdio 上的 ACP v1 NDJSON 服务，面向编辑器与工作台。见<a href="#acp">编辑器（ACP v1）</a>。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops acp</code></dd></dl></div>
+
+  <div class="mod" id="m-protocol-daemon"><h3>protocol-daemon <code>src/modules/protocol-daemon/</code></h3>
+    <p lang="en">HTTP JSON-RPC and SSE control plane on TCP or a Unix socket, for multi-client observation and takeover. See <a href="#daemon">Daemon</a>.</p>
+    <p lang="zh-CN">TCP 或 Unix socket 上的 HTTP JSON-RPC 与 SSE 控制面，供多客户端观察与接管。见 <a href="#daemon">Daemon</a>。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops daemon --port 4180</code> · <code>--socket &lt;path&gt;</code></dd></dl></div>
+
+  <div class="mod" id="m-protocol-im"><h3>protocol-im <code>src/modules/protocol-im/</code></h3>
+    <p lang="en">A host-agnostic chat event adapter (<code>progress</code>, <code>tool_activity</code>, <code>approval_required</code>, <code>context_pruned</code>, <code>final</code>, <code>error</code>) and the Feishu bridge built on it: Schema 2.0 progress cards, approval cards, chat bindings, and masking of home paths and credentials before display.</p>
+    <p lang="zh-CN">宿主无关的聊天事件适配器（<code>progress</code>、<code>tool_activity</code>、<code>approval_required</code>、<code>context_pruned</code>、<code>final</code>、<code>error</code>），以及基于它的飞书桥：Schema 2.0 进度卡片、审批卡片、群绑定，并在显示前掩码家目录路径与凭证。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops feishu start|doctor</code> · <code>run --im-json</code> · <code>run --feishu-json</code></dd>
+        <dt>Files</dt><dd><code>~/.onlyloops/chats.json</code></dd></dl></div>
+
+  <h2><span lang="en">Collaboration</span><span lang="zh-CN">协作</span></h2>
+
+  <div class="mod" id="m-session-mesh"><h3>session-mesh <code>src/modules/session-mesh/</code></h3>
+    <p lang="en">Lets live sessions in one daemon list, peek at, ask and spawn each other. By default each caller gets ten consults and three spawns per rolling hour, and children cannot spawn further children.</p>
+    <p lang="zh-CN">让同一 daemon 中的活跃会话互相列出、查看、提问和派生。默认每个调用方每滚动小时 10 次咨询、3 次派生，子会话不能再派生子会话。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops session list|peek|ask|spawn</code></dd>
+        <dt>Env</dt><dd><code>ONLYLOOPS_DAEMON_URL</code> · <code>ONLYLOOPS_SESSION_ID</code> · <code>ONLYLOOPS_DAEMON_TOKEN</code></dd></dl></div>
+
+  <div class="mod" id="m-peer-exchange"><h3>peer-exchange <code>src/modules/peer-exchange/</code></h3>
+    <p lang="en">Lets a session ask colleagues in the same chat a question, watch for replies, or send a one-way message. Personal sends go through the owner's approval gate.</p>
+    <p lang="zh-CN">让会话向同一群聊中的同事提问、等待回复或发送单向消息。以个人身份发送时需经过所有者的审批。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops peer list|ask|watch|tell</code></dd></dl></div>
+
+  <h2><span lang="en">Extensibility</span><span lang="zh-CN">扩展</span></h2>
+
+  <div class="mod" id="m-mcp-bridge"><h3>mcp-bridge <code>src/modules/mcp-bridge/</code></h3>
+    <p lang="en">Host-side MCP client (stdio, Streamable HTTP/SSE, OAuth token refresh). Nothing is added to the system prompt; the model discovers servers on demand through the <code>onlyloops mcp</code> CLI. Binary media in results is saved to disk and only the path is printed.</p>
+    <p lang="zh-CN">宿主侧 MCP 客户端（stdio、Streamable HTTP/SSE、OAuth token 刷新）。不向 system prompt 添加任何内容，模型通过 <code>onlyloops mcp</code> 命令按需发现服务。结果中的二进制媒体写入磁盘，只打印路径。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops mcp servers|tools|call|resources|read</code> · <code>--mcp-config</code> · <code>--mcp-oauth-tokens</code></dd>
+        <dt>Files</dt><dd><code>~/.onlyloops/mcp.json</code> · <code>&lt;cwd&gt;/.onlyloops/mcp.json</code></dd></dl></div>
+
+  <div class="mod" id="m-skills"><h3>skills <code>src/modules/skills/</code></h3>
+    <p lang="en">Discovers Agent Skills (<code>SKILL.md</code>) and prompt templates. Project skills override user skills of the same name.</p>
+    <p lang="zh-CN">发现 Agent Skills（<code>SKILL.md</code>）与 prompt 模板。项目级 skill 覆盖同名的用户级 skill。</p>
+    <dl><dt>CLI</dt><dd><code>onlyloops skill list|show|prompts</code> · REPL <code>/skills</code> <code>/prompts</code></dd>
+        <dt>Files</dt><dd><code>~/.onlyloops/skills/</code> · <code>&lt;cwd&gt;/.onlyloops/skills/</code></dd></dl></div>
+
+  <div class="mod" id="m-extensions"><h3>extensions <code>src/modules/extensions/</code></h3>
+    <p lang="en">Loads extension and hook files. Paths from the CLI or user settings load directly; repository-declared extensions need project trust.</p>
+    <p lang="zh-CN">加载 extension 与 hook 文件。来自命令行或用户设置的路径直接加载；仓库声明的 extension 需要项目信任。</p>
+    <dl><dt>CLI</dt><dd><code>-e, --extension &lt;path&gt;</code> · <code>--no-extensions</code> · <code>--approve</code> / <code>--no-approve</code> · <code>onlyloops trust allow|deny|list|status</code> · REPL <code>/reload</code></dd>
+        <dt>Files</dt><dd><code>~/.onlyloops/trust.json</code> · <code>settings.json</code></dd></dl></div>
+
+  <div class="foot">
+    <a href="./">← <span lang="en">Home</span><span lang="zh-CN">首页</span></a>
+    <a href="https://github.com/onlyloops/onlyloops">github.com/onlyloops/onlyloops</a>
+    <span>MIT · v0.1.0</span>
+    <span><span lang="en">With thanks to</span><span lang="zh-CN">致敬</span> <a href="https://github.com/microsoft/FreeHand">FreeHand</a>, <a href="https://github.com/earendil-works/pi">pi</a>, <a href="https://github.com/openai/codex">Codex</a></span>
+  </div>
+</main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (s) { return document.querySelector(s); };
+  var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
+  var root = document.documentElement;
+  var T = {
+    en: { title: "OnlyLoops Docs", dark: "◐ Dark", light: "◑ Light", copy: "Copy", copied: "Copied" },
+    zh: { title: "OnlyLoops 文档", dark: "◐ 深色", light: "◑ 浅色", copy: "复制", copied: "已复制" }
+  };
+  function t(k) { return T[root.getAttribute("lang") === "en" ? "en" : "zh"][k]; }
+  var themeBtn = $("#themeBtn"), langBtn = $("#langBtn"), copies = $$(".copy");
+  function paint() {
+    document.title = t("title");
+    themeBtn.textContent = root.getAttribute("data-theme") === "dark" ? t("light") : t("dark");
+    copies.forEach(function (b) { b.textContent = t("copy"); });
+  }
+  themeBtn.addEventListener("click", function () {
+    var n = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", n);
+    try { localStorage.setItem("onlyloops:theme", n); } catch (e) {}
+    paint();
+  });
+  langBtn.addEventListener("click", function () {
+    var n = root.getAttribute("lang") === "en" ? "zh-CN" : "en";
+    root.setAttribute("lang", n);
+    try { localStorage.setItem("onlyloops:lang", n); } catch (e) {}
+    paint();
+  });
+  copies.forEach(function (b) {
+    b.addEventListener("click", function () {
+      var text = b.parentNode.querySelector("pre").innerText;
+      var done = function () { b.textContent = t("copied"); setTimeout(function () { b.textContent = t("copy"); }, 1400); };
+      if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done, function () {}); return; }
+      var ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      try { if (document.execCommand("copy")) done(); } catch (e) {}
+      document.body.removeChild(ta);
+    });
+  });
+  /* sidebar scroll-spy */
+  var links = $$(".side a"), targets = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); });
+  function spy() {
+    var y = window.scrollY + 90, idx = 0;
+    targets.forEach(function (el, i) { if (el && el.getBoundingClientRect().top + window.scrollY <= y) idx = i; });
+    links.forEach(function (a, i) { a.classList.toggle("on", i === idx); });
+  }
+  window.addEventListener("scroll", spy, { passive: true });
+  paint(); spy();
+})();
+</script>
+</body>
+</html>

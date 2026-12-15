@@ -1,0 +1,216 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme-banner-dark.svg?v=2">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme-banner-light.svg?v=2">
+    <img alt="OnlyLoops — Less harness. Fewer tokens." src="./assets/readme-banner-light.svg?v=2" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://onlyloops.github.io/onlyloops/">Website</a> ·
+  <a href="https://onlyloops.github.io/onlyloops/docs.html">Docs</a> ·
+  <a href="https://github.com/onlyloops/onlyloops/releases">Releases</a> ·
+  <a href="https://www.npmjs.com/package/onlyloops">npm (<code>onlyloops</code>)</a>
+</p>
+
+OnlyLoops is a minimal TypeScript agent kernel that plugs into any ACP-compatible wrapper — Zed, JetBrains, T3, Orca, BotMux — or runs natively in Feishu and headless scripts. The model sees a ~200-word prompt, a single `bash` tool, and a `$ONLYLOOPS_SESSION/transcript.json` it can edit; everything else stays on the host across 15 decoupled modules outside `src/core/`.
+
+---
+
+## Install
+
+Requires **Node.js 22+**. The npm package and CLI command are both `onlyloops`.
+
+```bash
+npm install -g onlyloops
+onlyloops init
+```
+
+`onlyloops login` signs you in. `onlyloops init` also checks your runtime, OS sandbox and providers, and can create `~/.onlyloops/models.json`. Use `onlyloops version` or `onlyloops --version` to check the installed version at any time.
+
+### Upgrade
+
+Run `onlyloops upgrade --check` to compare your version with the npm `latest` tag. Run `onlyloops upgrade` to confirm and install a newer stable version, or `onlyloops upgrade --yes` for unattended installation. The command only updates the active global npm installation. For a source checkout, update via Git and rebuild. Restart running sessions after upgrading.
+
+Interactive terminals check for updates in the background and cache successful checks for 24 hours under `~/.onlyloops` (or `ONLYLOOPS_HOME`). Set `ONLYLOOPS_NO_UPDATE_CHECK=1` to disable reminders. Headless runs, CI and sessions with networking disabled skip the automatic check.
+
+### Connect a model
+
+**Built-in provider.** In `onlyloops init`, choose **Other providers**, select a provider and sign in. OnlyLoops uses your existing settings or automatic routing. For OpenAI API access you can also run `onlyloops login openai` or set `OPENAI_API_KEY` in your shell. ChatGPT subscribers can use `onlyloops login openai-codex` instead.
+
+List model IDs, then test one your account can use. This OpenAI example makes a real request.
+
+```bash
+onlyloops models list
+onlyloops --provider openai -m gpt-5-mini -p "Reply with OK"
+```
+
+For OpenAI Responses streams, OnlyLoops retries transient server errors and disconnects before a terminal event on the same provider. By default, the current request gets up to two retries shared with HTTP and connection failures. Completed local tools are not run again. A retry can incur another model charge. Live clients may already have displayed partial text, but only the successful attempt enters the transcript.
+
+**Choose how long the selection lasts.**
+
+- **One command:** `--provider openai -m gpt-5-mini` pins both IDs for that run. `--model` is the long form of `-m`.
+- **Current session:** `/model` lists choices, `/model gpt-5-mini` switches models and `/model auto` restores automatic selection. A pinned provider stays pinned.
+- **Future sessions:** set `"defaultProvider"` and `"defaultModel"` in `~/.onlyloops/settings.json`. The older `"provider"` and `"model"` keys still work and take precedence with a warning if values conflict in the same file. Project `.onlyloops/settings.json` overrides user settings. Command-line flags take precedence.
+
+<details>
+<summary>Local model or OpenAI-compatible gateway</summary>
+
+Run `onlyloops models path` to locate `models.json`. If it does not exist, `onlyloops models init` creates a starter for a running local server. Set its `baseUrl` and model `id` to match your server. The starter uses Ollama's default port and assumes the example model is already installed. For an existing catalog, merge this entry into `providers` under an unused name, then adjust the command below to match.
+
+```json
+{
+  "providers": {
+    "local-openai": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "api": "openai-completions",
+      "models": [{ "id": "qwen2.5-coder:32b" }]
+    }
+  }
+}
+```
+
+```bash
+onlyloops models validate
+onlyloops models list
+onlyloops --provider local-openai -m qwen2.5-coder:32b -p "Reply with OK"
+```
+
+See [model setup and troubleshooting](https://onlyloops.github.io/onlyloops/docs.html#providers) for authenticated gateways and project defaults.
+
+</details>
+
+<details>
+<summary>Reuse Codex or sign in to Agent Plan</summary>
+
+Interactive `onlyloops login`, `onlyloops init` and the first run share a menu. Use ↑ and ↓ to move, Space to check or uncheck each option, Enter to confirm and Esc to cancel. Check both **Codex** and **Agent Plan** to set them up together. Each login is saved as it succeeds.
+
+- **OpenAI Codex.** If `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) exists, confirm read-only reuse with `y`. OnlyLoops saves the path and account ID and reads the current ChatGPT access token for each request to the official Codex endpoint. Codex handles renewal. Run `onlyloops logout openai-codex` to unlink, or rerun `init` after an account change. If you decline or your login is expired or keychain-only, browser and device-code login remain available. The built-in Codex catalog is static. Pass an ID supported by your account with `onlyloops --provider openai-codex -m <id>`, even if the catalog omits it.
+- **Agent Plan.** Choose `r` to use a signed-in local gateway, `p` to reuse an existing local account through `magpie plugin login agent-plan`, or `l` to sign in first. For `l`, enter the executable name or path of your account CLI. OnlyLoops runs it with `auth login` before the plugin login. The latter two options require Magpie with the Agent Plan plugin installed. Credentials stay with the login tools.
+
+Choose Agent Plan only if you trust the displayed gateway to receive prompts. Start `magpie serve` if needed and keep it running for inference. OnlyLoops checks `http://127.0.0.1:42532/v1/models` anonymously after selection and adds `agent-plan/` chat models to `models.json` if the provider is absent. On subsequent runs, `init` asks for a replacement only if the selected Agent Plan route is no longer available at the gateway. When a project overrides the model or provider, you can save the replacement to the project alone or explicitly update both project and user defaults. Press Enter at the save prompt to leave both files unchanged. If no models remain, update `models.json` and rerun `onlyloops init`. Set `ONLYLOOPS_AGENT_PLAN_PORT` to change the port or `0` to disable discovery.
+
+</details>
+
+<details>
+<summary>Install from GitHub Release tarball or build from source</summary>
+
+**From a GitHub Release:**
+
+```bash
+tag=v0.1.0
+archive="onlyloops-${tag#v}.tgz"
+gh release download "$tag" --repo onlyloops/onlyloops --pattern "$archive"
+npm install -g "./$archive"
+onlyloops --version
+```
+
+**From source:**
+
+```bash
+git clone https://github.com/onlyloops/onlyloops.git && cd onlyloops
+pnpm install
+pnpm run build
+pnpm test
+node dist/cli.js doctor
+```
+
+</details>
+
+---
+
+## Terminal-Bench 2.0 (77 tasks × 3 rounds)
+
+OnlyLoops vs. Codex on the same base model (231 runs each):
+
+| Metric | OnlyLoops | Codex | Delta |
+| :--- | ---: | ---: | ---: |
+| **Total tokens** (219 valid pairs) | 112.92M | 203.34M | **−44.5%** |
+| **Model requests** (219 valid pairs) | 4,235 | 6,149 | **−31.1%** |
+| **Avg input / request** (219 valid pairs) | 26.3K | 32.9K | **−19.8%** |
+| **Pass rate** (all 231 runs) | **82.3%** (190/231) | 80.5% (186/231) | +1.8 pp *(parity or better)* |
+| **Passed all 3 rounds** | 60/77 | 58/77 | +2 tasks |
+| **Est. baseline cost** *(list rates, 219 pairs)* | **$147.77** | $183.12 | **−19.3%** |
+
+<sub>Method: 77-task subset of Terminal-Bench 2.0 (89 total), 3 rounds, same base model. Pass rate counts all 231 runs per agent; token and cost accounting uses the 219 valid pairs remaining after excluding a disk-anomaly window (uncached input −4.1%, output +5.6%). Cost is illustrative at standard list rates, not an invoice. No OnlyLoops run edited its own transcript in this batch (peak single-turn input ~135.5K in a 272K window), so the savings come from fewer round-trips and leaner per-turn input.</sub>
+
+---
+
+## Ways In
+
+### 1. ACP v1 — Any Editor or Workbench
+
+Connect Zed, JetBrains, T3, Orca, BotMux, or any ACP v1 client over stdio:
+
+```bash
+onlyloops acp --sandbox workspace-write
+```
+
+Supports `initialize`, `session/new`, `session/load`, `session/prompt`, `session/steer`, `session/cancel`, `session/set_model`, `session/set_config_option`, `session/set_title`, `session/fork`, multimodal images, and `resource_link` blocks.
+
+### 2. Native Feishu Bot (Background Service)
+
+Run a native Feishu bot with Schema 2.0 progress cards, command approval cards, and `systemd --user` / `launchd` background supervision:
+
+```bash
+onlyloops feishu auth --profile my-bot
+onlyloops feishu profile
+onlyloops feishu doctor --profile my-bot
+onlyloops feishu up --profile my-bot --allow-user <open_id>
+```
+
+For a missing profile, `auth` opens the native setup menu to create an app or configure an existing one. If `lark-cli` is missing, confirm installation under `~/.onlyloops/lark-cli`. OnlyLoops finds it on later runs without shell changes or sudo. Switch profiles with `onlyloops feishu profile use my-bot` and switch back with `onlyloops feishu profile use -`.
+
+Manage the running service with `onlyloops feishu status`, `onlyloops feishu logs -f`, `onlyloops feishu restart`, and `onlyloops feishu stop`. For programmatic embedding (`FeishuSessionBridge` / `connectBot`), see the [Docs](https://onlyloops.github.io/onlyloops/docs.html).
+
+### 3. Self-Evolving Extensions & Hot Reload
+
+Ask OnlyLoops to add a capability or write an extension under `~/.onlyloops/extensions/`, then run `/reload` to activate it live without restarting. On the Feishu host (`scripts/feishu-host/`), turn-boundary hot reload stages versioned releases and swaps modules between turns with zero disconnect and automatic rollback.
+
+### 4. Headless Scripts & Local Daemon
+
+```bash
+# Single headless run inside OS native sandbox (Linux bwrap / macOS Seatbelt)
+onlyloops -p "Inspect this repository and summarize its test setup" --sandbox workspace-write
+
+# Daemon control plane (HTTP JSON-RPC + SSE)
+onlyloops daemon --port 4180
+
+# Inspect steer-detached background bash jobs
+onlyloops jobs list
+```
+
+---
+
+## Architecture: Closed Microkernel
+
+`src/core/` is **closed to modification** and strictly forbidden from importing `src/modules/` (enforced by automated architecture tests):
+
+1. **One prompt (~200 words)** — descriptive, not procedural.
+2. **One tool (`bash`)** — no multi-dozen tool schema catalog resent every turn.
+3. **One editable context file (`$ONLYLOOPS_SESSION/transcript.json`)** — an escape hatch for long sessions approaching the window limit, guarded by SHA-256 verification and automatic `last_good` rollback.
+
+Everything else lives in 15 decoupled modules under `src/modules/`:
+
+| Area | Modules |
+| :--- | :--- |
+| **Model & Runtime** | `discovery-router` · `sandbox-guard` · `tree-session` · `meter-xray` · `detached-jobs` · `multimodal` |
+| **Front Ends** | `protocol-acp` · `protocol-daemon` · `protocol-im` |
+| **Collaboration** | `peer-exchange` · `session-mesh` |
+| **Extensibility** | `mcp-bridge` · `skills` · `extensions` · `user-instructions` |
+
+Full CLI reference, configuration files (`auth.json`, `models.json`, `mcp.json`, `trust.json`), and per-module documentation live on the [Docs page](https://onlyloops.github.io/onlyloops/docs.html).
+
+---
+
+## Releasing (maintainers)
+
+1. On a branch from `main`, run `make release-prepare VERSION=0.1.2` with the intended version. Review the diff and open a PR. For a candidate such as `0.1.2-rc.1`, the download examples stay on the stable version.
+2. After merge, update your checkout to the latest `main` and run `make release-check`. This previews the tag from `package.json` and checks the working tree, public GitHub origin, remote commit and tag availability.
+3. Run `make release` to repeat the checks and push just that tag. Follow the [Release workflow](https://github.com/onlyloops/onlyloops/actions/workflows/release.yml) for npm publication (`latest` or `next`) and the GitHub Release.
+
+## Acknowledgments & License
+
+In the lineage of [FreeHand](https://github.com/microsoft/FreeHand), [pi](https://pi.dev), and Codex.
+
+Released under the [MIT License](LICENSE).

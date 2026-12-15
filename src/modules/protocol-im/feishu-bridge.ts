@@ -1,0 +1,764 @@
+import { createHash } from "node:crypto";
+import type { Conversation, FeishuSessionHost, TurnMessage } from "./feishu-conversation.js";
+import { FeishuHistory, type ReadFeishuHistory } from "./feishu-history.js";
+import { FeishuInputContext } from "./feishu-context.js";
+import { createIMAdapterModule } from "./adapter.js";
+import { ApprovalGate, TurnSnapshotTracker, type IMCallbackAction } from "./primitives.js";
+import {
+  parseFeishuCardCallback,
+  renderFeishuFinalCard,
+  renderFeishuModelListCard,
+  renderFeishuNoticeCard,
+  renderFeishuProgressCard,
+  renderFeishuProviderOptInCard,
+  resolveFeishuCardMentions,
+  sanitizeDisplayTitle,
+  type FeishuCard,
+  type FeishuCardMention,
+  type ProviderOptInCandidate,
+} from "./feishu-cards.js";
+import type { ChatBinding } from "./feishu-wiring.js";
+import { FeishuNativeCotSession } from "./feishu-cot.js";
+import { FeishuReactionStateMachine } from "./feishu-reactions.js";
+import { FeishuMentionDirectory } from "./feishu-mentions.js";
+import { LarkCliMessenger, type LarkCliEventSource } from "./lark-cli.js";
+import { PersonalSendGate, type PersonalDraftRequest, type PersonalTransport } from "./personal-send.js";
+import { getIMMessages, type IMLocale } from "./i18n.js";
+import { retireProgressCard, FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, type FeishuQuotedMessage } from "./feishu-openapi.js";
+import { FeishuAnchorStore, addBounded, isFeishuAddressedElsewhere, type FeishuInboundMention } from "./feishu-anchors.js";
+import { FeishuInbox, isElsewhere, type AdmittedMessage, type FeishuMessage } from "./feishu-inbox.js";
+import { FeishuWiringController, type FeishuWiringOptions } from "./feishu-wiring-controller.js";
+
+export {
+  FeishuOpenApiClient,
+  isFeishuAddressedElsewhere,
+  type FeishuClientOptions,
+  type FeishuInboundMention,
+  type FeishuMessage,
+  type FeishuMessenger,
+  type FeishuQuotedMessage,
+  type FeishuWiringOptions,
+};
+
+export type FeishuInboundOutcome =
+  | { status: "dispatched"; sessionId: string }
+  | { status: "steered"; sessionId: string }
+  | { status: "command"; sessionId: string; command: string }
+  | { status: "wiring_handled" }
+  | { status: "ready_replied"; sessionId: string }
+  | { status: "ignored"; reason: "addressed_elsewhere" | "duplicate" | "unmentioned_group" | "progress_card" | "empty_message" | "closing" };
+
+export type { FeishuSessionHost } from "./feishu-conversation.js";
+export interface FeishuSessionContext {
+  readUnseenScopeMessages?: ReadFeishuHistory;
+  chatId: string;
+  threadId?: string;
+  rootId?: string;
+  senderId?: string;
+  binding?: ChatBinding;
+}
+export interface FeishuBridgeOptions {
+  /** Scope host tools to the turn anchor, including subsequent steering messages. */
+  withTurnContext?<T>(context: { chatId: string; messageId?: string }, run: () => Promise<T>): Promise<T>;
+  messenger?: FeishuMessenger;
+  profile?: string;
+  personalTransport?: PersonalTransport;
+  personalTimeoutMs?: number;
+  /** Hosts exposing the history command can skip automatic thread reads. */
+  historyMode?: "on-demand" | "automatic";
+  gate: ApprovalGate;
+  createSession(sessionId: string, context?: FeishuSessionContext): FeishuSessionHost;
+  throttleMs?: number;
+  reactions?: boolean;
+  nativeCot?: boolean;
+  replyInThread?: boolean;
+  /** Require @mention for unanchored top-level group messages (default: true). Anchored threads admit follow-ups without @mention. */
+  requireMention?: boolean;
+  /** Optional JSON file path to persist thread/root/message anchors across restarts. */
+  statePath?: string;
+  /** Optional directory for downloaded inbound image attachments. */
+  mediaDir?: string;
+  /** Optional UI locale for cards, notices, and toasts (defaults to ONLYLOOPS_LOCALE / LANG / "en"). */
+  locale?: IMLocale | string;
+  /** Optional per-group wiring configuration (enables owner-only ephemeral wiring cards and per-chat cwd/profile/sandbox/collaborators). */
+  wiring?: FeishuWiringOptions;
+  mentionsPath?: string;
+  resolveMentions?(chatId: string): FeishuCardMention[] | Promise<FeishuCardMention[]>;
+  listProviders?(sessionId: string): ProviderOptInCandidate[] | Promise<ProviderOptInCandidate[]>;
+  listModels?(sessionId: string): string[] | Promise<string[]>;
+  defaultModel?: string;
+  onImportProvider?(action: Extract<IMCallbackAction, { kind: "import_provider" }>): void | Promise<void>;
+  onError?(error: unknown): void;
+}
+
+export class FeishuSessionBridge {
+  private readonly inbox = new FeishuInbox();
+  private readonly background = new Set<Promise<unknown>>();
+  private readonly sessions = new Map<string, Conversation>();
+  private readonly cotDisabledChats = new Set<string>();
+  private readonly chatModels = new Map<string, string>();
+  private readonly history: FeishuHistory;
+  private readonly anchors: FeishuAnchorStore;
+  private readonly wiringCtrl?: FeishuWiringController<AdmittedMessage>;
+  private readonly messenger: FeishuMessenger;
+  private readonly reactions?: FeishuReactionStateMachine;
+  private readonly personal?: PersonalSendGate;
+  private readonly directory: FeishuMentionDirectory;
+  private source?: LarkCliEventSource;
+
+  constructor(private readonly options: FeishuBridgeOptions) {
+    this.directory = new FeishuMentionDirectory(options.mentionsPath);
+    this.messenger = options.messenger ?? new LarkCliMessenger({ profile: options.profile });
+    this.anchors = new FeishuAnchorStore(options.statePath);
+    this.history = new FeishuHistory(this.messenger, this.anchors, options.onError);
+    if (options.wiring) {
+      this.wiringCtrl = new FeishuWiringController<AdmittedMessage>({
+        wiring: options.wiring,
+        messenger: this.messenger,
+        defaultRequireMention: options.requireMention ?? true,
+        locale: options.locale,
+        evictChatSessions: (chatId, opts) => this.evictChatSessions(chatId, opts),
+        replayMessage: (msg) => this.trackBackground(this.dispatch(msg)).then(() => {}),
+        onError: options.onError,
+      });
+    }
+    if (options.reactions !== false && this.messenger.addReaction && this.messenger.removeReaction) {
+      this.reactions = new FeishuReactionStateMachine({
+        transport: {
+          addReaction: (messageId, emojiType) => this.messenger.addReaction!(messageId, emojiType),
+          removeReaction: (messageId, reactionId) => this.messenger.removeReaction!(messageId, reactionId),
+        },
+        onError: options.onError,
+      });
+    }
+    if (options.personalTransport) {
+      this.personal = new PersonalSendGate({
+        messenger: this.messenger,
+        personalTransport: options.personalTransport,
+        timeoutMs: options.personalTimeoutMs,
+        onError: options.onError,
+      });
+    }
+  }
+
+  private recordBotMessage(s: Conversation, messageId?: string) {
+    if (!messageId) return;
+    this.anchors.recordBotMessage(s.id, messageId);
+    addBounded(s.deliveredMessageIds, messageId);
+  }
+
+  private evictChatSessions(chatId: string, opts?: { abortBusy?: boolean }) {
+    this.chatModels.delete(chatId);
+    for (const [id, session] of this.sessions.entries()) {
+      if (session.chatId !== chatId) continue;
+      if (!session.busy && session.queue.length === 0) {
+        this.sessions.delete(id);
+      } else {
+        session.stale = true;
+        if (opts?.abortBusy) this.stopTurn(session);
+      }
+    }
+  }
+
+  // Card callbacks acknowledge immediately, but the host must retain this bridge
+  // until the resulting turns and their final card writes have settled.
+  private trackBackground<T>(task: Promise<T>): Promise<T> {
+    this.background.add(task);
+    return task.finally(() => this.background.delete(task));
+  }
+
+  async waitForBackgroundTasks(): Promise<void> {
+    while (this.background.size) await Promise.allSettled([...this.background]);
+  }
+
+  attachEventSource(source: LarkCliEventSource) {
+    this.source?.stop();
+    source.start({
+      handleMessage: msg => this.trackBackground(this.dispatch(msg)),
+      handleCardCallback: payload => this.trackBackground(this.handleCardCallback(payload)),
+    }, this.inbox);
+    this.source = source;
+  }
+  stop() { this.source?.stop(); }
+  private closing = false;
+  async shutdown() {
+    this.closing = true;
+    this.stop();
+    for (const session of this.sessions.values()) this.stopTurn(session);
+    await this.waitForBackgroundTasks();
+  }
+  async sendAsMe(input: PersonalDraftRequest) {
+    if (!this.personal) throw new Error("Personal send transport is not configured");
+    return this.personal.sendAsMe(input);
+  }
+  isPersonalTargetAllowlisted(id: string) { return this.personal?.isPersonalTargetAllowlisted(id) ?? false; }
+  revokePersonalTargetAllowlist(id: string) { return this.personal?.revokePersonalTargetAllowlist(id) ?? false; }
+  listPersonalTargetAllowlist() { return this.personal?.listPersonalTargetAllowlist() ?? []; }
+
+  private conversation(msg: FeishuMessage, resolvedSessionId?: string, binding?: ChatBinding) {
+    const scopeKey =
+      this.options.replyInThread && msg.chatType !== "p2p"
+        ? (msg.threadId ?? msg.rootId ?? msg.messageId ?? null)
+        : (msg.threadId ?? null);
+    const id = resolvedSessionId ?? ("im_" + createHash("sha256").update(JSON.stringify([msg.chatId, scopeKey])).digest("hex"));
+    let s = this.sessions.get(id);
+    if (s?.stale && !s.busy && s.queue.length === 0) {
+      this.sessions.delete(id);
+      s = undefined;
+    }
+    if (!s) {
+      // The group gate may have yielded before a concurrent model selection.
+      if (binding) binding = this.wiringCtrl?.getBinding(msg.chatId) ?? binding;
+      const ctx: FeishuSessionContext = {
+        ...(msg.chatType === "group" && this.messenger.listScopeMessages ? {
+          readUnseenScopeMessages: async (signal?: AbortSignal, maxChars?: number) => {
+            if (!s?.active?.executing || this.sessions.get(id) !== s) throw new Error("No active Feishu turn");
+            return this.history.read({ chatId: s.chatId, threadId: s.active.threadId }, s.deliveredMessageIds, signal, maxChars);
+          },
+        } : {}),
+        chatId: msg.chatId,
+        ...(msg.threadId ? { threadId: msg.threadId } : {}),
+        ...(msg.rootId ? { rootId: msg.rootId } : {}),
+        ...(msg.senderId ? { senderId: msg.senderId } : {}),
+        ...(binding ? { binding } : {}),
+      };
+      s = {
+        id,
+        chatId: msg.chatId,
+        chatType: msg.chatType,
+        threadId: msg.threadId,
+        host: this.options.createSession(id, ctx),
+        ...(binding?.model ? { model: binding.model } : {}),
+        offered: new Set(),
+        deliveredMessageIds: new Set(),
+        imageDeliveries: new Map(),
+        queue: [],
+        busy: false,
+      };
+      this.sessions.set(id, s);
+    }
+    if (!s.threadId && msg.threadId) s.threadId = msg.threadId;
+    if (msg.messageId) s.anchor = msg.messageId;
+    this.anchors.bind(s.id, msg, this.options.replyInThread);
+    return s;
+  }
+
+  private send(s: Conversation, card: FeishuCard, anchor = s.anchor, threadId = s.threadId) {
+    if (threadId || (this.options.replyInThread && anchor)) {
+      if (!anchor) throw new Error("A thread message needs a messageId for reply_in_thread");
+      return this.messenger.replyCard(anchor, card, { replyInThread: true });
+    }
+    return this.messenger.sendCard(s.chatId, card);
+  }
+
+  private stopTurn(s: Conversation) {
+    this.personal?.cancelSession(s.id);
+    for (const queued of s.queue.splice(0)) {
+      this.reactions?.withdraw(queued.reactionMessageId);
+      queued.resolve();
+    }
+    if (s.active) s.active.stop = true;
+    if (s.active?.executing) s.host.abort();
+    this.options.gate.cancelSession(s.id);
+  }
+
+  private supportsCot() {
+    const { createCot, appendCot, completeCot } = this.messenger;
+    return this.options.nativeCot !== false && Boolean(createCot && appendCot && completeCot);
+  }
+
+  private cotEnabled(s: Conversation) {
+    if (!this.supportsCot()) return false;
+    if (s.chatType !== "p2p" && this.wiringCtrl) return this.wiringCtrl.getBinding(s.chatId)?.nativeCot !== false;
+    return !this.cotDisabledChats.has(s.chatId);
+  }
+
+  private setCot(s: Conversation, nativeCot: boolean) {
+    const wiring = s.chatType === "p2p" ? undefined : this.options.wiring;
+    if (wiring) {
+      const binding = wiring.store.get(s.chatId);
+      if (!binding?.wired) throw new Error("Chat is not wired");
+      const saved = wiring.store.set({ ...binding, nativeCot, updatedAt: new Date().toISOString() });
+      wiring.onBindingChange?.(saved);
+    } else if (nativeCot) this.cotDisabledChats.delete(s.chatId);
+    else this.cotDisabledChats.add(s.chatId);
+  }
+
+  private selectModel(s: Conversation, model: string) {
+    if (!s.host.setRequestedModel) throw new Error("Session host does not support model selection");
+    if (s.stale || this.sessions.get(s.id) !== s) throw new Error("Session is no longer current");
+    const wiring = s.chatType === "p2p" ? undefined : this.options.wiring;
+    if (wiring) {
+      const binding = wiring.store.get(s.chatId);
+      if (!binding?.wired) throw new Error("Chat is not wired");
+      // Existing hosts adopt the saved selection at the next turn boundary.
+      const saved = wiring.store.set({ ...binding, model, updatedAt: new Date().toISOString() });
+      wiring.onBindingChange?.(saved);
+    } else {
+      if (!s.busy) this.applyModel(s, model);
+      this.chatModels.set(s.chatId, model);
+    }
+  }
+
+  private selectedModel(s: Conversation) {
+    if (s.chatType !== "p2p" && this.wiringCtrl) return this.wiringCtrl.getBinding(s.chatId)?.model ?? s.model;
+    return this.chatModels.get(s.chatId) ?? s.model;
+  }
+
+  private applyModel(s: Conversation, model: string) {
+    if (!s.host.setRequestedModel) throw new Error("Session host does not support model selection");
+    s.host.setRequestedModel(model);
+    s.model = model;
+  }
+
+  private async handleModelCommand(s: Conversation, rawArg: string, anchor?: string) {
+    const query = rawArg.trim();
+    const current = this.selectedModel(s) ?? this.options.defaultModel;
+    if (!this.options.listModels) {
+      if (!query) {
+        await this.send(s, renderFeishuNoticeCard(`Current model: \`${current ?? "(auto)"}\`\nUse \`/model <model-id>\` to switch.`, { title: "Model", color: "blue" }), anchor);
+        return;
+      }
+      this.selectModel(s, query);
+      return;
+    }
+    const all = await this.options.listModels(s.id);
+    if (!query) {
+      await this.send(s, renderFeishuModelListCard({ current, models: all, total: all.length, sessionId: s.id }), anchor);
+      return;
+    }
+    const lower = query.toLowerCase();
+    const exact = all.find(m => m.toLowerCase() === lower);
+    if (exact) {
+      this.selectModel(s, exact);
+      await this.send(s, renderFeishuNoticeCard(`Switched model to \`${exact}\` for this chat.`, { title: "Model updated", color: "green" }), anchor);
+      return;
+    }
+    const matches = all.filter(m => m.toLowerCase().includes(lower));
+    if (matches.length === 1) {
+      this.selectModel(s, matches[0]!);
+      await this.send(s, renderFeishuNoticeCard(`Switched model to \`${matches[0]!}\` for this chat.`, { title: "Model updated", color: "green" }), anchor);
+      return;
+    }
+    if (matches.length > 1) {
+      await this.send(s, renderFeishuModelListCard({ current, filter: query, models: matches, total: all.length, sessionId: s.id }), anchor);
+      return;
+    }
+    await this.send(s, renderFeishuNoticeCard(`No models matching \`${query}\` (${all.length} available). Send \`/model\` to view all.`, { title: "Model not found", color: "orange" }), anchor);
+  }
+
+  async handleMessage(msg: FeishuMessage): Promise<FeishuInboundOutcome> {
+    const result = this.inbox.admit(msg);
+    return result.status === "ignored" ? result : this.dispatch(result.message);
+  }
+
+  private async dispatch(msg: AdmittedMessage): Promise<FeishuInboundOutcome> {
+    let rawText = msg.text.trim();
+    let commandText = (msg.commandText ?? rawText).trim();
+    const isDm = msg.chatType === "p2p";
+    let binding: ChatBinding | undefined;
+
+    if (this.wiringCtrl && !isDm) {
+      const gated = await this.wiringCtrl.gateGroupMessage(msg, commandText);
+      if (gated.handled) return { status: "wiring_handled" };
+      binding = gated.binding;
+    }
+
+    this.directory.observeMentions(msg.chatId, msg.mentions);
+    const resolvedSessionId = this.anchors.resolveSessionId(msg);
+    const anchored = Boolean(resolvedSessionId);
+    const mentionedSelf = msg.mentioned === true;
+    if (!isDm && !mentionedSelf) {
+      const requireMention = binding ? binding.requireMention : (this.options.requireMention ?? true);
+      if (requireMention && !anchored && (msg.chatType === "group" || msg.mentioned === false)) {
+        return { status: "ignored", reason: "unmentioned_group" };
+      }
+      const received = msg.rawText ?? msg.text;
+      if (isElsewhere(msg)) {
+        // A compact event may render a literal @name and a real mention identically.
+        // Only borrow positions from the same revision, never targets or commands.
+        if (msg.leadingMentions || !msg.messageId || !this.messenger.getInboundSnapshot ||
+            !msg.mentions?.length || !received.trimStart().startsWith("@") ||
+            msg.mentions.some(m => m.key && received.includes(m.key))) {
+          return { status: "ignored", reason: "addressed_elsewhere" };
+        }
+        const full = await this.messenger.getInboundSnapshot(msg.messageId).catch(error => {
+          this.options.onError?.(error);
+          return undefined;
+        });
+        const signature = (list: FeishuInboundMention[]) => JSON.stringify(list.map(m => [m.key, m.id, m.name]).sort());
+        if (!full || full.messageId !== msg.messageId || full.chatId !== msg.chatId || full.senderId !== msg.senderId ||
+            full.kind !== (msg.messageType ?? "text") || full.peerMessage?.text !== received ||
+            signature(full.mentions) !== signature(msg.mentions) || full.leadingMentions.length ||
+            !full.mentions.some(m => m.key && full.rawText.includes(m.key))) {
+          return { status: "ignored", reason: "addressed_elsewhere" };
+        }
+        rawText = received.trim();
+        commandText = "";
+      }
+    }
+
+    const s = this.conversation(msg, resolvedSessionId, binding);
+    if (commandText === "/stop") {
+      this.stopTurn(s);
+      return { status: "command", sessionId: s.id, command: "/stop" };
+    }
+    if (commandText === "/cot" || /^\/cot\s+/.test(commandText)) {
+      const arg = commandText.slice(4).trim().toLowerCase();
+      const messages = getIMMessages(this.options.locale);
+      const supported = this.supportsCot();
+      if (supported && (arg === "on" || arg === "off")) this.setCot(s, arg === "on");
+      const body = supported ? messages.cotStatus(this.cotEnabled(s)) : messages.cotUnavailable;
+      await this.send(s, renderFeishuNoticeCard(body, { title: "CoT", color: "blue" }), msg.messageId, msg.threadId);
+      return { status: "command", sessionId: s.id, command: "/cot" };
+    }
+    if (commandText === "/model" || /^\/model\s+/.test(commandText)) {
+      await this.handleModelCommand(s, commandText.slice(6), msg.messageId);
+      return { status: "command", sessionId: s.id, command: "/model" };
+    }
+    if (commandText === "/providers") {
+      const list = await this.options.listProviders?.(s.id) ?? [];
+      await this.send(s, renderFeishuProviderOptInCard(list, s.id), msg.messageId, msg.threadId);
+      s.offered = new Set(list.map(c => c.id));
+      return { status: "command", sessionId: s.id, command: "/providers" };
+    }
+
+    let effectiveText = rawText;
+    if (!effectiveText && msg.messageType === "interactive" && msg.messageId && this.messenger.getMessage) {
+      try {
+        const full = await this.messenger.getMessage(msg.messageId);
+        if (full?.isProgress) return { status: "ignored", reason: "progress_card" };
+        if (full && full.text.trim()) {
+          effectiveText = full.text.trim();
+        }
+      } catch (error) {
+        this.options.onError?.(error);
+      }
+    }
+
+    const context = new FeishuInputContext(this.messenger, this.anchors, this.options, this.history);
+    const inbound = !msg.imageKeys?.length && (msg.messageType === "image" || msg.messageType === "post")
+      ? await context.resolveInboundImages(msg, effectiveText)
+      : { imageKeys: msg.imageKeys, text: effectiveText };
+    const { imageKeys, text } = inbound;
+    const contextBlocks: string[] = [];
+    // Resolve the explicit quote before thread history can mark a post delivered as text only.
+    const quoted = msg.parentId ? await context.fetchQuotedContext(s, msg) : undefined;
+    const threadContext = this.options.historyMode !== "on-demand" && msg.threadId && this.messenger.listThreadMessages
+      ? await context.fetchThreadContext(s, msg, quoted?.messageId)
+      : undefined;
+    if (threadContext) contextBlocks.push(`[Thread context]\n${threadContext}`);
+    if (quoted) contextBlocks.push(`[Quoted message]\n${quoted.text}`);
+    if (msg.messageId && (effectiveText || imageKeys?.length)) {
+      addBounded(s.deliveredMessageIds, msg.messageId);
+      if (msg.messageType === "interactive") this.history.rememberCard(msg.messageId, msg.rawText || effectiveText);
+    }
+
+    const textPrompt = [...contextBlocks, text].filter(Boolean).join("\n\n");
+    const input = quoted?.images.length || imageKeys?.length
+      ? await context.buildMultimodalInput({ messageId: msg.messageId, ...inbound }, textPrompt, s.imageDeliveries, quoted)
+      : textPrompt;
+    const hasImages = Array.isArray(input) && input.some(p => p.type === "input_image");
+    if (!textPrompt && !hasImages) {
+      if (msg.mentioned && msg.messageType !== "interactive") {
+        await this.send(
+          s,
+          renderFeishuNoticeCard("I'm here — tell me what you need, or quote a message and @mention me.", { title: "Ready", color: "blue" }),
+          msg.messageId,
+          msg.threadId,
+        );
+        return { status: "ready_replied", sessionId: s.id };
+      }
+      return { status: "ignored", reason: "empty_message" };
+    }
+    const displayTitle = sanitizeDisplayTitle(text || (hasImages ? getIMMessages(this.options.locale).imageMessageTitle : textPrompt), 80, "Task");
+    if (this.closing) return { status: "ignored", reason: "closing" };
+    const steered = await this.enqueue(s, {
+      input,
+      displayTitle,
+      textSummary: textPrompt || "[image]",
+      messageId: msg.messageId,
+      threadId: msg.threadId,
+      reactionMessageId: msg.messageId,
+      senderId: msg.senderId,
+    });
+    return { status: steered ? "steered" : "dispatched", sessionId: s.id };
+  }
+
+  private async enqueue(s: Conversation, turnMsg: TurnMessage): Promise<boolean> {
+    if (this.closing) return false;
+    const { input, messageId, reactionMessageId } = turnMsg;
+    if (s.active?.executing && !s.active.stop && s.host.steer) {
+      s.host.steer(input);
+      this.reactions?.confirmed(reactionMessageId ?? messageId);
+      return true;
+    }
+    if (s.active?.executing && !s.active.stop) {
+      this.reactions?.blocked(reactionMessageId ?? messageId, s.active.phase);
+    } else {
+      this.reactions?.received(reactionMessageId ?? messageId);
+    }
+    await new Promise<void>((resolve, reject) => {
+      s.queue.push({ ...turnMsg, messageId: messageId ?? s.anchor, resolve, reject });
+      if (!s.busy) void this.drain(s);
+    });
+    return false;
+  }
+
+  private async drain(s: Conversation) {
+    s.busy = true;
+    try {
+      while (s.queue.length) {
+        const next = s.queue.shift()!;
+        try { await this.turn(s, next); next.resolve(); }
+        catch (error) { next.reject(error); }
+      }
+    } finally {
+      s.busy = false;
+      if (s.stale && s.queue.length === 0 && this.sessions.get(s.id) === s) {
+        this.sessions.delete(s.id);
+      }
+    }
+  }
+
+  private async turn(s: Conversation, { input, displayTitle, messageId: anchor, threadId, reactionMessageId, senderId }: TurnMessage) {
+    // Resolve at the turn boundary so queued work follows the latest chat selection.
+    const model = this.selectedModel(s);
+    const tracker = new TurnSnapshotTracker(s.id, displayTitle);
+    if (model) tracker.setModel(model);
+    const active: NonNullable<Conversation["active"]> = {
+      senderId,
+      threadId,
+      stop: false,
+      executing: false,
+      phase: "inference",
+      activeTools: new Set(),
+      unkeyedTools: 0,
+    };
+    s.active = active;
+    const { messenger } = this;
+    const { gate } = this.options;
+    let progressCardId: string | undefined;
+    let approvalCardId: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let writes = Promise.resolve();
+    let unsubscribe: (() => void) | undefined, unsubscribeGate: (() => void) | undefined;
+    let reactionSettled = false;
+    const canCot = this.cotEnabled(s);
+    let cot: FeishuNativeCotSession | undefined;
+    const patchProgress = () => {
+      clearTimeout(timer); timer = undefined;
+      const pending = gate.listPending(s.id)[0];
+      if (pending) tracker.setApproval(pending); else tracker.clearApproval();
+      const card = renderFeishuProgressCard(tracker.snapshot);
+      if (cot?.active) {
+        if (!pending && !approvalCardId) return writes;
+        const write = writes.then(async () => {
+          if (approvalCardId) {
+            await messenger.patchCard(approvalCardId, card);
+          } else if (pending) {
+            approvalCardId = await this.send(s, card, anchor, threadId);
+            this.recordBotMessage(s, approvalCardId);
+          }
+        });
+        writes = write.catch(error => this.options.onError?.(error));
+        return write;
+      }
+      if (!progressCardId) return writes;
+      const targetId = progressCardId;
+      const write = writes.then(() => messenger.patchCard(targetId, card));
+      writes = write.catch(error => this.options.onError?.(error));
+      return write;
+    };
+    try {
+      if (canCot) {
+        const useThreadOrigin = Boolean(threadId || s.threadId || this.options.replyInThread);
+        const candidate = new FeishuNativeCotSession({
+          transport: {
+            createCot: (chatId, opts) => messenger.createCot!(chatId, opts),
+            appendCot: (cotId, messageId, events) => messenger.appendCot!(cotId, messageId, events),
+            completeCot: (cotId, messageId, reason) => messenger.completeCot!(cotId, messageId, reason),
+          },
+          chatId: s.chatId,
+          threadId: threadId ?? s.threadId ?? anchor ?? s.id,
+          runId: `run-${Date.now()}`,
+          originMessageId: useThreadOrigin ? anchor : undefined,
+          replyInThread: useThreadOrigin && Boolean(anchor),
+          onError: this.options.onError,
+        });
+        if (await candidate.start()) {
+          cot = candidate;
+          this.recordBotMessage(s, candidate.messageId);
+        }
+      }
+      if (!cot?.active) {
+        progressCardId = await this.send(s, renderFeishuProgressCard(tracker.snapshot), anchor, threadId);
+        this.recordBotMessage(s, progressCardId);
+      }
+      active.refresh = () => { void patchProgress(); };
+      const adapter = createIMAdapterModule({ tracker, onIMEvent: event => {
+        if (event.kind === "approval_required") { void patchProgress(); return; }
+        if (!cot?.active) timer ??= setTimeout(patchProgress, this.options.throttleMs ?? 1000);
+      } });
+      unsubscribe = s.host.subscribe(ev => {
+        let phaseChanged = false;
+        if (ev.type === "tool_start") {
+          if (ev.callId) active.activeTools.add(ev.callId);
+          else active.unkeyedTools += 1;
+          if (active.phase !== "tool") {
+            active.phase = "tool";
+            phaseChanged = true;
+          }
+        } else if (ev.type === "tool_end") {
+          if (ev.callId) active.activeTools.delete(ev.callId);
+          else active.unkeyedTools = Math.max(0, active.unkeyedTools - 1);
+          if (active.activeTools.size === 0 && active.unkeyedTools === 0 && active.phase !== "inference") {
+            active.phase = "inference";
+            phaseChanged = true;
+          }
+        } else if (ev.type === "turn_start") {
+          active.activeTools.clear();
+          active.unkeyedTools = 0;
+          active.phase = "inference";
+          phaseChanged = true;
+        }
+        // Only reflect blocking phase (OneSecond / OnIt) on queued follow-up messages
+        // that have their own messageId; never flicker the active message already confirmed with OK.
+        if (phaseChanged) {
+          for (const queued of s.queue) {
+            this.reactions?.blocked(queued.reactionMessageId, active.phase);
+          }
+        }
+        cot?.onKernelEvent(ev);
+        void adapter.onEvent?.(ev);
+      });
+      unsubscribeGate = gate.subscribe(a => { if (a.sessionId === s.id) return patchProgress(); });
+      let answer = "Stopped";
+      let outcome: "done" | "aborted" | "failed" = "aborted";
+      try {
+        if (!active.stop) {
+          if (model && model !== s.model) this.applyModel(s, model);
+          active.executing = true;
+          this.reactions?.confirmed(reactionMessageId);
+          reactionSettled = true;
+          const run = () => s.host.run(input);
+          const result = await (this.options.withTurnContext
+            ? this.options.withTurnContext({ chatId: s.chatId, messageId: anchor }, run)
+            : run());
+          active.stop ||= result.stopReason === "cancelled";
+          answer = result.text || (active.stop ? "Stopped" : result.stopReason);
+          outcome = active.stop ? "aborted" : result.stopReason === "max_turns" ? "failed" : "done";
+          tracker.finish(outcome, answer);
+        } else {
+          outcome = "aborted";
+          tracker.finish("aborted", answer);
+        }
+      } catch (error) {
+        answer = error instanceof Error ? error.message : String(error);
+        outcome = active.stop ? "aborted" : "failed";
+        tracker.finish(outcome, answer);
+      }
+      active.executing = false;
+      delete active.refresh;
+      clearTimeout(timer);
+      unsubscribe?.();
+      unsubscribe = undefined;
+      gate.cancelSession(s.id);
+      if (approvalCardId) {
+        await patchProgress();
+      }
+      await writes;
+      if (!reactionSettled) {
+        this.reactions?.withdraw(reactionMessageId);
+        reactionSettled = true;
+      }
+      if (cot) await cot.finish(outcome);
+      const mentions = await this.directory.forCard(s.chatId, this.options);
+      const { text: resolvedAnswer, resolved: hasCardMentions } = resolveFeishuCardMentions(answer, mentions);
+      const card = renderFeishuFinalCard(tracker.snapshot, resolvedAnswer);
+      if (progressCardId && !hasCardMentions) {
+        try { await messenger.patchCard(progressCardId, card); }
+        catch {
+          const outId = await messenger.replyCard(progressCardId, card, { replyInThread: Boolean(threadId || s.threadId || this.options.replyInThread) });
+          this.recordBotMessage(s, outId);
+        }
+      } else if (progressCardId && hasCardMentions) {
+        // POST populates native mentions. Keep the final answer independent of the placeholder.
+        const outId = await this.send(s, card, anchor, threadId);
+        this.recordBotMessage(s, outId);
+        if (outId !== progressCardId) {
+          await retireProgressCard(messenger, progressCardId, () => renderFeishuProgressCard(tracker.snapshot), this.options.onError);
+        }
+      } else {
+        const outId = await this.send(s, card, anchor, threadId);
+        this.recordBotMessage(s, outId);
+      }
+      await this.reactions?.flush();
+    } finally {
+      clearTimeout(timer);
+      unsubscribe?.();
+      unsubscribeGate?.();
+      gate.cancelSession(s.id);
+      if (!reactionSettled) {
+        this.reactions?.withdraw(reactionMessageId);
+        await this.reactions?.flush();
+      }
+      delete s.active;
+    }
+  }
+  async handleCardCallback(payload: unknown) {
+    const action = parseFeishuCardCallback(payload);
+    const toast = (type: "info" | "error", content: string) => ({ toast: { type, content } });
+    if (!action) return toast("error", "Invalid action");
+    try {
+      if ("draftId" in action) return await this.personal?.handleAction(action) ? toast("info", "Decision received") : toast("error", "Draft expired");
+      if ("chatId" in action) {
+        if (!this.wiringCtrl) return toast("error", "Wiring unavailable");
+        return await this.wiringCtrl.handleCardAction(action);
+      }
+      const s = action.sessionId ? this.sessions.get(action.sessionId) : undefined;
+      const chat = (payload as { chat_id?: unknown })?.chat_id;
+      if (s && chat !== undefined && chat !== s.chatId) return toast("error", "Wrong chat");
+      if (s && this.wiringCtrl && s.chatType !== "p2p") {
+        const binding = this.wiringCtrl.getBinding(s.chatId);
+        if (!binding?.wired) return toast("error", "Chat is not wired");
+        if (!this.wiringCtrl.isAuthorized(binding, action.actorId)) return toast("error", "Not authorized in this chat");
+      }
+      if (action.kind === "import_provider") {
+        if (!this.options.onImportProvider || (action.sessionId && !s?.offered.delete(action.providerId))) return toast("error", "Provider unavailable");
+        try { await this.options.onImportProvider(action); }
+        catch (error) { s?.offered.add(action.providerId); throw error; }
+        return toast("info", "Provider enabled");
+      }
+      if (!s || (s.stale && (action.kind === "pick_model" || action.kind === "reply_option"))) {
+        return toast("error", "Session unavailable");
+      }
+      switch (action.kind) {
+        case "stop": this.stopTurn(s); break;
+        case "pick_model":
+          this.selectModel(s, action.model);
+          void this.trackBackground(this.send(s, renderFeishuNoticeCard(`Switched model to \`${action.model}\` for this chat.`, { title: "Model updated", color: "green" }))).catch(e => this.options.onError?.(e));
+          return toast("info", `Model: ${action.model}`);
+        case "approve": case "deny": {
+          const pending = this.options.gate.listPending(s.id).find(a => a.requestId === action.requestId);
+          const owner = pending?.ownerActorId ?? s.active?.senderId;
+          if (owner !== undefined && action.actorId !== owner) return toast("error", "Approval requires its owner");
+          if (!this.options.gate.resolve(action.requestId, action.kind === "approve", action)) return toast("error", "Approval expired");
+          s.active?.refresh?.();
+          break;
+        }
+        case "reply_option": {
+          const optText = action.value ?? action.label;
+          void this.trackBackground(this.enqueue(s, {
+            input: optText,
+            displayTitle: sanitizeDisplayTitle(optText, 80, "Task"),
+            textSummary: optText,
+            senderId: action.actorId,
+          })).catch(e => this.options.onError?.(e));
+          break;
+        }
+      }
+      return toast("info", "Action received");
+    } catch (error) { this.options.onError?.(error); return toast("error", "Action failed"); }
+  }
+}

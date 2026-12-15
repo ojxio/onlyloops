@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.onlyloops/
+*.log
+.DS_Store

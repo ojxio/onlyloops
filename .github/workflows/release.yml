@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Check release tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          n='(0|[1-9][0-9]*)'
+          pre='(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'
+          [[ "$GITHUB_REF_NAME" =~ ^v${n}\.${n}\.${n}${pre}$ ]]
+          version="${GITHUB_REF_NAME#v}"
+          test "$(node -p "require('./package.json').name")" = "onlyloops"
+          test "$version" = "$(node -p "require('./package.json').version")"
+          git merge-base --is-ancestor HEAD origin/main
+          if [[ "$version" == *-* ]]; then
+            echo "dist_tag=next" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run build
+      - run: pnpm test
+      - name: Pack and smoke-test the tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          archive="onlyloops-${version}.tgz"
+          packed="$(npm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)"
+          test "$packed" = "$archive"
+          cd "$(mktemp -d)"
+          npm init -y >/dev/null
+          npm install --offline --no-audit --no-fund "$RUNNER_TEMP/$archive"
+          test "$(./node_modules/.bin/onlyloops --version)" = "$version"
+          node --input-type=module -e 'import { OnlyLoopsKernel } from "onlyloops"; import assert from "node:assert/strict"; assert.equal(typeof OnlyLoopsKernel, "function")'
+          test -s node_modules/onlyloops/dist/index.d.ts
+          test -s node_modules/onlyloops/LICENSE
+      - name: Publish to npm via Trusted Publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm_version="$(npm --version)"
+          echo "Using npm ${npm_version}"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            if (!ok) {
+              console.error(`npm >= 11.5.1 is required for Trusted Publishing, got ${process.argv[1]}`);
+              process.exit(1);
+            }
+          ' "$npm_version"
+          archive="onlyloops-${GITHUB_REF_NAME#v}.tgz"
+          npm publish "$RUNNER_TEMP/$archive" --access public --provenance --tag "${{ steps.tag.outputs.dist_tag }}"
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ "${{ steps.tag.outputs.prerelease }}" = "true" ]; then
+            extra_args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/onlyloops-${GITHUB_REF_NAME#v}.tgz" --verify-tag --generate-notes "${extra_args[@]}"

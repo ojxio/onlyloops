@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flp" width="1280" height="640" viewBox="0 0 1280 640" fill="none" role="img" aria-label="OnlyLoops — Less harness. Fewer tokens.">
+<title>OnlyLoops — Less harness. Fewer tokens.</title>
+<style>
+.flp .p{fill:#FAF7F2}
+.flp .pn{fill:#F1ECE3;stroke:#DFD9CE;stroke-width:1.25}
+.flp .k{fill:none;stroke:#151413;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.flp .hr{fill:none;stroke:#DFD9CE;stroke-width:1.2}
+.flp .a{fill:none;stroke:#9E2A2B;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.flp .ad{fill:#9E2A2B}
+.flp .tk{fill:#151413}
+.flp .t2{fill:#4A4640}
+.flp .tg{fill:#5E5952}
+.flp .ta{fill:#9E2A2B}
+.flp .fs{font-family:Iowan Old Style,Palatino Linotype,Palatino,Book Antiqua,Georgia,Songti SC,Noto Serif CJK SC,Source Han Serif SC,serif}
+.flp .fm{font-family:ui-monospace,SF Mono,SFMono-Regular,Menlo,Consolas,Liberation Mono,monospace}
+</style>
+<rect class="p" width="1280" height="640"/>
+<rect x="28" y="28" width="1224" height="584" stroke="#DFD9CE" stroke-width="1.5"/>
+
+<!-- Masthead -->
+<g transform="translate(72,64)">
+  <path class="k" d="M27.3 10.6 A12.4 12.4 0 1 0 30.3 20.5"/>
+  <circle class="ad" cx="29.8" cy="12.0" r="2.8"/>
+  <text class="tk fs" x="44" y="25" font-size="26">OnlyLoops</text>
+</g>
+<text class="tg fm" x="1208" y="88" text-anchor="end" font-size="15" letter-spacing="1.6">onlyloops/onlyloops · npm: onlyloops</text>
+<line class="hr" x1="72" y1="118" x2="1208" y2="118"/>
+
+<!-- Left column -->
+<text class="tk fs" x="72" y="274" font-size="72" letter-spacing="-1.4">Less harness<tspan class="ta">.</tspan></text>
+<text class="tk fs" x="72" y="356" font-size="72" letter-spacing="-1.4">Fewer tokens<tspan class="ta">.</tspan></text>
+<text class="t2 fs" x="74" y="418" font-size="25">We believe the best harness</text>
+<text class="t2 fs" x="74" y="452" font-size="25">is no harness at all.</text>
+
+<!-- Right column: System Prompt -->
+<rect class="pn" x="640" y="156" width="568" height="352"/>
+<text class="tg fm" x="674" y="196" font-size="15" letter-spacing="1.4">SYSTEM PROMPT</text>
+<line class="hr" x1="674" y1="214" x2="1174" y2="214"/>
+<text class="tk fs" x="674" y="268" font-size="26" textLength="242" lengthAdjust="spacingAndGlyphs">You are an agent with</text>
+<text class="tg fs" x="926" y="268" font-size="26" textLength="204" lengthAdjust="spacingAndGlyphs">a planner, a router,</text>
+<text class="tg fs" x="674" y="318" font-size="26" textLength="422" lengthAdjust="spacingAndGlyphs">a memory layer, forty-two tools, nine</text>
+<text class="tg fs" x="674" y="368" font-size="26" textLength="412" lengthAdjust="spacingAndGlyphs">sub-agents, a 6,000-word prompt, and</text>
+<text class="tk fs" x="674" y="418" font-size="26" textLength="162" lengthAdjust="spacingAndGlyphs">one bash tool.</text>
+<path class="a" d="M922 260 q 106 -3 212 1"/>
+<path class="a" d="M670 311 q 214 -4 428 0 C 1146 309 1184 295 1180 276 C 1176 260 1154 265 1158 282 C 1163 299 1186 297 1200 282"/>
+<path class="a" d="M670 361 q 208 4 420 0"/>
+<line class="a" style="stroke-width:3.2;stroke-dasharray:0.1 9" x1="676" y1="432" x2="834" y2="432"/>
+<text class="ta fs" x="864" y="418" font-size="24">stet</text>
+<line class="hr" x1="674" y1="452" x2="1174" y2="452"/>
+<text class="tg fm" x="674" y="482" font-size="15" letter-spacing="1.2">−44.5% TOKENS · TERMINAL-BENCH 2.0 · 77 × 3 RUNS</text>
+
+<!-- Footer strip -->
+<line class="hr" x1="72" y1="544" x2="1208" y2="544"/>
+<text class="tk fm" x="72" y="582" font-size="17"><tspan class="ta">$</tspan> npm install -g onlyloops</text>
+<text class="tg fm" x="1208" y="582" text-anchor="end" font-size="15">onlyloops.github.io/onlyloops</text>
+</svg>
