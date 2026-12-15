@@ -176,7 +176,9 @@ it.runIf(process.platform === "linux").each(["1", "2", ""])('handles private pai
   const service = servicePaths("test", "linux", home);
   writeFileSync(path.join(home, "systemctl"), '#!/bin/sh\necho "$@" >> "$HOME/calls"\n', { mode: 0o700 });
   writeFileSync(path.join(home, "lark-cli"), `#!/bin/sh
-if [ "$1" = event ]; then
+if [ "$1" = config ]; then
+  echo '{"appId":"cli_test","brand":"feishu","appSecret":"hidden-fixture"}'
+elif [ "$1" = event ]; then
   echo "[event] ready" >&2
   while [ ! -s "$HOME/code" ]; do sleep 0.02; done
   printf '{"chat_id":"oc_dm","chat_type":"p2p","sender_type":"user","sender_id":"ou_me","message_id":"om_one","message_type":"text","content":"%s"}\\n' "$(cat "$HOME/code")"
@@ -201,6 +203,8 @@ fi\n`, { mode: 0o700 });
   const status = await new Promise(resolve => child.once("close", resolve));
   expect(status, output).toBe(choice ? 0 : 1);
   expect(output).toContain("Test Bot");
+  expect(output).toContain("https://applink.feishu.cn/client/bot/open?appId=cli_test\n");
+  expect(output).not.toContain("hidden-fixture");
   if (!choice) {
     expect(output).toContain("pairing cancelled");
     expect(existsSync(service.file)).toBe(false);

@@ -1,6 +1,6 @@
 import { consoleSteps, discoverIds, showIds } from "./feishu-pairing.js";
 import { environmentProfile, currentProfile, manageProfiles } from "./feishu-profile.js";
-import { checkBot, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
+import { getBotDetails, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
 export { checkBot } from "./feishu-auth.js";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
@@ -124,15 +124,11 @@ async function prompt(question: string) {
   try { return (await rl.question(question)).trim(); } finally { rl.close(); }
 }
 
-function showBotName(name: string) {
-  console.error(`Search Feishu for the bot named "${name}".`);
-}
-
 async function doctor(profile: string, interactive: boolean) {
-  const botIds = await setupBot(profile, interactive ? prompt : undefined, showBotName);
+  const details = await setupBot(profile, interactive ? prompt : undefined);
   console.log(`Profile ${profile}: bot API reachable. Event delivery still needs verification.`);
   console.log(consoleSteps);
-  return botIds;
+  return details;
 }
 
 export function startArgs(opts: Options) {
@@ -160,12 +156,14 @@ export async function feishuCommand(args: string[]) {
   const setup = interactive && ["auth", "up", "install", "start"].includes(command);
   const profile = opts.profile ?? await withCli(currentProfile, setup ? prompt : undefined);
   if (command === "doctor" || command === "auth") {
-    await doctor(profile, setup);
+    const details = await doctor(profile, setup);
+    if (details.name) console.log(`Bot: ${details.name}`);
+    if (details.chatUrl) console.log(`Open bot chat: ${details.chatUrl}`);
     console.log(`Next: run onlyloops feishu up --profile '${profile.replaceAll("'", "'\\''")}' in a terminal to pair without IDs, or use start for foreground mode.`);
     return;
   }
   if (command === "ids") {
-    showIds(await discoverIds(profile, checkBot(profile, undefined, showBotName), "ids"));
+    showIds(await discoverIds(profile, getBotDetails(profile), "ids"));
     return;
   }
   const service = command === "start" ? undefined : servicePaths(profile);
@@ -182,11 +180,11 @@ export async function feishuCommand(args: string[]) {
   if (needsPairing && !interactive) {
     throw new Error(`No wired chats in ${store.path}. Run onlyloops feishu ${command} in a terminal to pair, or use onlyloops feishu ids with the same profile to find --allow-user ou_... and --allow-chat oc_... values.`);
   }
-  const botIds = service || needsPairing ? await doctor(profile, interactive) : checkBot(profile);
+  const details = service || needsPairing ? await doctor(profile, interactive) : getBotDetails(profile);
   const providers = discoverLocalProviders();
   if (!providers.length) throw new Error("No providers configured. Run onlyloops login first.");
   if (needsPairing) {
-    const match = await discoverIds(profile, botIds, "pair");
+    const match = await discoverIds(profile, details, "pair");
     showIds(match);
     const scope = await prompt("Allow only this sender? [1] This private chat only  [2] All chats including groups  [Enter] Cancel: ");
     if (scope !== "1" && scope !== "2") throw new Error("Feishu pairing cancelled. No access granted.");
@@ -222,5 +220,5 @@ export async function feishuCommand(args: string[]) {
       }).kernel;
     },
   });
-  await serveFeishu(bridge, { profile, authorize, botIds });
+  await serveFeishu(bridge, { profile, authorize, botIds: details.botIds });
 }

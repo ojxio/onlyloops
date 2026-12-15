@@ -1,3 +1,4 @@
+import type { BotDetails } from "./feishu-auth.js";
 import { randomBytes } from "node:crypto";
 import { LarkCliEventSource, parseFeishuInboundEvent, type LarkCliEventOptions } from "./index.js";
 
@@ -9,9 +10,10 @@ export const consoleSteps = [
 
 type Match = { user: string; chat: string; type: "p2p" | "group" };
 
-export function discoverIds(profile: string, botIds: string[], mode: "pair" | "ids",
+export function discoverIds(profile: string, details: BotDetails, mode: "pair" | "ids",
   spawn?: LarkCliEventOptions["spawn"], signals: NodeJS.EventEmitter = process) {
   const code = `onlyloops-${randomBytes(8).toString("hex")}`;
+  const { botIds } = details;
   const self = new Set(botIds);
   const hint = "Check the profile, published im.message.receive_v1 event and message permissions, then retry the same command.";
   return new Promise<Match>((resolve, reject) => {
@@ -21,7 +23,10 @@ export function discoverIds(profile: string, botIds: string[], mode: "pair" | "i
       listening = true;
       clearTimeout(timer);
       timer = setTimeout(() => finish(new Error(`No matching message in 5 minutes. ${hint}`)), 300_000);
-      console.error(`Profile ${profile}: find the bot in Feishu and send this exact text by private message within 5 minutes.`);
+      console.error(`Profile ${profile}: open the bot's private chat.`);
+      if (details.chatUrl) console.error(details.chatUrl);
+      if (details.name) console.error(`Search for "${details.name}" in Feishu.`);
+      console.error("Send this exact text within 5 minutes:");
       if (mode === "ids") console.error("For a group ID, add the bot to the group and @mention it followed by this text instead.");
       console.error(code);
     }

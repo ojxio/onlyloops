@@ -35,7 +35,7 @@ afterEach(() => {
 
 it("installs locally, opens native setup, rechecks access and finds the CLI on later runs", async () => {
   const prompt = vi.fn().mockResolvedValue("yes");
-  expect(await setupBot("team", prompt)).toEqual(["self"]);
+  expect((await setupBot("team", prompt)).botIds).toEqual(["self"]);
   expect(prompt).toHaveBeenCalledTimes(1);
   const prefix = join(dir, ".onlyloops", "lark-cli");
   expect(prompt).toHaveBeenCalledWith(expect.stringContaining(prefix));
@@ -154,4 +154,18 @@ it("explains each profile operation without requiring lark-cli", async () => {
 it("identifies a missing curl during npm postinstall", async () => {
   script("npm", "echo 'npm error Failed to install lark-cli: spawnSync curl ENOENT' >&2; exit 1");
   await expect(setupBot("team", async () => "y")).rejects.toThrow("needs curl on PATH");
+});
+
+it.each([
+  ['{"brand":"feishu","appId":"cli_test"}', "https://applink.feishu.cn/client/bot/open?appId=cli_test"],
+  ['{"brand":"lark","appId":"cli_test"}', "https://applink.larksuite.com/client/bot/open?appId=cli_test"],
+  ['{"appId":"cli_test&extra=1"}', undefined],
+  ['{"appId":"ou_bot"}', undefined],
+  ["unavailable", undefined],
+])("builds a bot link only for a valid public app ID from %s", async (config, url) => {
+  script("lark-cli", `if [ "$1" = config ]; then echo '${config}'; else echo '{"code":0,"bot":{"open_id":"ou_bot","app_name":"Example"}}'; fi`);
+  const details = await setupBot("team");
+  expect(details.chatUrl).toBe(url);
+  expect(details.name).toBe("Example");
+  expect(details.botIds).toEqual(["ou_bot"]);
 });

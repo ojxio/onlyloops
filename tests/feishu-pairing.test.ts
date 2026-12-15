@@ -14,12 +14,15 @@ function listen(mode: "pair" | "ids", ready = true) {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const spawn = vi.fn(() => child as unknown as ChildProcessWithoutNullStreams);
   const signals = new EventEmitter();
-  const result = discoverIds("test", ["ou_bot"], mode, spawn, signals);
+  const chatUrl = "https://applink.feishu.cn/client/bot/open?appId=cli_test";
+  const result = discoverIds("test", { botIds: ["ou_bot"], chatUrl }, mode, spawn, signals);
+  expect(log).not.toHaveBeenCalledWith(chatUrl);
   expect(spawn).toHaveBeenCalledExactlyOnceWith("lark-cli", ["event", "consume", "im.message.receive_v1", "--as", "bot", "--profile", "test"]);
   expect(log.mock.calls.flat().join(" ")).not.toMatch(/onlyloops-[a-f0-9]{16}/);
   if (ready) {
     child.stderr.write("[event] re");
     child.stderr.write("ady\n");
+    expect(log).toHaveBeenCalledWith(chatUrl);
   }
   const code = String(log.mock.calls.at(-1)?.[0]);
   if (ready) expect(code).toMatch(/^onlyloops-[a-f0-9]{16}$/);
