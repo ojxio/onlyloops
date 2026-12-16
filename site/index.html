@@ -108,9 +108,6 @@ html[lang^="zh"] h2{letter-spacing:.01em;font-weight:500;line-height:1.3}
 html[lang^="zh"] .tri h3{font-weight:500}
 .tri p{margin:0;font-size:15.5px;color:var(--gray);line-height:1.62}
 .tri p code{color:var(--ink)}
-.outside{margin:40px 0 0;font-size:15.5px;color:var(--gray);line-height:1.75;max-width:58em}
-.outside strong{font-weight:400;color:var(--ink)}
-.outside code{color:var(--ink)}
 
 /* FIG 01 */
 .ev{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);border-top:1px solid var(--ink);border-bottom:1px solid var(--ink)}
@@ -331,10 +328,6 @@ footer a{color:var(--ink)}
       <p><span class="en"><code>$ONLYLOOPS_SESSION/transcript.json</code> is an ordinary file. When a long session nears the window limit or needs pruning, the model can edit it. Edits are SHA-256 verified before adoption, with automatic rollback to <code>last_good</code>. An escape hatch for long sessions, not a routine.</span><span class="zh"><code>$ONLYLOOPS_SESSION/transcript.json</code> 只是一份普通文件。当长会话逼近窗口上限或需要裁剪时，模型可以直接编辑它。改动经 SHA-256 校验后才被采纳，出错时自动回滚到 <code>last_good</code>。它是长会话的安全出口，而不是例行动作。</span></p>
     </div>
   </div>
-  <p class="outside">
-    <span class="en"><strong>Outside <code>src/core/</code>, 15 decoupled host modules:</strong> provider auth and model catalog, an OS-native sandbox (<code>bwrap</code> on Linux, Seatbelt on macOS), tree sessions (<code>tree</code>, <code>fork</code>), MCP, detached jobs, ACP v1, a daemon, Feishu IM, and more. The core is closed to modification; an architecture test keeps it from importing any of them.</span>
-    <span class="zh"><strong><code>src/core/</code> 之外，是 15 个解耦的宿主模块：</strong>认证与模型目录、操作系统原生沙箱（Linux <code>bwrap</code>、macOS Seatbelt）、树状会话（<code>tree</code>、<code>fork</code>）、MCP、后台任务、ACP v1、Daemon、飞书 IM 等。内核对修改关闭，并由架构测试禁止它引入任何业务模块。</span>
-  </p>
 </section>
 
 <section class="plate" id="usage">
