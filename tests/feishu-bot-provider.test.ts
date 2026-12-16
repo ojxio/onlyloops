@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -121,4 +122,35 @@ it("authorizes and deduplicates SDK events, ignores stale callbacks and never sp
   expect(stop).toHaveBeenCalledTimes(2);
   expect(onExit).toHaveBeenCalledOnce();
   expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each(["human", "json", "failure"])("finishes doctor after provider cleanup despite SDK timers (%s)", async mode => {
+  const home = await mkdtemp(path.join(tmpdir(), "doctor-exit-"));
+  try {
+    const file = path.join(home, "provider.mjs");
+    await writeFile(file, `
+      import { setTimeout as wait } from 'node:timers/promises';
+      export default appId => {
+        setTimeout(() => {}, 30000);
+        class Client {
+          async request() {
+            return { code: ${mode === "failure" ? 1 : 0}, bot: {open_id:'ou_bot', app_name:'x'.repeat(256 * 1024) + 'end'} };
+          }
+        }
+        return { appId, sdk: { Client, DefaultCache:class{}, WSClient:class{}, EventDispatcher:class{} },
+          clientAssertionProvider:{ retrieveToken(){}, async close(){ await wait(20); console.error('closed'); } } };
+      };
+    `);
+    const args = [path.resolve("dist/cli.js"), "feishu", ...(mode === "human" ? [] : ["--json"]),
+      "doctor", "--app-id", "cli_0123456789abcdef", "--bot-provider", file];
+    const result = spawnSync(process.execPath, args, {
+      cwd: home, env: { HOME: home, ONLYLOOPS_HOME: home }, timeout: 4000, encoding: "utf8",
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(mode === "failure" ? 4 : 0);
+    expect(result.stderr.trim()).toBe("closed");
+    if (mode === "human") expect(result.stdout).toContain("end\nOpen bot chat:");
+    else if (mode === "json") expect(JSON.parse(result.stdout).data.name.endsWith("end")).toBe(true);
+    else expect(JSON.parse(result.stdout).exit_code).toBe(4);
+  } finally { await rm(home, { recursive: true, force: true }); }
 });

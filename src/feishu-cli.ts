@@ -229,6 +229,7 @@ export async function feishuCommand(args: string[]) {
       [{ message: "Check the selected bot, service and Feishu API permissions." }], ["onlyloops feishu doctor"]);
     reportFailure(`onlyloops feishu ${opts.command}`, failure, json);
   }
+  return opts.command;
 }
 
 async function offerFeishuProvider(target: string) {

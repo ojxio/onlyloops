@@ -71,7 +71,17 @@ async function main(): Promise<void> {
   if (special && argv.includes("--json") && (argv.includes("--help") || argv.includes("-h"))) {
     return printManifest(argv[0]);
   }
-  if (argv[0] === "feishu") return feishuCommand(argv.slice(1));
+  if (argv[0] === "feishu") {
+    const command = await feishuCommand(argv.slice(1));
+    if (command === "doctor") {
+      // Provider cleanup has finished, but SDK telemetry timers can outlive the probe.
+      // Flush both pipes before exiting with the diagnostic's original status.
+      await Promise.all([process.stdout, process.stderr].map(stream =>
+        new Promise<void>((resolve, reject) => stream.write("", error => error ? reject(error) : resolve()))));
+      process.exit();
+    }
+    return;
+  }
   if (argv[0] === "upgrade") return upgradeCommand(argv.slice(1));
   const parsed = parseArgs(argv);
   if (parsed.flags.help && parsed.flags.json) return printManifest(parsed.command);
