@@ -236,7 +236,11 @@ onlyloops feishu stop --app-id "$APP_ID"
 
 Use `--app-id` in place of `--profile` for `auth`, `start`, `install` and service management too. The app ID names the service. Default chat bindings and sessions are isolated under `$ONLYLOOPS_HOME/feishu/<app-id>/` (home defaults to `~/.onlyloops`). The service saves the absolute provider path and needs access to the same authorized identity on restart.
 
-**Provider setup.** Install a trusted ESM module at `~/.onlyloops/feishu/provider.mjs` or select one with `--bot-provider <file>`. It runs as the host user, so keep it outside agent-writable workspaces. Install `@larksuiteoapi/node-sdk` (tested with 1.77.0) and your identity SDK alongside the module. Its default export receives the app ID, or the profile name when using `--profile` with an explicit provider.
+**First-time provider installation.** In a terminal, run `onlyloops feishu up --app-id "$APP_ID"`. If the default provider is missing, paste a trusted setup link from your administrator or press Enter to skip to the profile option. Check the registry, package and destination before confirming. npm installs a stable 1.x release without lifecycle scripts. OnlyLoops runs the provider with your user permissions and reuses it on subsequent launches. Installation does not grant bot access. Complete any identity binding required by your administrator first.
+
+Administrators can preset `ONLYLOOPS_FEISHU_PROVIDER_SOURCE=https://registry.example.org/@team/onlyloops-feishu-tsp` with the trusted host and scope. The registry must serve the package and dependencies from the same HTTPS origin without npm credentials. The package must expose a default ESM provider at `dist/index.js`. The installer links that file at `$ONLYLOOPS_HOME/feishu/provider.mjs` and retains its adjacent installation directory and lockfile. Existing paths, including broken links, are never replaced. Explicit `--bot-provider`, JSON output, noninteractive invocations, diagnostics and service startup never trigger installation.
+
+**Manual provider setup.** Install a trusted ESM module at `~/.onlyloops/feishu/provider.mjs` or select one with `--bot-provider <file>`. It runs as the host user, so keep it outside agent-writable workspaces. Install `@larksuiteoapi/node-sdk` (tested with 1.77.0) and your identity SDK alongside the module. Its default export receives the app ID, or the profile name when using `--profile` with an explicit provider.
 
 ```js
 import * as sdk from "@larksuiteoapi/node-sdk";

@@ -1,3 +1,4 @@
+import { installForCli, parseProviderSource } from "./provider-install.js";
 import { listenerCheck, listenerFailure } from "./feishu-diagnostics.js";
 import { groupPage, resolveGroups, sendSetupCards, chooseGroups } from "./feishu-groups.js";
 import { CliError, emitResult, reportFailure } from "./ui/result.js";
@@ -6,7 +7,7 @@ import { consoleSteps, discoverIds, showIds } from "./feishu-pairing.js";
 import { environmentProfile, currentProfile, manageProfiles } from "./feishu-profile.js";
 import { getBotDetails, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
 export { checkBot } from "./feishu-auth.js";
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { hasMultipleServices, manageService, servicePaths, showLogs } from "./feishu-service.js";
 import path from "node:path";
@@ -230,6 +231,19 @@ export async function feishuCommand(args: string[]) {
   }
 }
 
+async function offerFeishuProvider(target: string) {
+  const link = process.env.ONLYLOOPS_FEISHU_PROVIDER_SOURCE?.trim() ||
+    await prompt("Feishu provider setup link from your administrator (Enter to skip): ");
+  if (!link) return;
+  const source = parseProviderSource(link, "feishu-tsp");
+  const answer = await prompt(`Install ${source.name}@1 from ${source.registry} with npm at ${JSON.stringify(target)} ` +
+    "and run it with your user permissions? [y/N] ");
+  if (!/^y(es)?$/i.test(answer)) throw new Error("Feishu provider installation cancelled.");
+  console.error("Installing Feishu provider...");
+  const version = await installForCli(target, source);
+  console.error(`Installed Feishu provider ${version}.`);
+}
+
 async function dispatchFeishu(opts: Options, args: string[]) {
   if (opts.help && opts.command === "profile") return console.log(profileHelp);
   if (opts.help) { printSubcommandHelp("feishu"); return; }
@@ -262,12 +276,18 @@ async function dispatchFeishu(opts: Options, args: string[]) {
   const provider = opts["bot-provider"];
   let bot: BotProvider | undefined;
   if (provider) {
+    // Leave explicit paths and broken links to their owner. Never install on service startup.
+    if (interactive && command === "up" && opts["app-id"] && !args.some(arg => arg === "--bot-provider" || arg.startsWith("--bot-provider=")) &&
+        !lstatSync(provider, { throwIfNoEntry: false })) {
+      await offerFeishuProvider(provider);
+    }
     try {
       if (!existsSync(provider)) throw new Error(`Missing Feishu provider at ${provider}. Install a trusted identity module or specify --bot-provider <file>.`);
       bot = await loadBotProvider(provider, profile, opts["app-id"]);
     } catch (error) {
       if (!opts["app-id"] || (!opts.json && command !== "up")) throw error;
       if (interactive) {
+        if (error instanceof Error) console.error(error.message);
         const fallback = await prompt("Keyless identity unavailable. Enter an existing or new lark-cli profile (Enter cancels): ");
         if (fallback) {
           // Never carry app-scoped access grants to a different identity.

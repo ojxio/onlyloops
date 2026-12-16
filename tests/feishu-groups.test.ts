@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { spawn, spawnSync } from "node:child_process";
 import { ApprovalGate, ChatBindingStore, FeishuSessionBridge } from "../src/index.js";
 import { chatPolicy, parseFeishuArgs, startArgs } from "../src/feishu-cli.js";
 import { chooseGroups, resolveGroups, sendSetupCards } from "../src/feishu-groups.js";
@@ -122,7 +123,7 @@ it.runIf(process.platform === "linux")("pins the keyless owner, sends setup card
   expect(run(["up", "--pair", "--pair-scope", "dm", "--setup-card", "oc_a"], 2)[0].code).toBe("usage_error");
 });
 
-it.runIf(process.platform === "linux")("retains runtime constraints but drops app-specific grants and paths on interactive fallback", () => {
+it.runIf(process.platform === "linux")("retains runtime constraints but drops app-specific grants and paths on interactive fallback", async () => {
   writeFileSync(path.join(home, "systemctl"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   writeFileSync(path.join(home, "lark-cli"), `#!/bin/sh
     echo '{"code":0,"bot":{"open_id":"ou_work"}}'
@@ -133,10 +134,23 @@ it.runIf(process.platform === "linux")("retains runtime constraints but drops ap
   expect(run(["up", "--no-net", "--sandbox", "read-only"], 4)[0].next_commands.join(" ")).toContain("--no-net");
   const failure = run(args, 4)[0];
   expect(failure.next_commands.join(" ")).toContain("--sandbox=read-only");
-  const result = spawnSync(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=process.stderr.isTTY=true",
+  const cli = spawn(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=process.stderr.isTTY=true",
     path.resolve("dist/cli.js"), "feishu", ...args], { cwd: home, env: { HOME: home, ONLYLOOPS_HOME: home, PATH: home,
-      OPENAI_API_KEY: "offline-test" }, encoding: "utf8", timeout: 4000, input: "work\n" });
-  expect(result.status, result.stderr + result.stdout).toBe(0);
+      OPENAI_API_KEY: "offline-test" }, timeout: 4000 });
+  let output = "";
+  const steps = [["setup link", ""], ["Enter cancels", "work"]] as const;
+  let index = 0;
+  cli.stderr.setEncoding("utf8").on("data", data => {
+    output += data;
+    const step = steps[index];
+    if (step && output.includes(step[0])) {
+      index++;
+      cli.stdin.write(step[1] + "\n");
+    }
+  });
+  const [status] = await once(cli, "close");
+  expect(index, output).toBe(steps.length);
+  expect(status, output).toBe(0);
   const unit = readFileSync(path.join(home, ".config/systemd/user/onlyloops-feishu-work.service"), "utf8");
   for (const flag of ["--profile=work", "--sandbox=read-only", "--no-net", "--model=demo", "--cwd=a b", "--no-native-cot"]) {
     expect(unit).toContain(`"${flag}"`);

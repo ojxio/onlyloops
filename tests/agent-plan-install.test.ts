@@ -6,7 +6,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { installAgentPlan, parseAgentPlanSource } from "../src/agent-plan-install.js";
+import { installProvider, parseAgentPlanSource } from "../src/provider-install.js";
 import { setupAgentPlan } from "../src/init-providers.js";
 
 const name = "@team/onlyloops-agent-plan";
@@ -56,7 +56,7 @@ it.each(["http://registry.invalid/", "https://user:password@registry.invalid/", 
   expect(() => parseAgentPlanSource(prefix + name)).toThrow("HTTPS setup link");
 });
 
-const install = (signal = new AbortController().signal) => installAgentPlan(target, source, signal);
+const install = (signal = new AbortController().signal) => installProvider(target, source, signal);
 
 it.each(["fail", "redirect", "wrong", "unverified", "missing"])("discards %s installations", async mode => {
   vi.stubEnv("INSTALL_MODE", mode);

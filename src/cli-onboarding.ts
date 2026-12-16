@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ParsedArgs } from "./cli-args.js";
-import { parseAgentPlanSource } from "./agent-plan-install.js";
+import { parseAgentPlanSource } from "./provider-install.js";
 import { hasCodexLogin, linkCodex, linkDirectPlan, linkGateway, findAgentPlan } from "./init-providers.js";
 import { AuthStorage, resolveModelsConfigPath } from "./modules/discovery-router/index.js";
 import { agentPlanFile, AgentPlanTimeout, UnsupportedSignIn } from "./modules/discovery-router/agent-plan.js";

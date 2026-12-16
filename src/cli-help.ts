@@ -105,7 +105,7 @@ Options:
     feishu: `Usage: onlyloops feishu <command> [options]
 
 Keyless setup
-  onlyloops feishu up --app-id cli_...   Use ~/.onlyloops/feishu/provider.mjs
+  onlyloops feishu up --app-id cli_...   Use ~/.onlyloops/feishu/provider.mjs or set it up interactively
 
 Profile setup
   Run onlyloops feishu up (background) or start (foreground) in a terminal.

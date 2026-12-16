@@ -1,4 +1,4 @@
-import { installAgentPlan, parseAgentPlanSource } from "./agent-plan-install.js";
+import { installForCli, parseAgentPlanSource } from "./provider-install.js";
 import { agentPlanFile, authorizeAgentPlan, type SignInOptions, type AgentPlanLink } from "./modules/discovery-router/agent-plan.js";
 import type readline from "node:readline";
 import { codexLoginPath, readCodexLogin } from "./modules/discovery-router/codex-login.js";
@@ -107,25 +107,6 @@ export async function linkCodex(ask: Ask | "confirmed") {
   return true;
 }
 
-// Keep termination handling local to the CLI while npm owns a staging directory.
-async function installForLogin(target: string, source: ReturnType<typeof parseAgentPlanSource>, controller: AbortController) {
-  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  let interrupted: NodeJS.Signals | undefined;
-  const terminate = (signal: NodeJS.Signals) => {
-    interrupted ??= signal;
-    controller.abort();
-  };
-  for (const signal of signals) process.on(signal, terminate);
-  try {
-    return await installAgentPlan(target, source, controller.signal);
-  } finally {
-    // npm has closed and any incomplete staging has been removed. Restore the
-    // default exit signal without delivering it twice to existing listeners.
-    for (const signal of signals) process.off(signal, terminate);
-    if (interrupted && !process.listenerCount(interrupted)) process.kill(process.pid, interrupted);
-  }
-}
-
 export async function setupAgentPlan(file: string, rl: readline.Interface, ask: Ask, noBrowser = false) {
   const store = new AuthStorage();
   const filePath = agentPlanFile(store.authPath);
@@ -176,7 +157,7 @@ export async function linkDirectPlan(store: AuthStorage, previous: ReturnType<Au
   try {
     if (source) {
       if (rl) console.log("Installing Agent Plan...");
-      const version = await installForLogin(target, source, controller);
+      const version = await installForCli(target, source, controller);
       if (rl) console.log(`Installed Agent Plan ${version}.`);
     }
     link = await authorizeAgentPlan(filePath, { ...options, signal: controller.signal });
