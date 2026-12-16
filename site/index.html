@@ -3,11 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OnlyLoops — Less harness. Fewer tokens.</title>
-<meta name="description" content="OnlyLoops is a minimal TypeScript agent kernel for any ACP-compatible wrapper: a ~200-word prompt, a single bash tool, and a transcript the model can edit.">
+<title>OnlyLoops — Minimal Coding Agent Harness (ACP, CLI, Feishu)</title>
+<meta name="description" content="OnlyLoops is a minimal TypeScript coding agent harness and ACP v1 kernel — ~200-word prompt, one bash tool, editable transcript.json, and 44.5% fewer tokens on Terminal-Bench 2.0.">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://onlyloops.github.io/onlyloops/">
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-<meta property="og:title" content="OnlyLoops — Less harness. Fewer tokens.">
-<meta property="og:description" content="A minimal TypeScript agent kernel: a ~200-word prompt, one bash tool, and a transcript the model can edit.">
+<meta property="og:site_name" content="OnlyLoops">
+<meta property="og:title" content="OnlyLoops — Minimal Coding Agent Harness (ACP, CLI, Feishu)">
+<meta property="og:description" content="Less harness. Fewer tokens. Minimal TypeScript coding agent harness and ACP v1 kernel: ~200-word prompt, one bash tool, editable transcript.json.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://onlyloops.github.io/onlyloops/">
 <meta property="og:image" content="https://onlyloops.github.io/onlyloops/og-card.png">
@@ -15,7 +18,47 @@
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="OnlyLoops — Minimal Coding Agent Harness (ACP, CLI, Feishu)">
+<meta name="twitter:description" content="Less harness. Fewer tokens. Minimal TypeScript coding agent harness and ACP v1 kernel with 44.5% fewer tokens on Terminal-Bench 2.0.">
 <meta name="twitter:image" content="https://onlyloops.github.io/onlyloops/og-card.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://onlyloops.github.io/onlyloops/#website",
+      "name": "OnlyLoops",
+      "url": "https://onlyloops.github.io/onlyloops/",
+      "description": "Minimal TypeScript coding agent harness and ACP v1 kernel."
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://onlyloops.github.io/onlyloops/#software",
+      "name": "OnlyLoops",
+      "alternateName": ["onlyloops", "OnlyLoops CLI", "OnlyLoops Coding Agent Harness"],
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Linux, macOS",
+      "url": "https://onlyloops.github.io/onlyloops/",
+      "downloadUrl": "https://www.npmjs.com/package/onlyloops",
+      "codeRepository": "https://github.com/onlyloops/onlyloops",
+      "license": "https://opensource.org/licenses/MIT",
+      "programmingLanguage": "TypeScript",
+      "description": "A minimal TypeScript coding agent harness and ACP v1 kernel with a ~200-word prompt, a single bash tool, and an editable transcript.json.",
+      "sameAs": [
+        "https://github.com/onlyloops/onlyloops",
+        "https://www.npmjs.com/package/onlyloops",
+        "https://onlyloops.github.io/onlyloops/"
+      ],
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    }
+  ]
+}
+</script>
 <script>
 (function () {
   var d = document.documentElement, l = null, t = null;
@@ -239,8 +282,8 @@ footer a{color:var(--ink)}
       </div>
     </div>
     <p class="about">
-      <span class="en">A minimal TypeScript agent kernel for ACP clients, Feishu, and headless scripts — ~200-word prompt, one <code>bash</code> tool, and an editable <code>transcript.json</code>.</span>
-      <span class="zh">极简内核的 TypeScript Agent，支持 ACP 客户端、飞书与无头脚本——约 200 词提示词、一个 <code>bash</code> 工具、可自编辑的 <code>transcript.json</code>。</span>
+      <span class="en"><strong>OnlyLoops</strong> is a minimal TypeScript coding agent harness and kernel for ACP clients, Feishu, and headless scripts — ~200-word prompt, one <code>bash</code> tool, and an editable <code>transcript.json</code>.</span>
+      <span class="zh"><strong>OnlyLoops</strong> 是一款极简内核的 TypeScript Coding Agent Harness，支持 ACP 客户端、飞书与无头脚本——约 200 词提示词、一个 <code>bash</code> 工具、可自编辑的 <code>transcript.json</code>。</span>
     </p>
   </div>
 </section>
@@ -366,7 +409,7 @@ footer a{color:var(--ink)}
   var store = function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} };
   var lang = function () { return /^zh/.test(root.lang) ? 'zh' : 'en'; };
   var reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var TITLE = { en: 'OnlyLoops — Less harness. Fewer tokens.', zh: 'OnlyLoops — Less harness. Fewer tokens.' };
+  var TITLE = { en: 'OnlyLoops — Minimal Coding Agent Harness (ACP, CLI, Feishu)', zh: 'OnlyLoops — 极简 Coding Agent 内核（ACP、CLI、飞书）' };
 
   /* ---------- theme + language ---------- */
   function syncChrome() {
