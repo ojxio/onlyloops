@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { feishuCommand } from "./feishu-cli.js";
 import { upgradeCommand, startUpdateReminder } from "./cli-upgrade.js";
-import { version } from "./version.js";
+import { buildVersion } from "./version.js";
 import { parseArgs, parsePositiveInt, parseReasoningEffort } from "./cli-args.js";
 import { onboardingCommand } from "./cli-onboarding.js";
 import { sessionsCommand } from "./cli-sessions.js";
@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   if (parsed.flags.help && parsed.flags.json) return printManifest(parsed.command);
   if (parsed.flags.help && parsed.command === "login") return void printSubcommandHelp("login");
   if (parsed.flags.version && parsed.command !== "sessions") {
-    console.log(version);
+    console.log(buildVersion());
     return;
   }
   if (parsed.command === "mcp") return mcpCommand(parsed.positionals, parsed.flags);

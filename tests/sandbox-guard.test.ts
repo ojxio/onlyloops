@@ -67,8 +67,8 @@ describe("sandbox-guard module", () => {
     const caps = detectSandboxCapabilities();
     if (caps.platform !== "linux" || !caps.bwrapPath) return;
 
-    // Create workspace and outside directory under $HOME/.cache (not /tmp, since /tmp is writable in bwrap)
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".onlyloops-bwrap-test-")));
+    // The isolated HOME may be under /tmp, which bwrap deliberately makes writable.
+    const base = fs.realpathSync(fs.mkdtempSync(path.join("/var/tmp", ".onlyloops-bwrap-test-")));
     const workspace = path.join(base, "workspace");
     const outside = path.join(base, "outside");
     const sessionDir = path.join(base, "session");

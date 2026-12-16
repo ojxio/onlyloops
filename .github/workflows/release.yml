@@ -57,7 +57,7 @@ jobs:
           cd "$(mktemp -d)"
           npm init -y >/dev/null
           npm install --offline --no-audit --no-fund "$RUNNER_TEMP/$archive"
-          test "$(./node_modules/.bin/onlyloops --version)" = "$version"
+          test "$(./node_modules/.bin/onlyloops --version)" = "$version+${GITHUB_SHA:0:10}"
           node --input-type=module -e 'import { OnlyLoopsKernel } from "onlyloops"; import assert from "node:assert/strict"; assert.equal(typeof OnlyLoopsKernel, "function")'
           test -s node_modules/onlyloops/dist/index.d.ts
           test -s node_modules/onlyloops/LICENSE

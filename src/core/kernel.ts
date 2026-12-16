@@ -1,3 +1,4 @@
+import { bashCommand } from "../bash-command.js";
 import { readonlyView } from "../readonly-view.js";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -323,7 +324,7 @@ export class OnlyLoopsKernel {
 }
 
 export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult> {
-  const start = Date.now(), cmd = req.spawnOverride?.command ?? "bash", args = req.spawnOverride?.args ?? ["-lc", req.command], backend = req.spawnOverride?.backend ?? "native";
+  const start = Date.now(), cmd = req.spawnOverride?.command ?? "bash", args = req.spawnOverride?.args ?? ["-lc", bashCommand(req.command)], backend = req.spawnOverride?.backend ?? "native";
   if (req.signal?.aborted) return { output: "[aborted]\n[exit_code: null]", exitCode: null, timedOut: false, aborted: true, truncated: false, durationMs: 0, backend };
   if (req.detachSignal?.aborted) return { output: "[onlyloops] tool call skipped: user sent a steering message before execution started.", exitCode: null, timedOut: false, aborted: false, truncated: false, durationMs: 0, backend };
   return new Promise<BashRunResult>((resolve) => {
