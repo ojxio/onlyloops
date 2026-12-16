@@ -1,4 +1,5 @@
-import { agentPlanFile, authorizeAgentPlan } from "./modules/discovery-router/agent-plan.js";
+import { installAgentPlan, parseAgentPlanSource } from "./agent-plan-install.js";
+import { agentPlanFile, authorizeAgentPlan, type AgentPlanLink } from "./modules/discovery-router/agent-plan.js";
 import type readline from "node:readline";
 import { codexLoginPath, readCodexLogin } from "./modules/discovery-router/codex-login.js";
 import { isDeepStrictEqual } from "node:util";
@@ -104,6 +105,25 @@ export async function linkCodex(ask: Ask) {
   return true;
 }
 
+// Keep termination handling local to the CLI while npm owns a staging directory.
+async function installForLogin(target: string, source: ReturnType<typeof parseAgentPlanSource>, controller: AbortController) {
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  let interrupted: NodeJS.Signals | undefined;
+  const terminate = (signal: NodeJS.Signals) => {
+    interrupted ??= signal;
+    controller.abort();
+  };
+  for (const signal of signals) process.on(signal, terminate);
+  try {
+    return await installAgentPlan(target, source, controller.signal);
+  } finally {
+    // npm has closed and any incomplete staging has been removed. Restore the
+    // default exit signal without delivering it twice to existing listeners.
+    for (const signal of signals) process.off(signal, terminate);
+    if (interrupted && !process.listenerCount(interrupted)) process.kill(process.pid, interrupted);
+  }
+}
+
 export async function setupAgentPlan(file: string, rl: readline.Interface, ask: Ask, noBrowser = false) {
   const store = new AuthStorage();
   const filePath = agentPlanFile(store.authPath);
@@ -115,10 +135,21 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
   console.log(`Only authorize a trusted provider. This runs ${JSON.stringify(filePath)} with your local account until logout.`);
   console.log("Agent Plan will reuse your login or guide you through browser sign-in if supported by your provider.");
   if (allowGateway) console.log(`Advanced: type gateway to reuse Agent Plan at ${url} if you trust it with your prompts.`);
-  const choice = (await ask("Allow Agent Plan access? [y/N] ")).trim().toLowerCase();
+  const target = path.dirname(path.dirname(filePath));
+  const missing = !fs.lstatSync(target, { throwIfNoEntry: false });
+  let setupLink = missing ? process.env.ONLYLOOPS_AGENT_PLAN_SOURCE?.trim() : undefined;
+  let gatewaySelected = false;
+  if (missing && !setupLink) {
+    setupLink = (await ask("Agent Plan setup link from your administrator (Enter to cancel): ")).trim();
+    if (!setupLink) throw new Error("Agent Plan setup cancelled.");
+    gatewaySelected = allowGateway && setupLink.toLowerCase() === "gateway";
+  }
+  const source = setupLink && !gatewaySelected ? parseAgentPlanSource(setupLink) : undefined;
+  if (source) console.log(`This will install and run ${source.name}@1 from ${source.registry} with npm.`);
+  const choice = gatewaySelected ? "gateway" : (await ask("Allow Agent Plan access? [y/N] ")).trim().toLowerCase();
   if (/^y(es)?$/.test(choice)) {
     if (previous && previous.type !== "agent_plan") throw new Error("Remove the existing Agent Plan credential with onlyloops logout agent-plan first.");
-    if (!fs.existsSync(filePath)) throw new Error(`Install the trusted Agent Plan provider with its dependencies at ${filePath}, then run onlyloops login agent-plan.`);
+    if (!source && !fs.existsSync(filePath)) throw new Error(`Existing Agent Plan installation is incomplete. Check ${filePath} and retry.`);
     if (loadModelsConfigFile(file).config?.providers?.["agent-plan"]) {
       const answer = await ask("Use the direct account instead of the configured Agent Plan endpoint until logout? [y/N] ");
       if (!/^y(es)?$/i.test(answer.trim())) throw new Error("Agent Plan setup cancelled.");
@@ -127,10 +158,18 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
     const cancel = () => controller.abort();
     rl.once("SIGINT", cancel);
     rl.once("close", cancel);
-    const link = await authorizeAgentPlan(filePath, { noBrowser, signal: controller.signal }).finally(() => {
+    let link: AgentPlanLink;
+    try {
+      if (source) {
+        console.log("Installing Agent Plan...");
+        const version = await installForLogin(target, source, controller);
+        console.log(`Installed Agent Plan ${version}.`);
+      }
+      link = await authorizeAgentPlan(filePath, { noBrowser, signal: controller.signal });
+    } finally {
       rl.off("SIGINT", cancel);
       rl.off("close", cancel);
-    });
+    }
     await store.modify("agent-plan", async current => {
       if (!isDeepStrictEqual(current, previous)) throw new Error("Agent Plan credentials changed during sign-in. Retry login.");
       return link;

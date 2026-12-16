@@ -6,7 +6,7 @@ import { openUrlInBrowser } from "./oauth-callback.js";
 import type { ModelSpec, ProviderConfig } from "../../core/types.js";
 
 // The account provider owns its sign-in flow and network protocol. Never resolve
-// executable code from a model catalog, project directory or registry name.
+// executable code from a model catalog or project directory.
 export const AGENT_PLAN_URL = "agent-plan://local/v1";
 
 export function isNativeAgentPlan(provider: ProviderConfig): boolean {

@@ -178,7 +178,7 @@ it("only saves confirmed Agent Plan chat models, preserving gateway IDs and exis
     declined.stdout.on("data", data => { if (data.toString().includes("Choose sign-ins")) declined.stdin.write("\x1b"); });
     expect((await once(declined, "close"))[0]).toBe(0);
     expect(fs.existsSync(path.join(home, "models.json"))).toBe(false);
-    const output = await interact(["init"], [["Choose sign-ins", down + space], ["Allow Agent Plan access", "gateway"]], extra);
+    const output = await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan setup link", "gateway"]], extra);
     expect(output).toContain(`Agent Plan at http://127.0.0.1:${port}/v1`);
     expect(output).not.toContain("Create starter catalog");
     const file = path.join(home, "models.json");
@@ -340,7 +340,7 @@ it.each(["existing", "browser"])("authorizes direct Agent Plan via %s login alon
 it("loads the account provider only with consent and preserves a working link on failure", async () => {
   const login = ["login", "agent-plan"];
   const steps: [string, string][] = [["Allow Agent Plan access", "y"]];
-  await interact(login, [...steps], {}, "Install the trusted Agent Plan provider");
+  await interact(login, [["Agent Plan setup link", ""]], {}, "setup cancelled");
   installAgentPlan();
   await interact(login, [["Allow Agent Plan access", ""]], {}, "setup cancelled");
   expect(fs.existsSync(path.join(home, "events"))).toBe(false);
@@ -467,7 +467,7 @@ it.each(["auto", "user", "canonical", "legacy", "both"])("checks Agent Plan gate
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("Missing port");
     const extra = { PATH: home, ONLYLOOPS_AGENT_PLAN_PORT: String(addr.port) };
-    await interact(["init"], [["Choose sign-ins", down + space], ["Allow Agent Plan access", "gateway"]], extra);
+    await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan setup link", "gateway"]], extra);
     const file = path.join(home, "models.json");
     const original = fs.readFileSync(file, "utf8");
     const user = path.join(home, "settings.json");
@@ -484,7 +484,7 @@ it.each(["auto", "user", "canonical", "legacy", "both"])("checks Agent Plan gate
       : { defaultProvider: "agent-plan", defaultModel: "agent-plan/old", other: 42 }));
     const init = ["init", "--cwd", cwd];
     const steps = (): [string, string][] => {
-      return [["Add or change", down + space], ["Allow Agent Plan access", "gateway"]];
+      return [["Add or change", down + space], ["Agent Plan setup link", "gateway"]];
     };
     ids = ["agent-plan/new", "agent-plan/kept"];
     const repair = steps();
