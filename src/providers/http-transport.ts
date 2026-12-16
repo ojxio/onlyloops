@@ -25,6 +25,7 @@ import {
   userAgent,
 } from "./wire-format.js";
 
+import { iterateSse } from "./sse.js";
 import { fetchChecked, fetchWithRetries, StreamFailure } from "./http-retry.js";
 import { completeGemini } from "./gemini.js";
 import { ProviderOAuthManager, resolveDefaultOAuthTokenStorePath } from "./oauth-refresh.js";
@@ -202,7 +203,7 @@ export class HttpModelTransport implements ModelTransport {
           provider,
           request,
           (url, init, providerId) => fetchChecked(url, init, providerId, this.maxRetries, this.retryBaseDelayMs),
-          iterateSse,
+          stream => iterateSse(stream, provider.id),
         );
     }
   }
@@ -301,7 +302,7 @@ export class HttpModelTransport implements ModelTransport {
 
     let terminal = false;
     if (!res.body) throw new StreamFailure("Responses stream has no body", { retryable: true, providerId: provider.id });
-    for await (const ev of iterateSse(res.body, provider.id)) {
+    for await (const ev of iterateSse(res.body, provider.id, true)) {
       const failureEvent = ev.event === "error" || ev.event === "response.failed";
       if (!failureEvent && ev.data === "[DONE]") break;
       let data: unknown;
@@ -447,7 +448,7 @@ export class HttpModelTransport implements ModelTransport {
     });
     let terminal = false;
     if (native && !res.body) throw streamError();
-    for await (const ev of iterateSse(res.body!)) {
+    for await (const ev of iterateSse(res.body!, provider.id)) {
       if (native && ev.event === "error") throw streamError();
       if (!ev.data) continue;
       if (ev.data.trim() === "[DONE]") {
@@ -602,7 +603,7 @@ export class HttpModelTransport implements ModelTransport {
     >();
     const usage: UsageMetrics = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
 
-    for await (const ev of iterateSse(res.body!)) {
+    for await (const ev of iterateSse(res.body!, provider.id)) {
       if (!ev.data) continue;
       let payload: Record<string, unknown>;
       try { payload = JSON.parse(ev.data) as Record<string, unknown>; } catch { continue; }
@@ -749,42 +750,4 @@ function responsesFailure(detail: unknown, providerId: string): StreamFailure {
     ? typeof code === "string" && transient.test(code)
     : /rate.limit|overloaded|server.error|timeout|connection lost/i.test(String(error.message ?? detail));
   return new StreamFailure(`Responses stream error: ${JSON.stringify(detail)}`, { retryable, providerId });
-}
-
-async function* iterateSse(stream: ReadableStream<Uint8Array>, responsesProviderId?: string): AsyncGenerator<{ event?: string; data: string }> {
-  const decoder = new TextDecoder();
-  const reader = stream.getReader();
-  let buffer = "";
-  let currentEvent: string | undefined;
-  let dataLines: string[] = [];
-  try {
-    while (true) {
-      const { value, done } = await reader.read().catch((err: unknown) => {
-        if (!responsesProviderId || (err instanceof Error && err.name === "AbortError")) throw err;
-        throw new StreamFailure(`Responses stream interrupted: ${String(err)}`, { retryable: true, providerId: responsesProviderId });
-      });
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line === "") {
-          if (dataLines.length > 0 || currentEvent === "error") {
-            yield { event: currentEvent, data: dataLines.join("\n") };
-            dataLines = [];
-          }
-          currentEvent = undefined;
-          continue;
-        }
-        if (line.startsWith(":")) continue;
-        if (line.startsWith("event:")) currentEvent = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length > 0 || currentEvent === "error") yield { event: currentEvent, data: dataLines.join("\n") };
-  } finally {
-    // A terminal event or early failure may leave an HTTP body open.
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
 }

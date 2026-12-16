@@ -45,7 +45,7 @@ onlyloops models list
 onlyloops --provider openai -m gpt-5-mini -p "Reply with OK"
 ```
 
-For OpenAI Responses streams, OnlyLoops retries transient server errors and disconnects before a terminal event on the same provider. By default, the current request gets up to two retries shared with HTTP and connection failures. Completed local tools are not run again. A retry can incur another model charge. Live clients may already have displayed partial text, but only the successful attempt enters the transcript.
+Model SSE streams time out after 120 seconds without a complete model event. Comments, ping events and partial frames do not extend the deadline. For OpenAI Responses streams, OnlyLoops retries idle timeouts, transient server errors and disconnects before a terminal event on the same provider. By default, the current request gets up to two retries shared with HTTP and connection failures. Completed local tools are not run again. A retry can incur another model charge. Live clients may already have displayed partial text, but only the successful attempt enters the transcript.
 
 **Choose how long the selection lasts.**
 

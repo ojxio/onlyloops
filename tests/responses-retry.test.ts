@@ -175,3 +175,57 @@ it("returns cancelled from an ACP prompt interrupted during retry backoff", asyn
     expect(vi.getTimerCount()).toBe(0);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
+
+function openStream() {
+  let send!: (raw: string) => void;
+  const cancel = vi.fn();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { send = raw => controller.enqueue(new TextEncoder().encode(raw)); }, cancel,
+  });
+  return { response: new Response(body, { headers }), send, cancel };
+}
+
+it("cancels heartbeat-only Responses streams and retries without accepting abandoned tools", async () => {
+  vi.useFakeTimers();
+  const first = openStream();
+  const fetch = mock(first.response, stream(text('ok'), complete));
+  const pending = transport().complete(provider, request);
+  first.send(`data: ${JSON.stringify(tool('abandoned'))}\n\n`);
+  for (let i = 0; i < 20; i++) {
+    first.send(': heartbeat\r\n\r\nevent: ping\ndata: {"type":"ping"}\n\ndata:   \n\ndata: junk\n\n');
+    await vi.advanceTimersByTimeAsync(6000);
+  }
+  expect(first.cancel).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(await pending).toMatchObject({ text: 'ok', toolCalls: [] });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("renews the idle deadline on complete events, not partial frames", async () => {
+  vi.useFakeTimers();
+  const live = openStream();
+  mock(live.response);
+  const pending = new HttpModelTransport({ maxRetries: 0 }).complete(provider, request);
+  const rejected = expect(pending).rejects.toMatchObject({retryable: true, providerId: provider.id, message: expect.stringContaining('idle')});
+  await vi.advanceTimersByTimeAsync(110_000);
+  live.send(`data: ${JSON.stringify(text('progress'))}\r\n\r\n`);
+  await vi.advanceTimersByTimeAsync(110_000);
+  expect(live.cancel).not.toHaveBeenCalled();
+  live.send('data: {');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(live.cancel).toHaveBeenCalledOnce();
+  await rejected;
+});
+
+it("bounds silent retries even when stream cancellation never resolves", async () => {
+  vi.useFakeTimers();
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  const fetch = mock(...Array.from({ length: 3 }, () => new Response(new ReadableStream({ cancel }), { headers })));
+  const rejected = expect(transport().complete(provider, request)).rejects.toThrow(/idle/);
+  await vi.advanceTimersByTimeAsync(361_000);
+  await rejected;
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(cancel).toHaveBeenCalledTimes(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
