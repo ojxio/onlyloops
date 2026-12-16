@@ -86,6 +86,8 @@ Engineering and collaboration guidelines for AI coding agents and human contribu
 pnpm run typecheck && pnpm run build && pnpm test
 ```
 
+For focused local feedback use `pnpm -s check [filter]`. Vitest rebuilds the CLI before running tests.
+
   (If `pnpm` is unavailable, `npm run ...` is acceptable as long as no `package-lock.json` is created or committed.)
 - **Deterministic Offline Tests**: Design external process, network, and transport calls with injectable boundaries so `pnpm test` runs offline and deterministically without hitting live accounts or networks.
 - **Regression Coverage**: Extend existing `tests/*.test.ts` suites or add focused test files covering behavior changes, failure/rollback paths, cancellation (`AbortSignal`), concurrency/idempotency, and security boundaries.

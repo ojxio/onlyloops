@@ -34,9 +34,10 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "check": "node scripts/check.mjs",
     "dev": "tsx src/cli.ts"
   },
   "keywords": [

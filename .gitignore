@@ -3,3 +3,5 @@ dist/
 .onlyloops/
 *.log
 .DS_Store
+.dist-*/
+.dist-build.lock

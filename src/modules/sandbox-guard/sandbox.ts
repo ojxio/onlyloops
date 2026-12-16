@@ -1,3 +1,4 @@
+import { bashCommand } from "../../bash-command.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -67,7 +68,7 @@ export function buildSandboxSpawn(options: {
         args.push("--bind", dir, dir);
       }
     }
-    args.push("--chdir", realCwd, "--", "bash", "-lc", options.command);
+    args.push("--chdir", realCwd, "--", "bash", "-lc", bashCommand(options.command));
     return { command: caps.bwrapPath, args, backend: "bwrap" };
   }
 
@@ -85,7 +86,7 @@ export function buildSandboxSpawn(options: {
     ].join("\n");
     return {
       command: caps.seatbeltPath,
-      args: ["-p", profile, "bash", "-lc", options.command],
+      args: ["-p", profile, "bash", "-lc", bashCommand(options.command)],
       backend: "seatbelt",
     };
   }

@@ -135,6 +135,12 @@ pnpm test
 node dist/cli.js doctor
 ```
 
+`pnpm check [filter]` runs Vitest with a fresh build and saves the full log in a private temporary directory. Use `pnpm -s check cli-sessions` to suppress pnpm’s own banner and see just the summary or failure excerpt. Vitest isolates `HOME`, `ONLYLOOPS_HOME` and `TMPDIR` and clears inherited `ONLYLOOPS_*`, `LARK_*`, `LARKSUITE_*` and `FEISHU_*` settings before starting workers.
+
+Builds and Vitest runs take an exclusive `.dist-build.lock` in the checkout. A competing run exits immediately. Tests fail if the source or compiled files change before teardown. After an abrupt termination, check the PID in the lock file and remove it only once the owner has stopped.
+
+`onlyloops --version` prints the package version plus the first ten commit digits and an optional `-dirty` suffix. Source archives without Git metadata use a build input hash. Build logs also identify the executable and the source and output hashes.
+
 </details>
 
 ---
