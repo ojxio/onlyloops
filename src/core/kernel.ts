@@ -1,4 +1,6 @@
 import { bashCommand } from "../bash-command.js";
+import { trimIncompleteUtf8 } from "../utf8-boundary.js";
+import { recordDetachedJob } from "../detached-job-record.js";
 import { readonlyView } from "../readonly-view.js";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -56,6 +58,10 @@ export class OnlyLoopsKernel {
   }
 
   abort(): void { this.activeAbort?.abort(); }
+  async close(): Promise<void> {
+    this.abort();
+    await Promise.allSettled(this.modules.map(async mod => mod.onSessionClose?.()));
+  }
 
   setRequestedModel(model?: string, providerId?: string): void { this.requestedModel = model; this.requestedProviderId = providerId; } getRequestedModel(): string | undefined { return this.requestedModel; } getRequestedProviderId(): string | undefined { return this.requestedProviderId; }
   setReasoningEffort(effort?: ReasoningEffort): void { this.reasoningEffort = effort; } getReasoningEffort(): ReasoningEffort | undefined { return this.reasoningEffort; }
@@ -223,6 +229,7 @@ export class OnlyLoopsKernel {
 
     let req: BashRunRequest = {
       callId: tc.id, command, description: tc.arguments.description, cwd: this.cwd, sessionDir: this.sessionDir,
+      yieldTimeMs: tc.arguments.yield_time_ms,
       timeoutSeconds: tc.arguments.timeout_s ?? this.defaultTimeoutSeconds, maxOutputChars: this.maxOutputChars,
       env: { ...process.env, ONLYLOOPS_SESSION: this.sessionDir }, signal, detachSignal,
       onChunk: (chunk) => this.emit({ type: "tool_delta", sessionId: this.sessionId, turn: this.turn, callId: tc.id, chunk }),
@@ -377,9 +384,11 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
     const pollTimer = readFd !== undefined && req.onChunk ? setInterval(() => { try { drainFile(fs.fstatSync(readFd!).size, 262144, true); } catch { /* ignore */ } }, 50) : undefined;
     pollTimer?.unref?.();
     const killGroup = () => { if (!child.pid) return; try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* ignore */ } } };
-    const timer = setTimeout(() => { timedOut = true; killGroup(); }, Math.min(2_147_483_647, Math.max(1, req.timeoutSeconds) * 1000));
+    const timeoutMs = Math.min(2_147_483_647, Math.max(1, req.timeoutSeconds) * 1000);
+    const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
     const onAbort = () => { aborted = true; killGroup(); };
-    const cleanupListeners = () => { clearTimeout(timer); if (pollTimer) clearInterval(pollTimer); if (exitDrainTimer) clearTimeout(exitDrainTimer); req.signal?.removeEventListener("abort", onAbort); req.detachSignal?.removeEventListener("abort", onDetach); };
+    const releaseProcess = () => { clearTimeout(timer); req.signal?.removeEventListener("abort", onAbort); };
+    const cleanupListeners = () => { clearTimeout(foregroundTimer); if (pollTimer) clearInterval(pollTimer); if (exitDrainTimer) clearTimeout(exitDrainTimer); req.detachSignal?.removeEventListener("abort", onDetach); };
     const pumpTo = (endPos: number, holdUtf8: boolean, done: () => void) => {
       if (readFd === undefined) { child.stdout?.destroy(); child.stderr?.destroy(); done(); return; }
       const step = () => {
@@ -390,19 +399,30 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
       };
       step();
     };
-    const onDetach = () => {
-      if (settled) return;
-      settled = true; cleanupListeners(); child.unref();
+    const onDetach = () => detach(false);
+    const detach = (automatic: boolean) => {
+      if (settled || timedOut || aborted) return;
+      if (automatic && readFd !== undefined) {
+        try { drainFile(fs.fstatSync(readFd).size, 1024 * 1024, true); } catch { return; }
+        if (settled || spillFailed || aborted) return;
+      }
+      const jobId = `job_${crypto.randomBytes(4).toString("hex")}`, pid = child.pid, pgid = pid;
+      const register = () => recordDetachedJob(req, jobId, child, outPath, readPos, start, backend, () => ({ timedOut, aborted }), automatic);
+      let statusPath = automatic ? register() : undefined;
+      if (automatic && !statusPath) return;
+      settled = true; cleanupListeners();
+      if (automatic) child.once("exit", releaseProcess);
+      else { releaseProcess(); child.unref(); }
       let endPos = readPos;
-      if (readFd !== undefined) { try { endPos = fs.fstatSync(readFd).size; } catch { spillFailed = true; } }
+      if (!automatic && readFd !== undefined) { try { endPos = fs.fstatSync(readFd).size; } catch { spillFailed = true; } }
       const live = child.exitCode === null && child.signalCode === null;
       pumpTo(endPos, live, () => {
         if (!live) { emitText(decOut.decode()); emitText(decErr.decode()); }
-        const jobId = `job_${crypto.randomBytes(4).toString("hex")}`, pid = child.pid, pgid = child.pid, statusPath = recordDetachedJob(req, jobId, pid, outPath, readPos, start, backend, child);
+        if (!automatic) statusPath = register();
         const note = outPath && !spillFailed ? `full output: ${outPath}` : "full output spill failed";
         const raw = sanitizeSurrogates(truncated ? `${head}\n\n... [truncated ${totalChars - limit} chars; ${note}] ...\n\n${tail}` : combined);
         const meta = [
-          "[detached to background due to user steer — process still running]",
+          automatic ? "[running in background after foreground wait. Do not restart or assume success. Poll this job for results.]" : "[detached to background due to user steer — process still running]",
           `[job_id: ${jobId} | pid: ${pid ?? "unknown"} | pgid: ${pgid ?? "unknown"} | offset: ${readPos}]`,
           ...(outPath ? [`[log_path: ${outPath}]`] : []), ...(statusPath ? [`[status_file: ${statusPath}]`] : []),
           `[inspect: \`onlyloops jobs poll ${jobId} --wait 5\` | \`onlyloops jobs list\` | \`onlyloops jobs kill ${jobId}\`${outPath ? ` (or \`tail -c +${readPos + 1} ${outPath}\`${statusPath ? ` / \`cat ${statusPath}\`` : ""})` : ""}]`,
@@ -410,6 +430,9 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
         resolve({ output: `${raw}${raw ? "\n" : ""}${meta}`.trim(), exitCode: null, timedOut: false, aborted: false, detached: true, jobId, pid, pgid, fullOutputPath: outPath, jobStatusPath: statusPath, outputOffset: readPos, truncated, durationMs: Date.now() - start, backend });
       });
     };
+    const wait = req.foregroundMs;
+    const foregroundTimer = readFd !== undefined && wait !== undefined && wait >= 0 && wait < timeoutMs
+      ? setTimeout(() => detach(true), wait) : undefined;
     req.signal?.addEventListener("abort", onAbort, { once: true });
     req.detachSignal?.addEventListener("abort", onDetach, { once: true });
     if (readFd === undefined) {
@@ -419,7 +442,7 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
 
     const finalize = (exitCode: number | null) => {
       if (settled) return;
-      settled = true; cleanupListeners();
+      settled = true; cleanupListeners(); releaseProcess();
       let endPos = readPos;
       if (readFd !== undefined) { try { endPos = fs.fstatSync(readFd).size; } catch { spillFailed = true; } }
       pumpTo(endPos, false, () => {
@@ -437,30 +460,5 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
   });
 }
 
-function writeJobAtomically(filePath: string, data: Record<string, unknown>): void {
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 }); fs.renameSync(tmp, filePath);
-}
-function recordDetachedJob(req: BashRunRequest, id: string, pid: number | undefined, logPath: string | undefined, offset: number, startMs: number, backend: string, child: ReturnType<typeof spawn>): string | undefined {
-  try {
-    const dir = path.join(req.sessionDir, "log", "jobs"), statusPath = path.join(dir, `${id}.json`);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const exited = child.exitCode !== null || child.signalCode !== null, now = new Date().toISOString();
-    const record: Record<string, unknown> = {
-      id, pid: pid ?? null, pgid: pid ?? null, command: req.command, ...(req.description ? { description: req.description } : {}),
-      cwd: req.cwd, backend, logPath: logPath ?? null, detachedAtOffset: offset, lastReadOffset: offset, startedAt: new Date(startMs).toISOString(), detachedAt: now,
-      status: exited ? "exited" : "running", exitCode: exited ? child.exitCode : null, signal: exited ? child.signalCode : null, finishedAt: exited ? now : null,
-    };
-    writeJobAtomically(statusPath, record);
-    if (!exited) child.once("exit", (code, sig) => { try { writeJobAtomically(statusPath, { ...record, status: "exited", exitCode: code, signal: sig ?? null, finishedAt: new Date().toISOString() }); } catch { /* ignore */ } });
-    return statusPath;
-  } catch { return undefined; }
-}
-function trimIncompleteUtf8(buf: Buffer, len: number): number {
-  let back = 0; while (back < 3 && len - 1 - back >= 0 && (buf[len - 1 - back]! & 0xc0) === 0x80) back++;
-  const leadIdx = len - 1 - back; if (leadIdx < 0) return len;
-  const b = buf[leadIdx]!, exp = (b & 0x80) === 0 ? 1 : (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1;
-  return exp > 1 && back + 1 < exp ? leadIdx : len;
-}
 function sanitizeSurrogates(text: string): string { return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, ""); }
 function promptTextSummary(input: UserPromptInput): string { return typeof input === "string" ? input : input.map((p) => (p.type === "input_image" ? "[image]" : p.text)).filter(Boolean).join("\n"); }

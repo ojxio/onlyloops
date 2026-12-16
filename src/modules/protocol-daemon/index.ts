@@ -105,8 +105,11 @@ export class OnlyLoopsDaemon {
     this.sessionTokens.clear();
     this.daemonUrl = undefined;
     this.peers?.close();
-    await this.mcp?.close();
-    await this.mesh.close();
+    await Promise.allSettled([
+      this.mesh.close(),
+      ...Array.from(this.sessions.values(), s => s.kernel.close?.()),
+      this.mcp?.close(),
+    ]);
     for (const s of this.sessions.values()) {
       for (const client of s.sseClients) client.end();
       s.sseClients.clear();

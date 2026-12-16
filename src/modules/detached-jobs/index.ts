@@ -1,25 +1,11 @@
+import { trimIncompleteUtf8, expectedUtf8Width } from "../../utf8-boundary.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-export interface DetachedJobRecord {
-  id: string;
-  pid: number | null;
-  pgid: number | null;
-  command: string;
-  description?: string;
-  cwd: string;
-  backend: string;
-  logPath: string | null;
-  detachedAtOffset: number;
-  lastReadOffset: number;
-  startedAt: string;
-  detachedAt: string;
-  status: "running" | "exited";
-  exitCode: number | null;
-  signal: string | null;
-  finishedAt: string | null;
-}
+import type { DetachedJobRecord } from "../../detached-job-record.js";
+export type { DetachedJobRecord } from "../../detached-job-record.js";
+export { createDetachedJobsModule } from "./module.js";
 
 export interface DetachedJobView extends DetachedJobRecord {
   statusPath: string;
@@ -165,30 +151,6 @@ export function listDetachedJobs(sessionDir: string): DetachedJobView[] {
     }
   }
   return out.sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
-}
-
-/**
- * Return the largest prefix length <= `len` that does not end with an incomplete
- * valid UTF-8 multi-byte sequence. Invalid byte sequences (e.g. stray continuation
- * bytes or 0xF8..0xFF) are NOT held back so they can be decoded without stalling.
- */
-function trimIncompleteUtf8(buf: Buffer, len: number): number {
-  if (len <= 0) return 0;
-  let back = 0;
-  while (back < 3 && len - 1 - back >= 0 && (buf[len - 1 - back]! & 0xc0) === 0x80) back++;
-  const leadIdx = len - 1 - back;
-  if (leadIdx < 0) return len;
-  const b = buf[leadIdx]!;
-  const exp = (b & 0x80) === 0 ? 1 : (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1;
-  return exp > 1 && back + 1 < exp ? leadIdx : len;
-}
-
-function expectedUtf8Width(firstByte: number): number {
-  if ((firstByte & 0x80) === 0) return 1;
-  if ((firstByte & 0xe0) === 0xc0) return 2;
-  if ((firstByte & 0xf0) === 0xe0) return 3;
-  if ((firstByte & 0xf8) === 0xf0) return 4;
-  return 1;
 }
 
 function readExactAt(fd: number, offset: number, count: number): Buffer {

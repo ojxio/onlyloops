@@ -249,15 +249,9 @@ async function main(): Promise<void> {
   if (parsed.command === "acp" || parsed.command === "daemon") requireProvider();
   if (parsed.command === "acp") {
     const cleanups: Array<() => Promise<void>> = [];
-    let closed = false;
-    const closeAll = async () => {
-      if (closed) return;
-      closed = true;
-      await Promise.allSettled(cleanups.splice(0).map((fn) => fn()));
-    };
     const server = new AcpServer({
       sessionsRoot,
-      onClose: closeAll,
+      onClose: async () => { await Promise.allSettled(cleanups.splice(0).map((fn) => fn())); },
       factory: {
         openStoredTitles: (dir, id) => new SessionTree(dir, id),
         createSession: async ({ sessionId, cwd: sessionCwd, sessionDir, mcpServers }) => {
@@ -322,8 +316,8 @@ async function main(): Promise<void> {
       },
     });
     server.start();
-    process.once("SIGINT", () => void closeAll().then(() => process.exit(0)));
-    process.once("SIGTERM", () => void closeAll().then(() => process.exit(0)));
+    process.on("SIGINT", () => void server.close().then(() => process.exit(0)));
+    process.on("SIGTERM", () => void server.close().then(() => process.exit(0)));
     return;
   }
 
@@ -380,9 +374,10 @@ async function main(): Promise<void> {
       const info = await daemon.listenTcp(port);
       console.log(JSON.stringify({ status: "listening", ...info, authToken: daemon.authToken }));
     }
-    const closeDaemon = () => Promise.allSettled([...daemonCleanups.splice(0).map((fn) => fn()), daemon.close()]).then(() => process.exit(0));
-    process.once("SIGINT", () => void closeDaemon());
-    process.once("SIGTERM", () => void closeDaemon());
+    let closing: Promise<void> | undefined;
+    const closeDaemon = () => closing ??= Promise.allSettled([...daemonCleanups.splice(0).map((fn) => fn()), daemon.close()]).then(() => process.exit(0));
+    process.on("SIGINT", () => void closeDaemon());
+    process.on("SIGTERM", () => void closeDaemon());
     return;
   }
 
