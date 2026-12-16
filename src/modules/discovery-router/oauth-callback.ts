@@ -58,22 +58,28 @@ export function decodeJwtAccountId(token: string): string | undefined {
   }
 }
 
-export function openUrlInBrowser(url: string): void {
+export async function openUrlInBrowser(url: string): Promise<boolean> {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
   } catch {
-    return;
+    return false;
   }
   const cmd =
     process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
   try {
     const child = spawn(cmd, args, { stdio: "ignore", detached: true });
-    child.on("error", () => {});
     child.unref();
+    // Some openers remain attached to the browser. Never wait for the browser to close.
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), 500);
+      const finish = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
+      child.once("error", () => finish(false));
+      child.once("exit", code => finish(code === 0));
+    });
   } catch {
-    /* headless or missing browser opener */
+    return false;
   }
 }
 

@@ -18,6 +18,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
+    if ((positionals[0] === "login" || positionals[0] === "init") &&
+        (argv.includes("--json") || argv.includes("--yes") || argv.includes("--reuse")) &&
+        ((token.startsWith("-") && !token.startsWith("--") && token !== "-h") || /^--(image|extension)(=|$)/.test(token))) {
+      const command = `onlyloops ${positionals[0]}`;
+      throw new CliError("usage_error", 2, [{ message: "Task flags are not accepted during setup." }], [`${command} --help`], command);
+    }
     // Session listings never accept task flags. Reject them before generic
     // parsing can consume the next option (including --json) as their value.
     if (positionals[0] === "sessions" && token.startsWith("-") && token !== "-h" &&
@@ -47,7 +53,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
           if (!next || next.startsWith("-")) throw new Error(`Missing value for --${key}`);
           (key === "image" ? images : extensions).push(next);
           i += 1;
-        } else if (next && !next.startsWith("-") && !["full", "urgent", "no-report-back", "json", "im-json", "feishu-json", "no-net", "no-project-agents", "no-extensions", "allow-project-extensions", "approve", "no-approve", "continue", "schema", "help", "version", "list", "all", "force", "key-stdin", "no-browser", "from-start", "no-advance"].includes(key)) {
+        } else if (next && !next.startsWith("-") && !["yes", "reuse", "full", "urgent", "no-report-back", "json", "im-json", "feishu-json", "no-net", "no-project-agents", "no-extensions", "allow-project-extensions", "approve", "no-approve", "continue", "schema", "help", "version", "list", "all", "force", "key-stdin", "no-browser", "from-start", "no-advance"].includes(key)) {
           flags[key] = next;
           i += 1;
         } else {

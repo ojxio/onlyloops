@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { selectLogins } from "./login-picker.js";
-import { detectCodex, linkCodex, setupAgentPlan } from "./init-providers.js";
+import { hasCodexClient, hasCodexLogin, linkCodex, setupAgentPlan } from "./init-providers.js";
 import { version } from "./version.js";
 import {
   AuthStorage, detectSandboxCapabilities, discoverLocalProviders, findBuiltinProvider, loadOnlyloopsSettings, loadModelsConfigFile, ProviderRouter,
@@ -29,7 +29,7 @@ export function inspectRuntime() {
 const missingProvider = 'No configured provider is ready. Run "onlyloops login" or "onlyloops init" in a terminal, or set OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY.';
 
 // Custom endpoints (including local servers) can intentionally run without credentials.
-function hasUsableProvider(providers: ReturnType<typeof sanitizeProviders>) {
+export function hasUsableProvider(providers: ReturnType<typeof sanitizeProviders>) {
   return providers.some(p => p.hasCredential || p.authMode === "oauth" || !findBuiltinProvider(p.id));
 }
 
@@ -96,7 +96,7 @@ async function checkAgentPlan(live: ReadonlySet<string>, mode: Mode, cwd: string
 }
 
 export async function loginAgentPlan(existing?: readline.Interface, noBrowser = false) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Run onlyloops login agent-plan in a terminal to authorize account access.");
+  if (!process.stdin.isTTY || !process.stderr.isTTY || !process.stdout.isTTY) throw new Error("Run onlyloops login agent-plan in a terminal to authorize account access.");
   const rl = existing ?? readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     const { ask } = createPromptHelper(rl);
@@ -115,8 +115,13 @@ export async function loginInRepl(arg: string | undefined, rl: readline.Interfac
 
 export async function onboard(mode: Mode, cwd = process.cwd()) {
   const init = mode === "init";
-  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+  const interactive = process.stdin.isTTY && process.stderr.isTTY && process.stdout.isTTY;
   const report = init ? inspectRuntime() : undefined;
+  const steps = ["Runtime", "Sign in", "Authorize", "Default model", "Ready"];
+  const step = (index: number) => {
+    if (init && interactive) console.log(steps.map((name, i) => i === index ? `[${name}]` : name).join(" → "));
+  };
+  step(0);
   if (report) {
     console.log(`OnlyLoops ${version} on Node ${report.node} (${report.platform})`);
     console.log(`Native sandbox ${report.sandbox.supported ? "available" : "unavailable (install bwrap on Linux or use sandbox-exec on macOS)"}`);
@@ -129,11 +134,14 @@ export async function onboard(mode: Mode, cwd = process.cwd()) {
   if (!interactive && needsLogin) throw new Error(missingProvider);
   if (interactive) {
     if (needsLogin && mode !== "login") console.log(providers.length ? "No provider credentials found." : "No providers configured.");
-    const choices = await selectLogins(detectCodex(), init && !needsLogin);
+    step(1);
+    const detected = hasCodexLogin();
+    const choices = await selectLogins(detected || hasCodexClient(), init && !needsLogin, detected && !new AuthStorage().has("openai-codex"));
     if (!choices) {
       if (mode === "repl") throw new Error("Sign-in cancelled.");
       return;
     }
+    step(2);
     if (choices.length) console.log(`Selected: ${choices.join(", ")}`);
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const { ask } = createPromptHelper(rl);
@@ -152,6 +160,7 @@ export async function onboard(mode: Mode, cwd = process.cwd()) {
           console.log(hint);
         } else console.log(`Signed in to ${id}.`);
       }
+      step(3);
       if (live) await checkAgentPlan(live, mode, cwd, ask);
       if (report && !fs.existsSync(report.modelsConfig.path)) {
         const answer = await ask(`Create starter catalog at ${report.modelsConfig.path}? [y/N] `);
@@ -159,5 +168,6 @@ export async function onboard(mode: Mode, cwd = process.cwd()) {
       }
     } finally { rl.close(); }
   }
-  if (init) console.log("Next steps\n  onlyloops\n  onlyloops acp\n  onlyloops feishu start");
+  step(4);
+  if (init) console.log("NEXT\n  onlyloops\n  onlyloops acp\n  onlyloops feishu up");
 }

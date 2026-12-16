@@ -83,6 +83,16 @@ See [model setup and troubleshooting](https://onlyloops.github.io/onlyloops/docs
 <details>
 <summary>Reuse Codex or sign in to Agent Plan</summary>
 
+For automation, start with `onlyloops init --json`. It reports available providers and probes the configured loopback gateway. It returns exit 3 when a provider is needed. Unknown account and browser capabilities are `null` until authorization. Discovery does not run the account plugin.
+
+```bash
+onlyloops login openai-codex --reuse --yes --json
+onlyloops login agent-plan --yes --no-browser --json
+onlyloops login agent-plan --method gateway --yes --json
+```
+
+Use `--yes` only after reviewing the requested access. Codex reuse can replace an existing OnlyLoops binding. Direct Agent Plan access can install the provider from `ONLYLOOPS_AGENT_PLAN_SOURCE` and takes priority over an existing gateway. If browser sign-in is needed, use the URL in `signin_ready` before `expires_in_sec` elapses. This is the remaining time in the five-minute authorization window, rounded up. `browser_opened` means the launcher exited successfully within 500 ms. Otherwise the link remains available for manual use. `--no-browser` disables launching the browser. Read through `signin_complete` to the final `result` and check its `exit_code`.
+
 Interactive `onlyloops login`, `onlyloops init` and the first run share a menu. Use ↑ and ↓ to move, Space to check or uncheck each option, Enter to confirm and Esc to cancel. Check both **Codex** and **Agent Plan** to set them up together. Each login is saved as it succeeds.
 
 - **OpenAI Codex.** If `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) exists, confirm read-only reuse with `y`. OnlyLoops saves the path and account ID and reads the current ChatGPT access token for each request to the official Codex endpoint. Codex handles renewal. Run `onlyloops logout openai-codex` to unlink, or rerun `init` after an account change. If you decline or your login is expired or keychain-only, browser and device-code login remain available. The built-in Codex catalog is static. Pass an ID supported by your account with `onlyloops --provider openai-codex -m <id>`, even if the catalog omits it.

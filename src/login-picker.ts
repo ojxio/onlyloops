@@ -4,11 +4,11 @@ const options = ["Codex", "Agent Plan", "Other providers"] as const;
 type Option = typeof options[number];
 
 /** Release the terminal before readline starts asking for credentials. */
-export function selectLogins(detected: boolean, optional: boolean): Promise<Option[] | undefined> {
+export function selectLogins(detected: boolean, optional: boolean, preselectCodex = false): Promise<Option[] | undefined> {
   const input = process.stdin, output = process.stdout;
   const raw = Boolean(input.isRaw), flowing = input.readableFlowing;
   const color = !process.env.NO_COLOR && process.env.TERM !== "dumb" && process.env.FORCE_COLOR !== "0";
-  const selected = new Set<Option>();
+  const selected = new Set<Option>(preselectCodex ? ["Codex"] : []);
   const hints = [detected ? "Codex CLI detected" : "ChatGPT", "Direct account or gateway", "OAuth or API key"];
   const title = optional ? "Add or change a login" : "Choose sign-ins";
   let focus = 0, height = 0;

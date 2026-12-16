@@ -85,7 +85,11 @@ async function loadDriver(file: string, digest: string, signal?: AbortSignal): P
   throw new Error(`Cannot load the Agent Plan provider at ${file}. Check its version and dependencies.`);
 }
 
-interface SignInOptions {
+export class AgentPlanTimeout extends Error {}
+export class UnsupportedSignIn extends Error {}
+
+export interface SignInOptions {
+  onReady?: (url: string, browserOpened: boolean, remainingSeconds: number) => void;
   noBrowser?: boolean;
   signal?: AbortSignal;
 }
@@ -97,7 +101,11 @@ function cancelFlow(flow: AuthorizationFlow) {
 }
 
 export async function authorizeAgentPlan(file: string, options: SignInOptions = {}): Promise<AgentPlanLink> {
-  const timeout = AbortSignal.timeout(300_000);
+  // AbortSignal.timeout alone does not keep Node alive with closed stdin.
+  const budgetMs = 300_000;
+  const deadline = performance.now() + budgetMs;
+  const timeout = AbortSignal.timeout(budgetMs);
+  const keepAlive = options.onReady ? setInterval(() => {}, budgetMs) : undefined;
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   let abort: (() => void) | undefined;
   const stopped = new Promise<never>((_, reject) => {
@@ -106,22 +114,23 @@ export async function authorizeAgentPlan(file: string, options: SignInOptions = 
   });
   try {
     signal.throwIfAborted();
-    return await Promise.race([stopped, linkAccount(file, signal, options.noBrowser)]);
+    return await Promise.race([stopped, linkAccount(file, signal, options, deadline)]);
   } catch (error) {
     if (options.signal?.aborted) throw new Error("Agent Plan sign-in cancelled.");
-    if (timeout.aborted) throw new Error("Agent Plan sign-in timed out. Retry onlyloops login agent-plan.");
+    if (timeout.aborted) throw new AgentPlanTimeout("Agent Plan sign-in timed out. Retry onlyloops login agent-plan.");
     throw error;
   } finally {
+    clearInterval(keepAlive);
     if (abort) signal.removeEventListener("abort", abort);
   }
 }
 
-async function linkAccount(file: string, signal: AbortSignal, noBrowser = false): Promise<AgentPlanLink> {
+async function linkAccount(file: string, signal: AbortSignal, options: SignInOptions, deadline: number): Promise<AgentPlanLink> {
   const digest = driverDigest(file);
   const driver = await loadDriver(file, digest, signal);
   signal.throwIfAborted();
   const method = driver.auth.methods.find(item => item.type === "oauth");
-  if (!method) throw new Error("Agent Plan provider does not support local sign-in.");
+  if (!method) throw new UnsupportedSignIn("Agent Plan provider does not support local sign-in.");
   let flow: AuthorizationFlow | undefined;
   const cancel = () => {
     if (flow) cancelFlow(flow);
@@ -131,20 +140,23 @@ async function linkAccount(file: string, signal: AbortSignal, noBrowser = false)
     flow = await method.authorize({ signal });
     signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
-    if (flow.method !== "auto") throw new Error();
+    if (flow.method !== "auto") throw new UnsupportedSignIn("Agent Plan provider does not support browser sign-in.");
     if (flow.url) {
       const url = new URL(flow.url);
       if (url.protocol !== "https:" || url.username || url.password) throw new Error();
-      console.log(`Open this link to sign in to Agent Plan:\n${url.href}\nWaiting for confirmation...`);
       // The shared Windows launcher uses cmd. Keep shell metacharacters out of its arguments.
       const manual = process.platform === "win32" && /[&|<>^%!()]/.test(url.href);
-      if (!noBrowser && !manual) openUrlInBrowser(url.href);
+      const opened = !options.noBrowser && !manual && await openUrlInBrowser(url.href);
+      signal.throwIfAborted();
+      if (options.onReady) options.onReady(url.href, opened, Math.max(0, Math.ceil((deadline - performance.now()) / 1000)));
+      else console.log(`Open this link to sign in to Agent Plan:\n${url.href}\nWaiting for confirmation...`);
     }
     const result = await flow.callback({ signal });
     signal.throwIfAborted();
     if (result.type !== "success" || result.key !== local.key) throw new Error();
-  } catch {
+  } catch (error) {
     cancel();
+    if (error instanceof UnsupportedSignIn) throw error;
     throw new Error("Agent Plan authorization failed. Check your account or ask your administrator for a browser-enabled provider and retry onlyloops login agent-plan.");
   } finally {
     signal.removeEventListener("abort", cancel);

@@ -1,5 +1,5 @@
 import { installAgentPlan, parseAgentPlanSource } from "./agent-plan-install.js";
-import { agentPlanFile, authorizeAgentPlan, type AgentPlanLink } from "./modules/discovery-router/agent-plan.js";
+import { agentPlanFile, authorizeAgentPlan, type SignInOptions, type AgentPlanLink } from "./modules/discovery-router/agent-plan.js";
 import type readline from "node:readline";
 import { codexLoginPath, readCodexLogin } from "./modules/discovery-router/codex-login.js";
 import { isDeepStrictEqual } from "node:util";
@@ -85,20 +85,22 @@ export async function findAgentPlan(port = process.env.ONLYLOOPS_AGENT_PLAN_PORT
 
 type Ask = (question: string) => Promise<string>;
 
-export function detectCodex() {
-  return hasCodexClient() || fs.existsSync(codexLoginPath() ?? "");
+export function hasCodexLogin() {
+  return fs.existsSync(codexLoginPath() ?? "");
 }
 
-export async function linkCodex(ask: Ask) {
+export async function linkCodex(ask: Ask | "confirmed") {
   const file = codexLoginPath();
   if (!file || !fs.existsSync(file)) return false;
   const store = new AuthStorage();
-  const replace = store.has("openai-codex") ? " Replace the saved OnlyLoops Codex login." : "";
-  console.log(`OnlyLoops can read ${JSON.stringify(file)} for GPT requests to chatgpt.com until you run onlyloops logout openai-codex.${replace}`);
-  if (!/^y(es)?$/i.test((await ask("Allow read-only reuse of this Codex login? [y/N] ")).trim())) return false;
+  if (ask !== "confirmed") {
+    const replace = store.has("openai-codex") ? " Replace the saved OnlyLoops Codex login." : "";
+    console.log(`OnlyLoops can read ${JSON.stringify(file)} for GPT requests to chatgpt.com until you run onlyloops logout openai-codex.${replace}`);
+    if (!/^y(es)?$/i.test((await ask("Allow read-only reuse of this Codex login? [y/N] ")).trim())) return false;
+  }
   const login = readCodexLogin(file);
   if (!login) {
-    console.log("No usable ChatGPT file login. Renew it in Codex or sign in separately below.");
+    if (ask !== "confirmed") console.log("No usable ChatGPT file login. Renew it in Codex or sign in separately below.");
     return false;
   }
   await store.set("openai-codex", { type: "codex_cli", file, accountId: login.accountId });
@@ -154,37 +156,50 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
       const answer = await ask("Use the direct account instead of the configured Agent Plan endpoint until logout? [y/N] ");
       if (!/^y(es)?$/i.test(answer.trim())) throw new Error("Agent Plan setup cancelled.");
     }
-    const controller = new AbortController();
-    const cancel = () => controller.abort();
-    rl.once("SIGINT", cancel);
-    rl.once("close", cancel);
-    let link: AgentPlanLink;
-    try {
-      if (source) {
-        console.log("Installing Agent Plan...");
-        const version = await installForLogin(target, source, controller);
-        console.log(`Installed Agent Plan ${version}.`);
-      }
-      link = await authorizeAgentPlan(filePath, { noBrowser, signal: controller.signal });
-    } finally {
-      rl.off("SIGINT", cancel);
-      rl.off("close", cancel);
-    }
-    await store.modify("agent-plan", async current => {
-      if (!isDeepStrictEqual(current, previous)) throw new Error("Agent Plan credentials changed during sign-in. Retry login.");
-      return link;
-    });
+    const link = await linkDirectPlan(store, previous, source, { noBrowser }, rl);
     console.log(`Signed in to agent-plan directly (${link.models.length} models). Run onlyloops logout agent-plan to unlink.`);
     return new Set(link.models.map(model => model.id));
   }
   if (choice !== "gateway" || !allowGateway) throw new Error("Agent Plan setup cancelled.");
+  return linkGateway(file, port, ask);
+}
+
+export async function linkDirectPlan(store: AuthStorage, previous: ReturnType<AuthStorage["get"]>,
+  source: ReturnType<typeof parseAgentPlanSource> | undefined, options: SignInOptions, rl?: readline.Interface) {
+  const filePath = agentPlanFile(store.authPath);
+  const target = path.dirname(path.dirname(filePath));
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  rl?.once("SIGINT", cancel);
+  rl?.once("close", cancel);
+  let link: AgentPlanLink;
+  try {
+    if (source) {
+      if (rl) console.log("Installing Agent Plan...");
+      const version = await installForLogin(target, source, controller);
+      if (rl) console.log(`Installed Agent Plan ${version}.`);
+    }
+    link = await authorizeAgentPlan(filePath, { ...options, signal: controller.signal });
+  } finally {
+    rl?.off("SIGINT", cancel);
+    rl?.off("close", cancel);
+  }
+  await store.modify("agent-plan", async current => {
+    if (!isDeepStrictEqual(current, previous)) throw new Error("Agent Plan credentials changed during sign-in. Retry login.");
+    return link;
+  });
+  return link;
+}
+
+export async function linkGateway(file: string, port: string, ask?: Ask) {
+  const url = `http://127.0.0.1:${Number(port)}/v1`;
   const original = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
   const catalog = loadModelsConfigFile(file);
   const existing = catalog.config?.providers?.["agent-plan"];
   if (catalog.exists && !catalog.config) throw new Error("Check models.json with onlyloops models validate first.");
   if (existing && existing.baseUrl !== url) throw new Error("The saved Agent Plan endpoint differs. Set ONLYLOOPS_AGENT_PLAN_PORT to match it.");
   let agent = await findAgentPlan(port);
-  if (!agent) {
+  if (!agent && ask) {
     await ask("No Agent Plan models yet. Check your gateway, then press Enter to retry. ");
     agent = await findAgentPlan(port);
   }
@@ -197,7 +212,7 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
   } else {
     appendAgentPlan(file, original, agent);
   }
-  console.log(`Saved Agent Plan gateway in ${file}.`);
+  if (ask) console.log(`Saved Agent Plan gateway in ${file}.`);
 }
 
 // Keep comments, formatting and unknown fields. Verify the whole edit before replacing the file.

@@ -3,6 +3,7 @@ import { feishuCommand } from "./feishu-cli.js";
 import { upgradeCommand, startUpdateReminder } from "./cli-upgrade.js";
 import { version } from "./version.js";
 import { parseArgs, parsePositiveInt, parseReasoningEffort } from "./cli-args.js";
+import { onboardingCommand } from "./cli-onboarding.js";
 import { sessionsCommand } from "./cli-sessions.js";
 import { CliError, reportFailure } from "./ui/result.js";
 import { printManifest, printHelp, printSubcommandHelp } from "./cli-help.js";
@@ -14,11 +15,10 @@ import { skillCommand } from "./modules/skills/cli.js";
 import { trustCommand } from "./modules/extensions/cli.js";
 import {
   formatProvidersModelList,
-  loginCommand,
   logoutCommand,
   modelsCommand,
 } from "./modules/discovery-router/cli.js";
-import { inspectRuntime, loginAgentPlan, loginInRepl, onboard, requireProvider } from "./onboarding.js";
+import { inspectRuntime, loginInRepl, onboard, requireProvider } from "./onboarding.js";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -82,14 +82,7 @@ async function main(): Promise<void> {
   }
   if (parsed.command === "mcp") return mcpCommand(parsed.positionals, parsed.flags);
   if (parsed.command === "skill") return skillCommand(parsed.positionals, parsed.flags);
-  if (parsed.command === "login") {
-    if (parsed.positionals[0] === "agent-plan" && !parsed.flags.help && !parsed.flags.list) {
-      if (process.argv.length !== (parsed.flags["no-browser"] === true ? 5 : 4)) throw new Error("Usage: onlyloops login agent-plan [--no-browser]");
-      return loginAgentPlan(undefined, parsed.flags["no-browser"] === true);
-    }
-    if (process.argv.length === 3 && process.stdin.isTTY && process.stdout.isTTY) return onboard("login");
-    return loginCommand(parsed.positionals, parsed.flags);
-  }
+  if (parsed.command === "login" || (parsed.command === "init" && parsed.flags.json)) return onboardingCommand(parsed);
   if (parsed.command === "logout") return logoutCommand(parsed.positionals, parsed.flags);
   if (parsed.command === "models") return modelsCommand(parsed.positionals, parsed.flags);
   if (parsed.command === "trust") return trustCommand(parsed.positionals, parsed.flags);
@@ -789,7 +782,7 @@ main().catch((err) => {
   if (err instanceof CliError || process.argv[2] === "sessions" || (process.argv[2] === "--json" && process.argv[3] === "sessions")) {
     const failure = err instanceof CliError ? err : new CliError("sessions_failed", 1,
       [{ message: err instanceof Error ? err.message : String(err) }], ["onlyloops sessions --help"]);
-    return reportFailure("onlyloops sessions", failure, process.argv.includes("--json"));
+    return reportFailure(failure.command ?? "onlyloops sessions", failure, process.argv.includes("--json"));
   }
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);

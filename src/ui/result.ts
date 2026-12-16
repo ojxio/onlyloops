@@ -11,6 +11,7 @@ export class CliError extends Error {
     readonly exit: Exclude<Exit, 0>,
     readonly causes: Cause[],
     readonly next: string[],
+    readonly command?: string,
   ) {
     super(causes[0]?.message ?? code);
   }

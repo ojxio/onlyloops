@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -99,7 +99,7 @@ it.each(["success", "fail"])("restores process signal listeners after install %s
 });
 
 function startLogin(env: NodeJS.ProcessEnv) {
-  return spawn(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true",
+  return spawn(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=process.stderr.isTTY=process.stdout.isTTY=true",
     path.resolve("dist/cli.js"), "login", "agent-plan"], { cwd: home, timeout: 5000,
     env: { HOME: home, ONLYLOOPS_HOME: home, PATH: home, INSTALL_LOG: log, npm_config_registry: "https://wrong.invalid", ...env } });
 }
@@ -199,4 +199,24 @@ it("does not run npm or activate a gateway based on an environment value alone",
   expect(result.output).toContain("Expected an HTTPS setup link");
   expect(fs.existsSync(log)).toBe(false);
   expect(fs.existsSync(path.join(home, "models.json"))).toBe(false);
+});
+
+
+it.skipIf(process.platform === "win32")("installs from a configured source only after explicit script consent", () => {
+  const run = (args: string[]) => spawnSync(process.execPath, [path.resolve("dist/cli.js"), "login", "agent-plan", "--json", ...args], {
+    cwd: home, timeout: 5000, encoding: "utf8",
+    env: { HOME: home, ONLYLOOPS_HOME: home, PATH: home, INSTALL_LOG: log, ONLYLOOPS_AGENT_PLAN_SOURCE: registry + name },
+  });
+  expect(run([]).status).toBe(3);
+  for (const flag of ["-m", "-s", "-p", "--image", "--extension"]) {
+    const invalid = run(["--yes", flag]);
+    expect(invalid.status).toBe(2);
+    expect(JSON.parse(invalid.stdout)).toMatchObject({ code: "usage_error", exit_code: 2 });
+  }
+  expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
+  expect(fs.existsSync(log)).toBe(false);
+  const result = run(["--yes"]);
+  expect(result.status, result.stderr + result.stdout).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ code: "agent_plan_linked", data: { signin: "reused_login" } });
+  expect(fs.existsSync(log)).toBe(true);
 });

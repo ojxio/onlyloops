@@ -156,7 +156,8 @@ Options:
   --no-net                          Disable network inside OS sandbox
   --mcp-config <path>               MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
   --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)`,
-    init: `Usage: onlyloops init
+    init: `Usage: onlyloops init [--json]
+  --json  Report detected providers without prompting or starting sign-in.
 
 Setup
   Check the runtime and providers, sign in and optionally create ~/.onlyloops/models.json.
@@ -173,6 +174,8 @@ Environment
     login: `Usage: onlyloops login [provider] [--method oauth|device|api-key] [--api-key <val> | --key-stdin] [--enterprise-domain <host>] [--no-browser] [--list] [--json]
 
 Sign in
+  onlyloops login openai-codex --reuse --yes --json   Link the local login read-only until logout
+  onlyloops login agent-plan --yes [--method direct|gateway] [--no-browser] --json
   onlyloops login agent-plan [--no-browser]  Install or reuse the Agent Plan account provider
   onlyloops login --list [--json]            Show saved providers
   With no arguments, select with Space and confirm with Enter. Esc cancels.

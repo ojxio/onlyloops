@@ -15,7 +15,7 @@ const cli = path.resolve("dist/cli.js");
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), "fl-onboarding-")); });
 afterEach(() => { fs.rmSync(home, { force: true, recursive: true }); });
 const env = () => ({ HOME: home, ONLYLOOPS_HOME: home, PATH: process.env.PATH, ONLYLOOPS_AGENT_PLAN_PORT: "0" });
-const terminal = ["--import", "data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true"];
+const terminal = ["--import", "data:text/javascript,process.stdin.isTTY=process.stderr.isTTY=process.stdout.isTTY=true"];
 
 it.each([[], ["init"], ["-p", "hi"], ["run", "hi"], ["acp"], ["daemon"]].map(args => ({ args })))(
   "fails promptly without credentials or prompts for $args", ({ args }) => {
@@ -70,7 +70,7 @@ it("runs init through login and optional catalog creation without overwriting it
   const output = await interact(["init"], [...login(), ["Create starter catalog", "yes"]]);
   expect(output).toContain("Native sandbox");
   expect(output).toContain("onlyloops acp");
-  expect(output).toContain("onlyloops feishu start");
+  expect(output).toContain("onlyloops feishu up");
   expect(fs.existsSync(path.join(home, "settings.json"))).toBe(false);
   const catalog = path.join(home, "models.json");
   expect(fs.existsSync(catalog)).toBe(true);
@@ -216,7 +216,7 @@ it("links Codex only by consent and uses the current account for GPT without per
   }
   writeLogin("account", "fixture-key");
   const before = fs.readFileSync(file, "utf8");
-  const output = await interact(["init"], [["Choose sign-ins", space], ["Allow read-only reuse", "y"], ["Create starter catalog", "n"]]);
+  const output = await interact(["init"], [["Choose sign-ins", ""], ["Allow read-only reuse", "y"], ["Create starter catalog", "n"]]);
   expect(output).toContain("Agent Plan");
   expect(fs.existsSync(path.join(home, "settings.json"))).toBe(false);
   expect(output).not.toContain("Authentication methods");
@@ -260,6 +260,7 @@ function installAgentPlan(ids: string[] = ["test"]) {
         auth: {
           methods: [{ type: "oauth", async authorize() {
             record("authorize");
+            if (process.env.PREPARE_MS) await new Promise(resolve => setTimeout(resolve, Number(process.env.PREPARE_MS)));
             if (process.env.FAIL_AUTH) throw new Error("fixture-key");
             return { method: "auto", url: process.env.SIGN_IN_URL || "", callback: async () => {
               record("callback");
@@ -299,7 +300,7 @@ it.each(["existing", "browser"])("authorizes direct Agent Plan via %s login alon
     '#!/bin/sh\nprintf "%s" "$1" > "$HOME/opened"\n', { mode: 0o700 });
   fs.mkdirSync(path.join(home, ".codex"));
   fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
-  const steps: [string, string][] = [["Choose sign-ins", space + down + space], ["Allow read-only reuse", "y"],
+  const steps: [string, string][] = [["Choose sign-ins", down + space], ["Allow read-only reuse", "y"],
     ["Allow Agent Plan access", "y"], ["Create starter catalog", "n"]];
   const output = await interact(["init"], steps, { PATH: home, SIGN_IN_URL: browser ? url : "" });
   expect(output).not.toMatch(/magpie|127\.0\.0\.1|Account CLI executable|Agent Plan method/i);
@@ -358,7 +359,7 @@ it("keeps Codex linked when the second account login fails", async () => {
   installAgentPlan();
   fs.mkdirSync(path.join(home, ".codex"));
   fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
-  await interact(["init"], [["Choose sign-ins", space + down + space], ["Allow read-only reuse", "y"],
+  await interact(["init"], [["Choose sign-ins", down + space], ["Allow read-only reuse", "y"],
     ["Allow Agent Plan access", "y"]], { PATH: home, SIGN_IN_URL: "https://example.invalid/", FAIL_CALLBACK: "1" }, "authorization failed");
   expect(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8")))).toEqual(["openai-codex"]);
   expect(fs.readFileSync(path.join(home, "events"), "utf8")).toMatch(/callback\ncancel\n$/);
@@ -421,7 +422,7 @@ it("does not link a declined Codex login", async () => {
     output += data;
     if (!picked && output.includes("Choose sign-ins")) {
       picked = true;
-      child.stdin.write(" \n");
+      child.stdin.write("\n");
     }
     if (data.toString().includes("Allow read-only reuse")) child.stdin.write("n\n");
     if (output.includes("Method [1]")) child.kill();
@@ -588,7 +589,7 @@ it.each(["init", "login"])("detects Codex and completes multiple selections in %
   fs.mkdirSync(path.join(home, ".codex"));
   fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "test", access_token: "fixture-key" } }));
   const steps: [string, string][] = [
-    ["Choose sign-ins", ""], ["Space to select", space + down + space + space + down + space], ["Allow read-only reuse", "y"],
+    ["Choose sign-ins", down + space + space + down + space], ["Allow read-only reuse", "y"],
     ["Provider (number or ID)", "openai"], ["Enter API key", "fixture-key"],
   ];
   if (command === "init") steps.push(["Create starter catalog", "n"]);
@@ -609,4 +610,73 @@ it("restores the cursor and leaves no login behind on Ctrl+C", async () => {
   expect(output).toContain("[x] Codex");
   expect(output).toContain("\x1b[?25h");
   expect(fs.readdirSync(home)).toEqual([]);
+});
+
+function machine(args: string[], exit: number, extra: NodeJS.ProcessEnv = {}) {
+  const result = spawnSync(process.execPath, [cli, ...args, "--json"], {
+    cwd: home, env: { ...env(), ...extra }, timeout: 4000, encoding: "utf8",
+  });
+  expect(result.status, result.stderr + result.stdout).toBe(exit);
+  expect(result.stdout + result.stderr).not.toContain("fixture-key");
+  const rows = result.stdout.trim().split("\n").map(line => JSON.parse(line));
+  expect(rows.at(-1)).toMatchObject({ event: "result", exit_code: exit, ok: !exit });
+  return rows;
+}
+
+it("discovers a Codex login without linking it until explicit consent", () => {
+  const args = ["login", "openai-codex", "--reuse"];
+  expect(machine([...args, "--yes"], 4)[0].code).toBe("codex_login_not_found");
+  const dir = path.join(home, ".codex");
+  fs.mkdirSync(dir);
+  const auth = path.join(dir, "auth.json");
+  fs.writeFileSync(auth, "{}");
+  expect(machine(["init"], 3)[0]).toMatchObject({ code: "provider_required", data: { detected: { codex_login: true } } });
+  expect(machine(args, 3)[0].code).toBe("consent_required");
+  expect(machine([...args, "--yes"], 3)[0].code).toBe("codex_login_unusable");
+  expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
+  const contents = JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } });
+  fs.writeFileSync(auth, contents);
+  for (const flag of ["-m", "-s", "-p", "--image", "--extension"]) {
+    expect(machine([...args, "--yes", flag], 2)[0].code).toBe("usage_error");
+  }
+  expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
+  expect(machine([...args, "--yes"], 0)[0].code).toBe("codex_linked");
+  expect(fs.readFileSync(auth, "utf8")).toBe(contents);
+  expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).not.toContain("fixture-key");
+  expect(machine(["init"], 0)[0].code).toBe("ready");
+});
+
+it("keeps provider loading behind consent and streams browser events with stdin closed", () => {
+  const login = ["login", "agent-plan"];
+  const args = [...login, "--yes", "--no-browser", "--method", "direct"];
+  expect(machine(args, 4)[0].code).toBe("agent_plan_driver_missing");
+  expect(machine([...login, "--method", "gateway", "--yes"], 4)[0].code).toBe("agent_plan_gateway_unreachable");
+  expect(machine([...login, "--method", "bad"], 2)[0].code).toBe("usage_error");
+  installAgentPlan();
+  expect(machine(["init"], 3)[0].data.detected.agent_plan_provider).toBe(true);
+  expect(machine(login, 3)[0].code).toBe("consent_required");
+  expect(fs.existsSync(path.join(home, "events"))).toBe(false);
+  const url = "https://example.invalid/auth";
+  const events = machine(args, 0, { SIGN_IN_URL: url });
+  expect(events.map(e => e.event)).toEqual(["signin_ready", "signin_complete", "result"]);
+  expect(events[0]).toMatchObject({ url, expires_in_sec: 300, browser_opened: false });
+  expect(events[2].code).toBe("agent_plan_linked");
+  expect(machine(args, 0)[0].data.signin).toBe("reused_login");
+  expect(machine([...login, "--method", "gateway", "--yes"], 6)[0].code).toBe("agent_plan_credential_exists");
+  expect(machine(args, 1, { SIGN_IN_URL: url, FAIL_CALLBACK: "1" }).map(e => e.event)).toEqual(["signin_ready", "result"]);
+});
+
+it.skipIf(process.platform === "win32")("reports bounded launcher outcomes and the remaining authorization budget", () => {
+  installAgentPlan();
+  const opener = path.join(home, process.platform === "darwin" ? "open" : "xdg-open");
+  for (const script of ["exit 1", "exit 0", "/bin/sleep 5"]) {
+    fs.writeFileSync(opener, `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+    const url = "https://example.invalid/confirm";
+    const [ready, done] = machine(["login", "agent-plan", "--yes"], 0, {
+      PATH: home, SIGN_IN_URL: url, PREPARE_MS: script === "exit 1" ? "1250" : "",
+    });
+    expect(ready).toMatchObject({ event: "signin_ready", browser_opened: script === "exit 0", url });
+    if (script === "exit 1") expect(ready.expires_in_sec).toBeLessThan(300);
+    expect(done.event).toBe("signin_complete");
+  }
 });
