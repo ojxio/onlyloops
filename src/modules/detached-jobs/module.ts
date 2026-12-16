@@ -12,9 +12,10 @@ export function createDetachedJobsModule(foregroundMs = 10_000): OnlyLoopsModule
       await Promise.all(pending);
     },
     beforeBash(req) {
+      const wait = req.yieldTimeMs;
       return { request: {
         signal: req.signal ? AbortSignal.any([req.signal, shutdown.signal]) : shutdown.signal,
-        foregroundMs,
+        foregroundMs: wait !== undefined && Number.isSafeInteger(wait) && wait >= 0 ? wait : foregroundMs,
         trackAutoJob(finished) {
           if (shutdown.signal.aborted || pending.size >= 128) return false;
           pending.add(finished);

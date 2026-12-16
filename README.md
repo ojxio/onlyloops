@@ -263,7 +263,11 @@ onlyloops jobs poll JOB_ID --wait 5
 onlyloops jobs kill JOB_ID
 ```
 
-The default runtime waits up to 10 seconds for Bash. A longer command returns partial output and a running job ID. Poll that job for dependent work. The original `timeout_s` (default 120 seconds) and cancellation signal still apply to the process group. If the log or job record cannot be created, or the session already has 128 automatic background jobs, the command stays in the foreground.
+The default runtime waits up to 10 seconds for Bash. Set the optional Bash tool argument `yield_time_ms` per call to change that wait. It accepts nonnegative integer milliseconds. Zero requests immediate backgrounding. A command still running after the wait returns partial output and a job ID. Poll that job and check its exit code before dependent work.
+
+For example, run `onlyloops jobs poll JOB_ID --wait 60` with `yield_time_ms: 65000` to allow time for CLI startup. To keep a build in the foreground until it finishes or times out, set `timeout_s: 600` and `yield_time_ms: 600000`.
+
+The original `timeout_s` (default 120 seconds) and cancellation signal still apply to the process group. If the log or job record cannot be created, or the session already has 128 automatic background jobs, the command stays in the foreground.
 
 On graceful shutdown, ACP and daemon hosts cancel automatic background process groups and wait for their final job records, even after a model turn ends. Jobs detached by user steering keep their existing independent lifetime. Embedded hosts should await `kernel.close()` when disposing a session.
 

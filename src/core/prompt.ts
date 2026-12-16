@@ -45,8 +45,7 @@ export function buildBashToolSpecs(options?: {
       name: "bash",
       description:
         `Run a bash command (bash -lc) as ${user} in ${workdir}. Returns combined stdout+stderr and exit code; ` +
-        `the process group is killed after timeout_s seconds (default ${timeout}s). For background jobs, start detached ` +
-        `and log to a file: nohup CMD > LOG 2>&1 & then read LOG later.`,
+        `the process group is killed after timeout_s seconds (default ${timeout}s). Poll returned job IDs before dependent work.`,
       parameters: {
         type: "object",
         properties: {
@@ -55,6 +54,7 @@ export function buildBashToolSpecs(options?: {
             type: "string",
             description: "Concise active-voice description of what this command does (5-12 words).",
           },
+          yield_time_ms: { type: "integer", minimum: 0, description: "Milliseconds before automatic backgrounding (default 10000). For long polls, exceed the poll duration. Use timeout_s * 1000 to wait until exit or timeout." },
           timeout_s: { type: "integer", description: "Seconds before killing the process group." },
         },
         required: ["command", "description"],

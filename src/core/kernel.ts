@@ -228,6 +228,7 @@ export class OnlyLoopsKernel {
 
     let req: BashRunRequest = {
       callId: tc.id, command, description: tc.arguments.description, cwd: this.cwd, sessionDir: this.sessionDir,
+      yieldTimeMs: tc.arguments.yield_time_ms,
       timeoutSeconds: tc.arguments.timeout_s ?? this.defaultTimeoutSeconds, maxOutputChars: this.maxOutputChars,
       env: { ...process.env, ONLYLOOPS_SESSION: this.sessionDir }, signal, detachSignal,
       onChunk: (chunk) => this.emit({ type: "tool_delta", sessionId: this.sessionId, turn: this.turn, callId: tc.id, chunk }),
@@ -382,7 +383,8 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
     const pollTimer = readFd !== undefined && req.onChunk ? setInterval(() => { try { drainFile(fs.fstatSync(readFd!).size, 262144, true); } catch { /* ignore */ } }, 50) : undefined;
     pollTimer?.unref?.();
     const killGroup = () => { if (!child.pid) return; try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* ignore */ } } };
-    const timer = setTimeout(() => { timedOut = true; killGroup(); }, Math.min(2_147_483_647, Math.max(1, req.timeoutSeconds) * 1000));
+    const timeoutMs = Math.min(2_147_483_647, Math.max(1, req.timeoutSeconds) * 1000);
+    const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
     const onAbort = () => { aborted = true; killGroup(); };
     const releaseProcess = () => { clearTimeout(timer); req.signal?.removeEventListener("abort", onAbort); };
     const cleanupListeners = () => { clearTimeout(foregroundTimer); if (pollTimer) clearInterval(pollTimer); if (exitDrainTimer) clearTimeout(exitDrainTimer); req.detachSignal?.removeEventListener("abort", onDetach); };
@@ -428,7 +430,7 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
       });
     };
     const wait = req.foregroundMs;
-    const foregroundTimer = readFd !== undefined && wait !== undefined && wait >= 0 && wait < req.timeoutSeconds * 1000
+    const foregroundTimer = readFd !== undefined && wait !== undefined && wait >= 0 && wait < timeoutMs
       ? setTimeout(() => detach(true), wait) : undefined;
     req.signal?.addEventListener("abort", onAbort, { once: true });
     req.detachSignal?.addEventListener("abort", onDetach, { once: true });
