@@ -129,6 +129,9 @@ export interface BashRunRequest {
   spawnOverride?: { command: string; args: string[]; backend: string };
   signal?: AbortSignal;
   detachSignal?: AbortSignal;
+  foregroundMs?: number;
+  trackAutoJob?: (finished: Promise<void>) => boolean;
+  onJobExit?: (id: string, code: number | null, signal: string | null, timedOut: boolean, aborted: boolean) => void;
   onChunk?: (chunk: string) => void;
 }
 
@@ -172,14 +175,11 @@ export interface BeforeBashDecision {
   request?: Partial<BashRunRequest>;
 }
 
-/**
- * Closed-kernel extension contract.
- * All capabilities (credential discovery/routing, OS sandbox/guard, tree sessions,
- * meter/X-Ray, ACP/Daemon/IM adapters) attach here without editing src/core/*.
- */
+/** Host capabilities attach to the kernel through these lifecycle hooks. */
 export interface OnlyLoopsModule {
   readonly name: string;
   promptFragment?: (ctx: KernelContext) => string | undefined;
+  onSessionClose?: () => Promise<void> | void;
   onSessionStart?: (ctx: KernelContext, emit: (ev: KernelEvent) => void) => Promise<void> | void;
   onUserMessage?: (text: string, ctx: KernelContext) => Promise<void> | void;
   resolveTarget?: (

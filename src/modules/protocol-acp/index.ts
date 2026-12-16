@@ -114,6 +114,7 @@ export class AcpServer {
   private readonly availableModelsProvider?: () => Array<string | AcpModelInfo>;
   private readonly onClose?: () => void | Promise<void>;
   private readonly sessions = new Map<string, SessionRecord>();
+  private closing?: Promise<void>;
   private readonly activePrompts = new Set<string>();
   private readonly pendingSteers = new Map<string, UserPromptInput[]>();
 
@@ -135,15 +136,19 @@ export class AcpServer {
       if (!trimmed) return;
       void this.handleLine(trimmed);
     });
-    if (this.onClose) {
-      rl.once("close", () => {
-        void this.onClose?.();
-      });
-    }
+    rl.once("close", () => { void this.close(); });
     return () => rl.close();
   }
 
+  close(): Promise<void> {
+    return this.closing ??= Promise.allSettled([
+      ...Array.from(this.sessions.values(), rec => rec.kernel.close()),
+      this.onClose?.(),
+    ]).then(() => undefined);
+  }
+
   async handleMessage(msg: JsonRpcRequest): Promise<void> {
+    if (this.closing) return;
     const id = msg.id;
     const method = msg.method;
     const params = msg.params ?? {};
@@ -188,7 +193,9 @@ export class AcpServer {
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
         });
         const record = this.makeSessionRecord(created, cwd, sessionDir);
+        const previous = this.sessions.get(sessionId);
         this.sessions.set(sessionId, record);
+        if (previous && previous.kernel !== record.kernel) await previous.kernel.close();
         this.sendResult(id, {
           sessionId,
           models: this.buildSessionModels(record),

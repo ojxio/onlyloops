@@ -105,6 +105,7 @@ export {
   resolveJobsDir,
   resolveJobCursorPath,
   isPidAlive,
+  createDetachedJobsModule,
   readDetachedJob,
   listDetachedJobs,
   pollDetachedJob,

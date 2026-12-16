@@ -1,3 +1,4 @@
+import { createDetachedJobsModule } from "./modules/detached-jobs/index.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -106,6 +107,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
     modules: [
       discoveryRouter,
       sandboxGuard,
+      createDetachedJobsModule(),
       treeMod,
       meterMod,
       userInstructionsMod,
