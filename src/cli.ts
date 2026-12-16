@@ -3,7 +3,9 @@ import { feishuCommand } from "./feishu-cli.js";
 import { upgradeCommand, startUpdateReminder } from "./cli-upgrade.js";
 import { version } from "./version.js";
 import { parseArgs, parsePositiveInt, parseReasoningEffort } from "./cli-args.js";
-import { printHelp, printSubcommandHelp } from "./cli-help.js";
+import { sessionsCommand } from "./cli-sessions.js";
+import { CliError, reportFailure } from "./ui/result.js";
+import { printManifest, printHelp, printSubcommandHelp } from "./cli-help.js";
 import { peerCommand } from "./modules/peer-exchange/cli.js";
 import { sessionCommand } from "./modules/session-mesh/cli.js";
 import { jobsCommand } from "./modules/detached-jobs/cli.js";
@@ -40,7 +42,6 @@ import {
   formatForChatBridge,
   findSessionToResume,
   formatXRayReport,
-  listSavedSessions,
   loadOnlyloopsSettings,
   OnlyLoopsDaemon,
   loadMcpServers,
@@ -65,10 +66,17 @@ const DEFAULT_HOME = resolveOnlyloopsHome();
 const DEFAULT_SESSIONS_ROOT = path.join(DEFAULT_HOME, "sessions");
 
 async function main(): Promise<void> {
-  if (process.argv[2] === "feishu") return feishuCommand(process.argv.slice(3));
-  if (process.argv[2] === "upgrade") return upgradeCommand(process.argv.slice(3));
-  const parsed = parseArgs(process.argv.slice(2));
-  if (parsed.flags.version) {
+  const argv = process.argv[2] === "help" ? [...process.argv.slice(3), "--help"] : process.argv.slice(2);
+  const special = argv[0] === "feishu" || argv[0] === "upgrade";
+  if (special && argv.includes("--json") && (argv.includes("--help") || argv.includes("-h"))) {
+    return printManifest(argv[0]);
+  }
+  if (argv[0] === "feishu") return feishuCommand(argv.slice(1));
+  if (argv[0] === "upgrade") return upgradeCommand(argv.slice(1));
+  const parsed = parseArgs(argv);
+  if (parsed.flags.help && parsed.flags.json) return printManifest(parsed.command);
+  if (parsed.flags.help && parsed.command === "login") return void printSubcommandHelp("login");
+  if (parsed.flags.version && parsed.command !== "sessions") {
     console.log(version);
     return;
   }
@@ -96,13 +104,15 @@ async function main(): Promise<void> {
   }
 
   const cwd = typeof parsed.flags.cwd === "string" ? path.resolve(parsed.flags.cwd) : process.cwd();
-  const { settings } = loadOnlyloopsSettings({ cwd });
+  // For listings --cwd only filters records, never the project selecting the store.
+  const { settings } = loadOnlyloopsSettings({ cwd: parsed.command === "sessions" ? process.cwd() : cwd });
   const sessionsRoot =
     typeof parsed.flags["sessions-dir"] === "string"
       ? path.resolve(parsed.flags["sessions-dir"])
       : settings.sessionsDir
         ? path.resolve(settings.sessionsDir)
         : DEFAULT_SESSIONS_ROOT;
+  if (parsed.command === "sessions") return sessionsCommand(sessionsRoot, parsed);
   const sandboxMode = (typeof parsed.flags.sandbox === "string" ? parsed.flags.sandbox : (settings.sandbox ?? "off")) as SandboxMode;
   const allowNetwork = parsed.flags["no-net"] ? false : (settings.allowNetwork ?? true);
   const model = typeof parsed.flags.model === "string" ? parsed.flags.model : settings.model;
@@ -192,24 +202,6 @@ async function main(): Promise<void> {
       mcpServers,
     };
     console.log(JSON.stringify(report, null, 2));
-    return;
-  }
-
-  if (parsed.command === "sessions") {
-    const list = listSavedSessions(sessionsRoot);
-    if (parsed.flags.json) {
-      console.log(JSON.stringify(list, null, 2));
-      return;
-    }
-    if (list.length === 0) {
-      console.log("No sessions yet.");
-      return;
-    }
-    for (const s of list) {
-      const label = s.name ? ` [${s.name}]` : "";
-      const promptPreview = s.firstPrompt ? `  "${s.firstPrompt.slice(0, 48)}"` : "";
-      console.log(`${s.sessionId}${label}  entries=${s.entries}  head=${s.headId ?? "-"}  cwd=${s.cwd ?? "-"}${promptPreview}`);
-    }
     return;
   }
 
@@ -794,6 +786,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  if (err instanceof CliError || process.argv[2] === "sessions" || (process.argv[2] === "--json" && process.argv[3] === "sessions")) {
+    const failure = err instanceof CliError ? err : new CliError("sessions_failed", 1,
+      [{ message: err instanceof Error ? err.message : String(err) }], ["onlyloops sessions --help"]);
+    return reportFailure("onlyloops sessions", failure, process.argv.includes("--json"));
+  }
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

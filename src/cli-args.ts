@@ -1,3 +1,4 @@
+import { CliError } from "./ui/result.js";
 import type { ReasoningEffort } from "./core/types.js";
 
 export interface ParsedArgs {
@@ -17,6 +18,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
+    // Session listings never accept task flags. Reject them before generic
+    // parsing can consume the next option (including --json) as their value.
+    if (positionals[0] === "sessions" && token.startsWith("-") && token !== "-h" &&
+        !/^--(?:limit|cursor|cwd|sessions-dir|full|json|help)(?:=|$)/.test(token)) {
+      throw new CliError("usage_error", 2, [{ message: `Unexpected sessions option ${token.split("=")[0]}` }], ["onlyloops sessions --help"]);
+    }
     if (token === "--") {
       positionals.push(...argv.slice(i + 1));
       break;
@@ -40,7 +47,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
           if (!next || next.startsWith("-")) throw new Error(`Missing value for --${key}`);
           (key === "image" ? images : extensions).push(next);
           i += 1;
-        } else if (next && !next.startsWith("-") && !["urgent", "no-report-back", "json", "im-json", "feishu-json", "no-net", "no-project-agents", "no-extensions", "allow-project-extensions", "approve", "no-approve", "continue", "schema", "help", "version", "list", "all", "force", "key-stdin", "no-browser", "from-start", "no-advance"].includes(key)) {
+        } else if (next && !next.startsWith("-") && !["full", "urgent", "no-report-back", "json", "im-json", "feishu-json", "no-net", "no-project-agents", "no-extensions", "allow-project-extensions", "approve", "no-approve", "continue", "schema", "help", "version", "list", "all", "force", "key-stdin", "no-browser", "from-start", "no-advance"].includes(key)) {
           flags[key] = next;
           i += 1;
         } else {

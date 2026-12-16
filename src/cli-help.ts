@@ -1,37 +1,48 @@
 import { version } from "./version.js";
+import { pageLimits } from "./cli-sessions.js";
+import { emitResult, exitStates } from "./ui/result.js";
 
-export function printHelp(): void {
-  console.log(`onlyloops v${version} — Minimal-core TypeScript coding agent (FreeHand philosophy)
+const groups: Record<string, [string, string][]> = {
+  "Get started": [
+    ["help, --help, -h", "Show this help and exit"],
+    ["version, --version", "Print the installed version"],
+    ["init", "Check the runtime, sign in and optionally create models.json"],
+    ["upgrade [--check | --yes]", "Check for updates or upgrade the global npm CLI"],
+    ["login [provider] [options]", "Sign in via OAuth or API key (~/.onlyloops/auth.json)"],
+    ["logout [provider | --all]", "Remove stored credential(s) from ~/.onlyloops/auth.json"],
+    ["models [list|path|init|validate]", "Manage ~/.onlyloops/models.json"],
+    ["doctor", "Inspect runtime, OS sandbox, and configured providers"],
+    ["providers [--json]", "List configured providers (~/.onlyloops & env vars)"],
+  ],
+  "Run": [
+    ["[OPTIONS]", "Start interactive REPL session"],
+    ["-p \"<task>\" [OPTIONS]", "Run a headless task"],
+    ["run \"<task>\"", "Run a headless task"],
+  ],
+  "Feishu": [
+    ["feishu up --app-id cli_...", "Start a keyless bot"],
+    ["feishu profile", "List bot profiles and the saved selection"],
+    ["feishu auth", "Authorize or verify a Feishu bot profile"],
+    ["feishu up", "Set up and start a background Feishu bot"],
+  ],
+  "Sessions and jobs": [
+    ["sessions [--limit N] [--cwd DIR]", "Browse recent sessions and search their files"],
+    ["jobs [list|poll|kill]", "Inspect, poll, or stop steer-detached bash jobs"],
+    ["tree <sessionId>", "Render JSONL tree of branches in a session"],
+    ["fork <sessionId> [entryId]", "Fork a session branch into a new session"],
+    ["xray <sessionId>", "Inspect model self-edits to transcript.json & tree"],
+    ["session <list|peek|ask|spawn>", "Communicate with live daemon sessions"],
+  ],
+  "Integrations": [
+    ["acp", "Run ACP v1 JSON-RPC server over stdio"],
+    ["mcp <servers|tools|call|...>", "Inspect and invoke configured MCP servers"],
+    ["skill <list|show|prompts>", "Inspect Agent Skills and Prompt Templates"],
+    ["trust <allow|deny|list|status>", "Manage persistent project trust"],
+    ["peer <list|ask|watch|tell>", "Exchange messages with configured peers"],
+  ],
+};
 
-Usage:
-  onlyloops [OPTIONS]                      Start interactive REPL session
-  onlyloops -p "<task>" [OPTIONS]          Run a headless task
-  onlyloops help, --help, -h               Show this help and exit
-  onlyloops version, --version             Print the installed version
-  onlyloops init                           Check the runtime, sign in and optionally create models.json
-  onlyloops upgrade [--check | --yes]      Check for updates or upgrade the global npm CLI
-  onlyloops login [provider] [options]     Sign in via OAuth or API key (~/.onlyloops/auth.json)
-  onlyloops logout [provider | --all]      Remove stored credential(s) from ~/.onlyloops/auth.json
-  onlyloops models [list|path|init|validate] Manage Pi-aligned ~/.onlyloops/models.json catalog
-  onlyloops doctor                         Inspect runtime, OS sandbox, and configured providers
-  onlyloops feishu profile                 List bot profiles and the saved selection
-  onlyloops feishu auth                    Authorize or verify a Feishu bot profile
-  onlyloops feishu up                      Set up and start a background Feishu bot
-  onlyloops providers [--json]             List configured providers (~/.onlyloops & env vars)
-  onlyloops sessions                       List saved sessions
-  onlyloops jobs [list|poll|kill]          Inspect, poll, or stop steer-detached bash jobs
-  onlyloops tree <sessionId>               Render JSONL tree of branches in a session
-  onlyloops fork <sessionId> [entryId]     Fork a session branch into a new session
-  onlyloops xray <sessionId>               Inspect model self-edits to transcript.json & tree
-  onlyloops acp                            Run ACP v1 JSON-RPC server over stdio
-  onlyloops mcp <servers|tools|call|...>   Inspect and invoke configured MCP servers
-  onlyloops skill <list|show|prompts>      Inspect Agent Skills and Prompt Templates
-  onlyloops trust <allow|deny|list|status> Manage persistent project trust (~/.onlyloops/trust.json)
-  onlyloops peer <list|ask|watch|tell>      Exchange messages with configured peers
-  onlyloops session <list|peek|ask|spawn>  Communicate with live daemon sessions
-  onlyloops daemon [--port N | --socket P] Start Daemon-first App-Server (HTTP RPC + SSE)
-
-Options:
+const options = `Options:
   -p, --prompt <text>               Run headless prompt (use "-" to read from stdin)
   -i, --image <path|url>            Attach an image (PNG/JPEG/GIF/WEBP path, data URL, or HTTP URL; repeatable)
   -m, --model <id>                  Model or virtual model (default: auto)
@@ -53,16 +64,23 @@ Options:
       --cwd <dir>                   Working directory (default: process.cwd())
       --mcp-config <path>           Path to MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
       --mcp-oauth-tokens <path>     Path to MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
-      --json                        Emit newline-delimited KernelEvent JSON on stdout
+      --json                        Stream kernel events for tasks or structured output for commands
       --feishu-json                 Emit one final Feishu Schema 2.0 card for a headless run
       --im-json                     Emit chat-bridge formatted JSON events on stdout
 
 Run "onlyloops <command> --help" for subcommand options and environment variables.
-`);
+`;
+
+export function printHelp(): void {
+  console.log(`onlyloops v${version} — coding agent\n\nUsage: onlyloops [command] [options]`);
+  for (const [title, entries] of Object.entries(groups)) {
+    console.log(`\n${title}`);
+    for (const [usage, summary] of entries) console.log(`  onlyloops ${usage.padEnd(38)} ${summary}`);
+  }
+  console.log(`\n${options}`);
 }
 
-export function printSubcommandHelp(command: string): boolean {
-  const helps: Record<string, string> = {
+const helps: Record<string, string> = {
     acp: `Usage: onlyloops acp [options]
 
 Run an ACP v1 JSON-RPC 2.0 server over stdio (supports initialize, session/new, session/load, session/prompt, session/steer, session/cancel, session/set_model, session/set_config_option).
@@ -83,9 +101,15 @@ Options:
   --mcp-config <path>               MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
   --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)`,
     feishu: `Usage: onlyloops feishu <command> [options]
-  First run: onlyloops feishu up (background) or start (foreground) in a terminal.
+
+Keyless setup
+  onlyloops feishu up --app-id cli_...   Use ~/.onlyloops/feishu/provider.mjs
+
+Profile setup
+  Run onlyloops feishu up (background) or start (foreground) in a terminal.
   Follow setup, DM the bot the printed code, then choose access. No IDs or chats.json needed.
 
+Commands
   ids                               Find your open_id and a private or group chat_id without granting access
   profile [list]                    Show profiles and the saved selection
   profile use <name>                Switch to a saved profile
@@ -99,9 +123,10 @@ Options:
 
   Group sessions can run read_unseen_scope_messages as a standalone Bash command to read unseen history.
 
-  --profile <name>                  Override for bot and service commands
+Identity
   --app-id <cli_...>                Keyless bot and service selector, instead of --profile
   --bot-provider <file>             Trusted identity module (default for --app-id is ~/.onlyloops/feishu/provider.mjs)
+  --profile <name>                  Override for bot and service commands
   Profile priority                  --profile, LARK_CLI_PROFILE, LARKSUITE_CLI_PROFILE,
                                     current lark-cli profile, then default if empty
 
@@ -133,18 +158,29 @@ Options:
   --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)`,
     init: `Usage: onlyloops init
 
-Check the runtime and providers, sign in and optionally create ~/.onlyloops/models.json.
-Move with the arrow keys, toggle with Space and confirm with Enter. Esc cancels.
-Choose Codex to authorize reuse of a local Codex login or sign in separately.
-Choose Agent Plan to use your account directly or reuse an existing gateway.
-Run onlyloops login agent-plan [--no-browser] to authorize the local account provider.
-Set ONLYLOOPS_AGENT_PLAN_SOURCE to your trusted HTTPS setup link for first-time installation.
-Set ONLYLOOPS_AGENT_PLAN_PORT to change the loopback port (default 42532, 0 disables discovery).`,
+Setup
+  Check the runtime and providers, sign in and optionally create ~/.onlyloops/models.json.
+  Move with the arrow keys, toggle with Space and confirm with Enter. Esc cancels.
+
+Sign in
+  Choose Codex to authorize reuse of a local Codex login or sign in separately.
+  Choose Agent Plan to use your account directly or reuse an existing gateway.
+  Run onlyloops login agent-plan [--no-browser] to authorize the local account provider.
+
+Environment
+  Set ONLYLOOPS_AGENT_PLAN_SOURCE to your trusted HTTPS setup link for first-time installation.
+  Set ONLYLOOPS_AGENT_PLAN_PORT to change the loopback port (default 42532, 0 disables discovery).`,
     login: `Usage: onlyloops login [provider] [--method oauth|device|api-key] [--api-key <val> | --key-stdin] [--enterprise-domain <host>] [--no-browser] [--list] [--json]
 
-Pi-aligned provider authentication stored in ~/.onlyloops/auth.json (0600).
-API keys accept literals, "$ENV_VAR" references, or "!command" secret-manager commands.
-Built-in OAuth providers: anthropic, openai-codex, openrouter, github-copilot.`,
+Sign in
+  onlyloops login agent-plan [--no-browser]  Install or reuse the Agent Plan account provider
+  onlyloops login --list [--json]            Show saved providers
+  With no arguments, select with Space and confirm with Enter. Esc cancels.
+
+Credentials
+  Pi-aligned provider authentication stored in ~/.onlyloops/auth.json (0600).
+  API keys accept literals, "$ENV_VAR" references, or "!command" secret-manager commands.
+  Built-in OAuth providers: anthropic, openai-codex, openrouter, github-copilot.`,
     logout: `Usage: onlyloops logout [provider] [--all] [--json]
 
 Remove stored credential(s) from ~/.onlyloops/auth.json.`,
@@ -167,9 +203,19 @@ Subcommands:
   poll <jobId> [--offset <bytes>]         Read incremental output (also: show, logs)
                [--from-start] [--max-bytes <n>] [--wait <sec>] [--no-advance] [--json]
   kill <jobId> [--signal TERM|KILL]       Stop a detached job process group (also: stop)`,
-    sessions: `Usage: onlyloops sessions [--sessions-dir <dir>] [--json]
+    sessions: `Usage: onlyloops sessions [options]
 
-List saved session directories, entry counts, and current branch heads.`,
+Browse recent sessions, newest first
+  --limit <n>          Page size (default ${pageLimits.default_limit}, maximum ${pageLimits.max_limit})
+  --cursor <token>     Continue from next_cursor
+  --cwd <dir>          Filter by exact working directory
+  --sessions-dir <dir> Override settings.sessionsDir or ~/.onlyloops/sessions
+
+Search
+  --json               One-line previews and file paths relative to sessions_dir
+  --full               Include original records with full prompts in JSON (large)
+  rg -li --max-depth 2 -g session.jsonl 'text' ~/.onlyloops/sessions
+  For a keyless bot use --sessions-dir ~/.onlyloops/feishu/<app-id>/sessions`,
     tree: `Usage: onlyloops tree <sessionId> [--sessions-dir <dir>]
 
 Render the JSONL branch tree of a saved session.`,
@@ -183,9 +229,29 @@ Inspect model self-edits to transcript.json and session branch tree.`,
 
 Run a headless single task (equivalent to \`onlyloops -p "<task>"\`; use "-" to read prompt from stdin).`,
   };
-  const text = helps[command];
+
+export function printSubcommandHelp(command: string): boolean {
+  const text = Object.hasOwn(helps, command) && helps[command];
   if (!text) return false;
   console.log(text);
   return true;
 }
 
+
+export function printManifest(command?: string): void {
+  const commands = Object.values(groups).flat().map(([usage]) => usage);
+  const source = command ? helps[command] ?? commands.filter(u => u.startsWith(command)).join(" ") : options;
+  const flags = [...new Set(source.split("\n").filter(line => !line.trimStart().startsWith("rg "))
+    .flatMap(line => line.match(/--[a-z][a-z-]*/g) ?? []))];
+  emitResult(`onlyloops${command ? ` ${command}` : ""} --help`, {
+    code: "help", data: {
+      version, commands: command ? commands.filter(u => u.split(" ")[0] === command) : commands,
+      flags, exit_codes: exitStates, contract: { format: "ndjson", final_event: "result", schema_version: 1 },
+      ...(command === "sessions" && {
+        page: { ...pageLimits, paths: "relative to sessions_dir", next_cursor: "null on last page" },
+        search: "rg -li --max-depth 2 -g session.jsonl -- <text> <sessions_dir>",
+        item: ["session_id", "name?", "cwd", "updated_at", "entries", "preview", "session_file", "transcript_file"],
+      }),
+    },
+  });
+}

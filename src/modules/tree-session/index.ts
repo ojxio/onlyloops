@@ -56,7 +56,6 @@ export class SessionTree {
     this.sessionId = sessionId ?? path.basename(this.sessionDir);
     this.filePath = path.join(this.sessionDir, "session.jsonl");
     this.headPath = path.join(this.sessionDir, ".state", "head.json");
-    fs.mkdirSync(path.join(this.sessionDir, ".state"), { recursive: true });
     this.refresh();
   }
 
@@ -95,6 +94,7 @@ export class SessionTree {
   }
 
   private writeHead(select: () => SessionTreeEntry, append: boolean): SessionTreeEntry {
+    fs.mkdirSync(path.dirname(this.headPath), { recursive: true });
     return withTreeWriter(this.headPath, () => {
       const state = this.refresh();
       if (state.size < state.bytes) throw new Error("Missing committed session data");
@@ -297,7 +297,7 @@ export class SessionTree {
   }
 }
 
-function readSessionSummary(sessionDir: string, sessionId: string): SavedSessionInfo | undefined {
+function readSessionSummary(sessionDir: string, sessionId: string, compact: boolean): SavedSessionInfo | undefined {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(sessionDir);
@@ -308,6 +308,13 @@ function readSessionSummary(sessionDir: string, sessionId: string): SavedSession
 
   const jsonlPath = path.join(sessionDir, "session.jsonl");
   const transcriptPath = path.join(sessionDir, "transcript.json");
+  // A session may be a legacy log without a head. Never follow links into a different root.
+  const stateDir = path.join(sessionDir, ".state");
+  if (fs.lstatSync(stateDir, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+  for (const file of [jsonlPath, transcriptPath, path.join(stateDir, "head.json")]) {
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (info && !info.isFile()) return undefined;
+  }
   if (!fs.existsSync(jsonlPath) && !fs.existsSync(transcriptPath)) return undefined;
 
   let mtimeMs = stat.mtimeMs;
@@ -322,13 +329,17 @@ function readSessionSummary(sessionDir: string, sessionId: string): SavedSession
   const all = tree.allEntries();
   const lastTs = all.length > 0 ? all[all.length - 1]!.timestamp : undefined;
   const lastMs = lastTs ? Date.parse(lastTs) : NaN;
+  let firstPrompt = tree.getFirstUserMessage();
+  if (compact && firstPrompt) {
+    firstPrompt = Array.from(firstPrompt.replace(/\s+/gu, " ").slice(0, 240)).slice(0, 120).join("");
+  }
   const updatedAtMs = Number.isFinite(lastMs) ? Math.max(mtimeMs, lastMs) : mtimeMs;
   return {
     sessionId,
     sessionDir,
     ...(tree.getName() ? { name: tree.getName() } : {}),
     ...(tree.getCwd() ? { cwd: tree.getCwd() } : {}),
-    ...(tree.getFirstUserMessage() ? { firstPrompt: tree.getFirstUserMessage() } : {}),
+    ...(firstPrompt ? { firstPrompt } : {}),
     entries: all.length,
     headId: tree.getHeadId(),
     updatedAt: new Date(updatedAtMs).toISOString(),
@@ -336,13 +347,13 @@ function readSessionSummary(sessionDir: string, sessionId: string): SavedSession
   };
 }
 
-export function listSavedSessions(sessionsRoot: string): SavedSessionInfo[] {
+export function listSavedSessions(sessionsRoot: string, options: { compact?: boolean } = {}): SavedSessionInfo[] {
   if (!fs.existsSync(sessionsRoot)) return [];
   const results: SavedSessionInfo[] = [];
   for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     try {
-      const info = readSessionSummary(path.join(sessionsRoot, entry.name), entry.name);
+      const info = readSessionSummary(path.join(sessionsRoot, entry.name), entry.name, !!options.compact);
       if (info) results.push(info);
     } catch {
       // Skip an unreadable session without guessing its committed length.

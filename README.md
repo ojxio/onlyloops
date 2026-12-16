@@ -146,6 +146,21 @@ OnlyLoops vs. Codex on the same base model (231 runs each):
 
 ---
 
+## Browse saved sessions
+
+```bash
+onlyloops sessions --cwd . --limit 5
+onlyloops sessions --json
+onlyloops sessions --help --json
+onlyloops feishu --help --json
+```
+
+Help and session listings with `--json` end with one NDJSON `result` record. Check `ok`, `code` and `exit_code` before reading `data`. For invalid session options the CLI exits with code 2 and returns a suggested command in `next_commands`.
+
+`sessions --json` now returns a page in `data.items` instead of a raw array. Pages default to 10 records and allow up to 100. Pass `data.next_cursor` to `--cursor` with the same filters until it is `null`. Each preview is at most 120 characters. Add `--full` for the original record fields including the entire first prompt on that page.
+
+Resolve `session_file` and `transcript_file` against `data.sessions_dir`. A session may only have one of the two files. Use `data.search` with your search text to find matching logs in the selected directory. `--cwd` filters the listing only. `--sessions-dir` takes priority over `settings.sessionsDir`, then the default `~/.onlyloops/sessions`. To inspect a keyless bot, use `--sessions-dir ~/.onlyloops/feishu/<app-id>/sessions` with its app ID.
+
 ## Ways In
 
 ### 1. ACP v1 — Any Editor or Workbench

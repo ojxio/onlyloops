@@ -229,8 +229,8 @@ describe("SessionTree (Pi-style JSONL tree sessions)", () => {
       const out = execFileSync(process.execPath, ["dist/cli.js", "sessions", "--sessions-dir", sessionsRoot, "--json"], {
         encoding: "utf-8",
       });
-      const parsed = JSON.parse(out) as Array<{ sessionId: string; name?: string }>;
-      expect(parsed.map((p) => p.sessionId)).toEqual(["fl_beta_002", "fl_alpha_001"]);
+      const parsed = JSON.parse(out).data.items as Array<{ session_id: string; name?: string }>;
+      expect(parsed.map((p) => p.session_id)).toEqual(["fl_beta_002", "fl_alpha_001"]);
       expect(parsed[1]?.name).toBe("Auth Debugging");
 
       const { spawnSync } = require("node:child_process");
