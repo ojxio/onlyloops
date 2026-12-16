@@ -18,6 +18,8 @@ export interface FeishuWiringOptions {
   store: ChatBindingStore;
   /** Open IDs of owners authorized to wire, configure, or unwire groups. */
   ownerIds: string[];
+  /** Allow owners to use unconfigured groups without granting access to other members. */
+  allowOwnerChats?: boolean;
   /** Default workdir prefilled on the wiring card (defaults to process.cwd()). */
   defaultCwd?: string;
   /** Default sandbox mode prefilled on the wiring card (defaults to "best-effort"). */
@@ -120,6 +122,7 @@ export class FeishuWiringController<
     const existing = wiring.store.get(chatId);
     const binding = {
       cwd: existing?.cwd ?? wiring.defaultCwd ?? process.cwd(),
+      model: existing?.model,
       profile: existing?.profile,
       requireMention: existing?.requireMention ?? defaultRequireMention,
       collaborators: existing?.collaborators ?? [],
@@ -225,6 +228,12 @@ export class FeishuWiringController<
     }
 
     const binding = wiring.store.get(msg.chatId);
+    if (!binding && wiring.allowOwnerChats && this.isOwner(msg.senderId)) {
+      return { handled: false, binding: {
+        chatId: msg.chatId, wired: false, cwd: wiring.defaultCwd ?? process.cwd(), requireMention: true,
+        collaborators: wiring.ownerIds, sandboxMode: "best-effort", updatedAt: "",
+      } };
+    }
     if (!binding?.wired) {
       if (msg.mentioned === true && this.isOwner(msg.senderId)) {
         await this.offerCard(msg.chatId, msg.senderId!, "offer", msg);
@@ -260,6 +269,8 @@ export class FeishuWiringController<
     }
 
     const existing = wiring.store.get(action.chatId);
+    if (action.publicSetup && existing) return toast("error", "Use /wire to review this group’s existing settings.");
+    if (action.publicSetup && !action.form) return toast("error", "Missing setup form.");
     const form = action.form ?? {};
     const originalCwd = existing?.cwd ?? wiring.defaultCwd ?? process.cwd();
     const submittedCwd = typeof form.cwd === "string" ? form.cwd.trim() : "";
@@ -297,7 +308,7 @@ export class FeishuWiringController<
       allowNetwork: existing?.allowNetwork,
       memoEnabled,
       nativeCot: existing?.nativeCot,
-      model: existing?.model,
+      model: typeof form.model === "string" ? form.model.trim() || undefined : existing?.model,
     });
     this.deps.evictChatSessions(action.chatId);
     this.pending.delete(action.chatId);

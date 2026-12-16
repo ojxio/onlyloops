@@ -172,7 +172,7 @@ it("times out without bootstrapping if launchd never unloads the agent", async (
   expect(run.mock.calls.some(([, args]) => args[0] === "bootstrap")).toBe(false);
 });
 
-it.runIf(process.platform === "linux").each(["1", "2", ""])('handles private pairing choice "%s" before installing the service', async choice => {
+it.runIf(process.platform === "linux").each(["1", "3", "4", ""])('handles private pairing choice "%s" before installing the service', async choice => {
   const service = servicePaths("test", "linux", home);
   writeFileSync(path.join(home, "systemctl"), '#!/bin/sh\necho "$@" >> "$HOME/calls"\n', { mode: 0o700 });
   writeFileSync(path.join(home, "lark-cli"), `#!/bin/sh
@@ -195,24 +195,24 @@ fi\n`, { mode: 0o700 });
     output += data;
     const code = output.match(/onlyloops-[a-f0-9]{16}/)?.[0];
     if (code && !existsSync(path.join(home, "code"))) writeFileSync(path.join(home, "code"), code);
-    if (!answered && output.includes("[Enter] Cancel")) {
+    if (!answered && output.includes("[4] Cancel")) {
       answered = true;
       child.stdin.write(choice + "\n");
     }
   });
   const status = await new Promise(resolve => child.once("close", resolve));
-  expect(status, output).toBe(choice ? 0 : 1);
-  expect(output).toContain("Test Bot");
-  expect(output).toContain("https://applink.feishu.cn/client/bot/open?appId=cli_test\n");
+  expect(status, output).toBe(choice === "4" ? 1 : 0);
+  if (choice !== "4") expect(output).toContain("Test Bot");
+  if (choice !== "4") expect(output).toContain("https://applink.feishu.cn/client/bot/open?appId=cli_test\n");
   expect(output).not.toContain("hidden-fixture");
-  if (!choice) {
+  if (choice === "4") {
     expect(output).toContain("pairing cancelled");
     expect(existsSync(service.file)).toBe(false);
     expect(existsSync(path.join(home, "calls"))).toBe(false);
     return;
   }
   const config = readFileSync(service.file, "utf8");
-  expect(config).toContain("--allow-user=ou_me");
-  expect(config.includes("--allow-chat=oc_dm")).toBe(choice === "1");
+  expect(config).toContain(choice === "3" ? "--allow-user=ou_me" : "--owner=ou_me");
+  expect(config.includes("--allow-chat=oc_dm")).toBe(choice === "3");
   expect(config).not.toContain(readFileSync(path.join(home, "code"), "utf8"));
 });

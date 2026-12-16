@@ -538,9 +538,10 @@ export function renderFeishuPersonalSendCard(draft: PersonalSendCardState): Feis
 }
 
 export interface FeishuWiringCardOptions {
+  publicSetup?: boolean;
   chatId: string;
   mode: "offer" | "settings";
-  binding: Pick<ChatBinding, "cwd" | "profile" | "requireMention" | "collaborators" | "sandboxMode" | "memoEnabled">;
+  binding: Pick<ChatBinding, "cwd" | "profile" | "requireMention" | "collaborators" | "sandboxMode" | "memoEnabled" | "model">;
   profiles: string[];
   workspacePresets?: string[];
   originMessageId?: string;
@@ -552,13 +553,13 @@ export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCar
   const isOffer = opts.mode === "offer";
   const msg = getIMMessages(opts.locale);
   const b = new CardBuilder({
-    title: isOffer ? msg.wiringOfferTitle : msg.wiringSettingsTitle,
+    title: opts.publicSetup ? msg.wiringPublicTitle : isOffer ? msg.wiringOfferTitle : msg.wiringSettingsTitle,
     color: isOffer ? "orange" : "blue",
     widthMode: "default",
   });
 
   const introLines = [
-    msg.wiringChatId(opts.chatId),
+    ...(opts.publicSetup ? [] : [msg.wiringChatId(opts.chatId)]),
     isOffer
       ? opts.hasPendingMessage
         ? msg.wiringOfferIntroPending
@@ -576,7 +577,7 @@ export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCar
   const botCollaborators = opts.binding.collaborators.filter((id) => !id.startsWith("ou_"));
   const sandboxMode: ChatSandboxMode = opts.binding.sandboxMode;
 
-  const formElements: FormFieldEl[] = [
+  const workspace: FormFieldEl[] = [
     md(msg.wiringWorkdirLabel, "notation"),
     {
       tag: "input",
@@ -594,6 +595,11 @@ export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCar
       placeholder: plain(msg.wiringProfilePlaceholder),
       options: profileChoices.slice(0, 30).map((name) => ({ text: plain(name), value: name })),
     },
+  ];
+  const formElements: FormFieldEl[] = [
+    ...(opts.publicSetup ? [] : workspace),
+    md("Model", "notation"),
+    { tag: "input", name: "model", width: "fill", default_value: opts.binding.model ?? "", placeholder: plain("Default model") },
     md(msg.wiringTriggerModeLabel, "notation"),
     {
       tag: "select_static",
@@ -653,6 +659,7 @@ export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCar
           type: "callback",
           value: {
             kind: isOffer ? "wire_submit" : "wire_save",
+            ...(opts.publicSetup && { publicSetup: true }),
             chatId: opts.chatId,
             ...(opts.originMessageId ? { originMessageId: opts.originMessageId } : {}),
           },
@@ -705,7 +712,8 @@ export function parseFeishuCardCallback(payload: unknown): IMCallbackAction | nu
   }
   if (v.kind === "wire_submit" || v.kind === "wire_save" || v.kind === "wire_unwire" || v.kind === "wire_dismiss") {
     const chatId = string(v.chatId);
-    if (!chatId) return null;
+    const actual = string(record(event?.context)?.open_chat_id) ?? string(event?.chat_id);
+    if (!chatId || (actual && actual !== chatId) || (v.publicSetup && !actual)) return null;
     const originMessageId = string(v.originMessageId);
     const cardMessageId =
       string(record(event?.context)?.open_message_id) ??
@@ -714,6 +722,7 @@ export function parseFeishuCardCallback(payload: unknown): IMCallbackAction | nu
     const form = record(action?.form_value) ?? record(event?.form_value);
     return {
       kind: v.kind,
+      ...(v.publicSetup === true && { publicSetup: true }),
       chatId,
       ...(originMessageId ? { originMessageId } : {}),
       ...(cardMessageId ? { cardMessageId } : {}),

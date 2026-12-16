@@ -193,12 +193,26 @@ onlyloops feishu up       # Background service (systemd --user or launchd)
 ```
 
 1. Follow the setup prompts to select or create an app. In the [Feishu developer console](https://open.feishu.cn/app), enable the bot and include yourself in its availability range. Under Events & Callbacks, choose long connections, add the `im.message.receive_v1` event and the `card.action.trigger` callback. Grant the required message permissions, including `im:message.p2p_msg:readonly` and `im:message:send_as_bot`. Publish the version and wait for approval if needed.
-2. With no filters or wired chats, wait for the listener to connect. Follow the printed link to open the bot’s private chat, or search for the displayed bot name. Send the one-time code **in that private chat** within five minutes. The link contains only the public app ID. If publication took longer, rerun the command. Choose `1` for only you in this DM or `2` for only you across chats. Enter cancels. `up` saves the filters in the service configuration. Use `restart` to reuse them. `start` keeps them for this run only.
+2. With no filters or wired chats, choose access and wait for the listener to connect. Follow the printed link to open the bot’s private chat, or search for the displayed bot name. Send the one-time code **in that private chat** within five minutes. The link contains only the public app ID. If publication took longer, rerun the command. Choose `1` or Enter for your DMs and mentions in groups, `2` to also send setup cards, `3` for this DM only or `4` to cancel. `up` saves the filters in the service configuration. Use `restart` to reuse them. `start` keeps them for this run only.
 3. Send a new message and try a card button to check both subscriptions. `auth` and `doctor` verify bot API access only.
+
+For keyless setup, provide `--app-id`, set `feishu.appId` in the user settings, or reuse the last successful keyless `up` selection. Use `--profile` to select a saved profile explicitly. When keyless authentication fails, scripts get exit 4 and a suggested profile command.
+
+```bash
+onlyloops feishu groups --app-id "$APP_ID" --query infra --limit 10 --json
+onlyloops feishu up --app-id "$APP_ID" --pair --pair-scope all --setup-card "$CHAT_ID" --json
+onlyloops feishu setup-card --app-id "$APP_ID" --chat "$CHAT_ID" --json
+```
+
+`groups` filters one page of recently active groups per call. Continue with `--cursor` while `next_cursor` is present, even when no matches appear on the current page. The total is `null` when it cannot be determined from one page. Exact names work when the first 100 groups form a complete list and the name is unique. Otherwise use a chat ID from the search results.
+
+Sending a setup card grants no access. Start the service with all-chat pairing or an explicit `--owner ou_...` to enable owner-only confirmation. The owner can set collaborators (empty grants all group members access), mention requirements, model and sandbox. Use `/wire` to edit existing bindings. `--allow-chat` and `--allow-user` are separate filters and cannot be combined with owner setup.
 
 To find IDs without starting a service, run `onlyloops feishu ids` with the same `--profile`. DM the code or add the bot to a group and @mention it followed by the code (requires group mention permission). The terminal shows the sender's app-specific `open_id` (`ou_...`) and that conversation's `chat_id` (`oc_...`). The app ID (`cli_...`) and bot's own open ID are separate. For unattended startup, pass both `--allow-user ou_... --allow-chat oc_...` to restrict by sender and chat. `--allow-user` alone applies across chats. `--allow-chat` alone allows everyone in that chat. Explicit flags override `chats.json` bindings.
 
 For a missing profile, `auth` opens the native setup menu to create an app or configure an existing one. If `lark-cli` is missing, confirm installation under `~/.onlyloops/lark-cli`. OnlyLoops finds it on later runs without shell changes or sudo. Switch profiles with `onlyloops feishu profile use my-bot` and switch back with `onlyloops feishu profile use -`.
+
+Switching from a keyless bot to a profile preserves the workspace, model, sandbox, networking and native CoT flags. Grants, setup-card targets and app-specific storage paths are never transferred. With multiple installed services, specify `--app-id` or `--profile` for status, logs, restart, stop and uninstall.
 
 Manage the running service with `onlyloops feishu status`, `onlyloops feishu logs -f`, `onlyloops feishu restart`, and `onlyloops feishu stop`. For programmatic embedding (`FeishuSessionBridge` / `connectBot`), see the [Docs](https://onlyloops.github.io/onlyloops/docs.html).
 

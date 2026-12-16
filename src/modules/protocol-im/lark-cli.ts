@@ -102,6 +102,11 @@ export class LarkCliMessenger implements FeishuMessenger {
     if (result.ok === false) throw new Error("Feishu GET failed");
     return result.data?.data ?? result.data ?? result;
   }
+  listBotChats(limit: number, cursor?: string) {
+    return this.get("/open-apis/im/v1/chats", {
+      sort_type: "ByActiveTimeDesc", page_size: limit, page_token: cursor,
+    });
+  }
   private async readMessage(messageId: string, signal?: AbortSignal) {
     const data = await this.get(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`, { card_msg_content_type: "user_card_content" }, signal);
     return data.items?.[0];

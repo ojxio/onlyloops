@@ -721,8 +721,9 @@ export class FeishuSessionBridge {
       if (s && chat !== undefined && chat !== s.chatId) return toast("error", "Wrong chat");
       if (s && this.wiringCtrl && s.chatType !== "p2p") {
         const binding = this.wiringCtrl.getBinding(s.chatId);
-        if (!binding?.wired) return toast("error", "Chat is not wired");
-        if (!this.wiringCtrl.isAuthorized(binding, action.actorId)) return toast("error", "Not authorized in this chat");
+        const ownerChat = !binding && this.options.wiring?.allowOwnerChats && this.wiringCtrl.isOwner(action.actorId);
+        if (!binding?.wired && !ownerChat) return toast("error", "Chat is not wired");
+        if (binding && !this.wiringCtrl.isAuthorized(binding, action.actorId)) return toast("error", "Not authorized in this chat");
       }
       if (action.kind === "import_provider") {
         if (!this.options.onImportProvider || (action.sessionId && !s?.offered.delete(action.providerId))) return toast("error", "Provider unavailable");

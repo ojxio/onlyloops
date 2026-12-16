@@ -22,6 +22,19 @@ export function servicePaths(profile: string, platform = process.platform, home 
   return { mac, profile, name, file, log };
 }
 
+export function hasMultipleServices(platform = process.platform, home = homedir()) {
+  if (platform !== "linux" && platform !== "darwin") return false;
+  const mac = platform === "darwin";
+  const dir = path.join(home, mac ? "Library/LaunchAgents" : ".config/systemd/user");
+  const pattern = mac ? /^com\.onlyloops\.feishu\..+\.plist$/ : /^onlyloops-feishu-.+\.service$/;
+  try {
+    return readdirSync(dir).filter(name => pattern.test(name)).length > 1;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 type Service = ReturnType<typeof servicePaths>;
 
 function xml(value: string) {

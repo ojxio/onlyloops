@@ -21,6 +21,8 @@ const groups: Record<string, [string, string][]> = {
   ],
   "Feishu": [
     ["feishu up --app-id cli_...", "Start a keyless bot"],
+    ["feishu groups [--query NAME]", "Browse a page of recent groups"],
+    ["feishu setup-card --chat GROUP", "Send an owner-confirmed group configuration form"],
     ["feishu profile", "List bot profiles and the saved selection"],
     ["feishu auth", "Authorize or verify a Feishu bot profile"],
     ["feishu up", "Set up and start a background Feishu bot"],
@@ -107,7 +109,15 @@ Keyless setup
 
 Profile setup
   Run onlyloops feishu up (background) or start (foreground) in a terminal.
-  Follow setup, DM the bot the printed code, then choose access. No IDs or chats.json needed.
+  Choose access, then send the printed code to the bot in a private chat.
+
+Groups and access
+  groups [--query NAME] [--limit N] [--cursor TOKEN]  Search one recent page (1-100, default 10)
+  setup-card --chat ID_OR_NAME       Send a setup form, repeat for up to five groups
+  up --setup-card ID_OR_NAME        Post after service startup (up to five groups)
+  up --pair [--pair-scope dm|all]   Pair via private chat (default dm, all for setup cards)
+  up --owner <ou_...>               Allow this operator to configure groups with cards or /wire
+  --json                            NDJSON for up, groups, setup-card, status and doctor
 
 Commands
   ids                               Find your open_id and a private or group chat_id without granting access

@@ -11,7 +11,8 @@ export const consoleSteps = [
 type Match = { user: string; chat: string; type: "p2p" | "group" };
 
 export function discoverIds(profile: string, details: BotDetails, mode: "pair" | "ids",
-  spawn?: LarkCliEventOptions["spawn"], signals: NodeJS.EventEmitter = process, subscribe?: LarkCliEventOptions["subscribe"]) {
+  spawn?: LarkCliEventOptions["spawn"], signals: NodeJS.EventEmitter = process, subscribe?: LarkCliEventOptions["subscribe"],
+  onReady?: (code: string) => void) {
   const code = `onlyloops-${randomBytes(8).toString("hex")}`;
   const { botIds } = details;
   const self = new Set(botIds);
@@ -23,6 +24,7 @@ export function discoverIds(profile: string, details: BotDetails, mode: "pair" |
       listening = true;
       clearTimeout(timer);
       timer = setTimeout(() => finish(new Error(`No matching message in 5 minutes. ${hint}`)), 300_000);
+      if (onReady) return onReady(code);
       console.error(`Profile ${profile}: open the bot's private chat.`);
       if (details.chatUrl) console.error(details.chatUrl);
       if (details.name) console.error(`Search for "${details.name}" in Feishu.`);
@@ -61,7 +63,7 @@ export function discoverIds(profile: string, details: BotDetails, mode: "pair" |
     signals.once("SIGINT", cancel);
     signals.once("SIGTERM", cancel);
     try {
-      console.error("Connecting to Feishu. Wait for the code before sending a message.");
+      if (!onReady) console.error("Connecting to Feishu. Wait for the code before sending a message.");
       source.start({ handleMessage() {}, handleCardCallback() {} });
     } catch { finish(new Error(`Cannot start Feishu listener. ${hint}`)); }
   });

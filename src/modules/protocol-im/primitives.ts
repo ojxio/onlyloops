@@ -76,6 +76,7 @@ export type IMCallbackAction = (
   | {
       kind: "wire_submit" | "wire_save" | "wire_unwire" | "wire_dismiss";
       chatId: string;
+      publicSetup?: boolean;
       originMessageId?: string;
       cardMessageId?: string;
       form?: Record<string, unknown>;

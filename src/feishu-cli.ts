@@ -1,11 +1,14 @@
+import { listenerCheck, listenerFailure } from "./feishu-diagnostics.js";
+import { groupPage, resolveGroups, sendSetupCards, chooseGroups } from "./feishu-groups.js";
+import { CliError, emitResult, reportFailure } from "./ui/result.js";
 import { loadBotProvider, type BotProvider } from "./feishu-bot-provider.js";
 import { consoleSteps, discoverIds, showIds } from "./feishu-pairing.js";
 import { environmentProfile, currentProfile, manageProfiles } from "./feishu-profile.js";
 import { getBotDetails, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
 export { checkBot } from "./feishu-auth.js";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import { manageService, servicePaths, showLogs } from "./feishu-service.js";
+import { hasMultipleServices, manageService, servicePaths, showLogs } from "./feishu-service.js";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
@@ -25,6 +28,9 @@ export const profileHelp = `Usage:
 
 export function parseFeishuArgs(args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    json: { type: "boolean" }, query: { type: "string" }, limit: { type: "string" }, cursor: { type: "string" },
+    chat: { type: "string", multiple: true }, "setup-card": { type: "string", multiple: true },
+    owner: { type: "string" }, pair: { type: "boolean" }, "pair-scope": { type: "string" },
     help: { type: "boolean", short: "h" }, profile: { type: "string" },
     follow: { type: "boolean", short: "f" }, lines: { type: "string", short: "n" },
     cwd: { type: "string" }, model: { type: "string", short: "m" },
@@ -38,7 +44,7 @@ export function parseFeishuArgs(args: string[]) {
     if ([value].flat().some(v => typeof v === "string" && !v.trim())) throw new Error(`Empty --${key}`);
   }
   const [command = "", action, target] = positionals;
-  const commands = ["profile", "auth", "ids", "start", "doctor", "up", "install", "status", "logs", "restart", "stop", "uninstall"];
+  const commands = ["groups", "setup-card", "profile", "auth", "ids", "start", "doctor", "up", "install", "status", "logs", "restart", "stop", "uninstall"];
   if (command === "profile" && !values.help) {
     const valid = positionals.length === 1 || (action === "list" && positionals.length === 2) ||
       (action === "use" && positionals.length === 3 && target?.trim());
@@ -46,14 +52,26 @@ export function parseFeishuArgs(args: string[]) {
   } else if (!values.help && (positionals.length !== 1 || !commands.includes(command))) {
     throw new Error(`Usage: onlyloops feishu ${commands.join("|")} [options]`);
   }
+  if (values.json && !["up", "groups", "setup-card", "doctor", "status"].includes(command)) throw new Error("Unsupported --json command");
+  if ((values.query || values.limit || values.cursor) && command !== "groups") throw new Error("Search options require groups");
+  if (values.limit && (!/^\d+$/.test(values.limit) || +values.limit < 1 || +values.limit > 100)) throw new Error("Expected --limit 1..100");
+  if (values.chat && command !== "setup-card") throw new Error("--chat requires setup-card");
+  if (command === "setup-card" && !values.chat && !values.help) throw new Error("Expected --chat <ID or name>");
+  if (values["setup-card"] && command !== "up") throw new Error("--setup-card requires up");
+  if ((values.chat ?? values["setup-card"] ?? []).length > 5) throw new Error("Select at most five groups");
+  if (values.owner && (!["start", "up"].includes(command) || !/^ou_[\w-]+$/.test(values.owner))) throw new Error("Expected --owner ou_... with up or start");
+  if ((values.pair || values.owner || values["setup-card"]) && (values["allow-user"] || values["allow-chat"])) throw new Error("Pairing and setup cards require owner access instead of explicit filters");
+  if (values.pair && (values.owner || command !== "up")) throw new Error("Use --pair with up and no --owner");
+  if (values["pair-scope"] && (!values.pair || !["dm", "all"].includes(values["pair-scope"]) ||
+      (values["pair-scope"] === "dm" && values["setup-card"]))) throw new Error("Choose --pair --pair-scope all or dm");
   if (values.lines && !/^\d+$/.test(values.lines)) throw new Error("Expected -n <non-negative line count>");
   if (command !== "logs" && (values.follow || values.lines)) throw new Error("-n and -f require logs");
   if (!["start", "up", "install", "doctor"].includes(command) && !values.help &&
-      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider"].includes(key))) {
+      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "json"].includes(key))) {
     throw new Error("Change startup options with onlyloops feishu up");
   }
   const appId = values["app-id"];
-  const usesBot = ["auth", "doctor", "ids", "start", "up", "install"].includes(command);
+  const usesBot = ["groups", "setup-card", "auth", "doctor", "ids", "start", "up", "install"].includes(command);
   if (appId && !values.help) {
     if (!/^cli_[a-fA-F0-9]{16}$/.test(appId)) throw new Error("Expected --app-id cli_<16 hex digits>");
     if (values.profile) throw new Error("Choose either --app-id or --profile");
@@ -86,10 +104,12 @@ export function chatPolicy(options: Options, store: ChatBindingStore) {
   const chats = options["allow-chat"], users = options["allow-user"];
   const explicit = Boolean(chats || users);
   return {
-    wiring: explicit ? undefined : { store, ownerIds: [] },
+    wiring: explicit ? undefined : { store, ownerIds: options.owner ? [options.owner] : [],
+      allowOwnerChats: !!options.owner, defaultCwd: options.cwd },
     authorize(chat: string, actor: string) {
       if (!chat.trim() || !actor.trim()) return false;
       if (explicit) return (!chats || chats.includes(chat)) && (!users || users.includes(actor));
+      if (options.owner === actor) return true;
       const binding = store.get(chat);
       return !!binding?.wired && (!binding.collaborators.length || binding.collaborators.includes(actor));
     },
@@ -156,23 +176,82 @@ async function doctor(profile: string, interactive: boolean, bot?: BotProvider) 
   return details;
 }
 
-export function startArgs(opts: Options) {
+function runtimeArgs(opts: Options) {
   const args: string[] = [];
-  for (const key of ["app-id", "bot-provider", "cwd", "model", "sandbox", "sessions-dir", "chats-file", "mentions-file", "allow-chat", "allow-user"] as const) {
-    for (const value of [opts[key]].flat()) if (value) args.push(`--${key}=${value}`);
+  for (const key of ["cwd", "model", "sandbox"] as const) {
+    if (opts[key]) args.push(`--${key}=${opts[key]}`);
   }
   if (opts["no-net"]) args.push("--no-net");
   if (opts["no-native-cot"]) args.push("--no-native-cot");
   return args;
 }
 
+export function startArgs(opts: Options) {
+  const args = runtimeArgs(opts);
+  for (const key of ["owner", "app-id", "bot-provider", "sessions-dir", "chats-file", "mentions-file", "allow-chat", "allow-user"] as const) {
+    for (const value of [opts[key]].flat()) if (value) args.push(`--${key}=${value}`);
+  }
+  return args;
+}
+
+const lastAppFile = () => path.join(resolveOnlyloopsHome(), "feishu", "last-app-id");
+
+function savedAppId() {
+  try {
+    const settings = JSON.parse(readFileSync(path.join(resolveOnlyloopsHome(), "settings.json"), "utf8"));
+    if (typeof settings.feishu?.appId === "string") return settings.feishu.appId;
+  } catch { /* No user setting. */ }
+  try { return readFileSync(lastAppFile(), "utf8").trim(); } catch { return undefined; }
+}
+
+function shellArg(value: string) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function profileRetry(opts: Options) {
+  return ["onlyloops feishu up --profile default", ...runtimeArgs(opts).map(shellArg)].join(" ");
+}
+
 export async function feishuCommand(args: string[]) {
-  const opts = parseFeishuArgs(args);
+  const json = args.includes("--json");
+  let opts: Options;
+  try { opts = parseFeishuArgs(args); }
+  catch (error) {
+    if (!json) throw error;
+    const message = error instanceof Error ? error.message : "Invalid arguments";
+    return reportFailure("onlyloops feishu", new CliError("usage_error", 2, [{ message }], ["onlyloops feishu --help"]), true);
+  }
+  try { await dispatchFeishu(opts, args); }
+  catch (error) {
+    if (!json && !(error instanceof CliError)) throw error;
+    const failure = error instanceof CliError ? error : new CliError("feishu_failed", 1,
+      [{ message: "Check the selected bot, service and Feishu API permissions." }], ["onlyloops feishu doctor"]);
+    reportFailure(`onlyloops feishu ${opts.command}`, failure, json);
+  }
+}
+
+async function dispatchFeishu(opts: Options, args: string[]) {
   if (opts.help && opts.command === "profile") return console.log(profileHelp);
   if (opts.help) { printSubcommandHelp("feishu"); return; }
-  if (!opts["bot-provider"] && !opts["app-id"]) includeLocalCli();
   const { command } = opts;
-  const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY);
+  const interactive = !opts.json && Boolean(process.stdin.isTTY && process.stderr.isTTY);
+  const serviceCommand = ["status", "restart", "logs", "stop", "uninstall"].includes(command);
+  if (serviceCommand && !opts.profile && hasMultipleServices()) {
+    throw new CliError("feishu_service_ambiguous", 3, [
+      { message: "Multiple Feishu services installed. Select one with --app-id or --profile." },
+    ], ["onlyloops feishu --help"]);
+  }
+  if ((serviceCommand || ["up", "groups", "setup-card", "doctor"].includes(command)) && !opts.profile) {
+    let id = savedAppId();
+    if (!id && opts.json && command === "up") {
+      throw new CliError("feishu_keyless_unavailable", 4, [{ message: "Select a keyless App ID or a saved profile." }],
+        ["onlyloops feishu --help", `${profileRetry(opts)} --json`]);
+    }
+    if (!id && interactive && command === "up") id = await prompt("Keyless bot App ID (Enter for lark-cli profile): ");
+    if (id && /^cli_[a-fA-F0-9]{16}$/.test(id)) opts = parseFeishuArgs([...args, "--app-id", id]);
+    else if (id) throw new CliError("usage_error", 2, [{ message: "Expected App ID cli_<16 hex digits>." }], ["onlyloops feishu --help"]);
+  }
+  if (!opts["bot-provider"] && !opts["app-id"]) includeLocalCli();
   if (command === "profile") {
     await manageProfiles(opts.target, interactive ? prompt : undefined);
     if (args.length === 1 && interactive) console.log(profileHelp);
@@ -181,17 +260,61 @@ export async function feishuCommand(args: string[]) {
   const setup = interactive && ["auth", "up", "install", "start"].includes(command);
   const profile = opts.profile ?? await withCli(currentProfile, setup ? prompt : undefined);
   const provider = opts["bot-provider"];
-  if (provider && !existsSync(provider)) {
-    throw new Error(`Missing Feishu provider at ${provider}. Install a trusted identity module or specify --bot-provider <file>.`);
+  let bot: BotProvider | undefined;
+  if (provider) {
+    try {
+      if (!existsSync(provider)) throw new Error(`Missing Feishu provider at ${provider}. Install a trusted identity module or specify --bot-provider <file>.`);
+      bot = await loadBotProvider(provider, profile, opts["app-id"]);
+    } catch (error) {
+      if (!opts["app-id"] || (!opts.json && command !== "up")) throw error;
+      if (interactive) {
+        const fallback = await prompt("Keyless identity unavailable. Enter an existing or new lark-cli profile (Enter cancels): ");
+        if (fallback) {
+          // Never carry app-scoped access grants to a different identity.
+          const retry = ["up", `--profile=${fallback}`, ...runtimeArgs(opts)];
+          return dispatchFeishu(parseFeishuArgs(retry), retry);
+        }
+      }
+      throw new CliError("feishu_keyless_unavailable", 4, [{ message: "Check the trusted identity module and selected App ID." }],
+        ["onlyloops feishu profile", profileRetry(opts)]);
+    }
   }
-  const bot = provider ? await loadBotProvider(provider, profile, opts["app-id"]) : undefined;
   try { await runFeishu(opts, profile, interactive, setup, bot); }
-  finally { await bot?.close(); }
+  finally {
+    // A cleanup error must not append a second final result to stdout.
+    try { await bot?.close(); } catch { console.error("Feishu bot provider cleanup failed."); }
+  }
 }
 
 async function runFeishu(options: Options, profile: string, interactive: boolean, setup: boolean, bot?: BotProvider) {
   const opts = { ...options };
   const { command, model } = opts;
+  const json = !!opts.json;
+  const selector = opts["app-id"] ? `--app-id ${opts["app-id"]}` : `--profile ${shellArg(profile)}`;
+  const identity = selector + (opts["bot-provider"] ? ` --bot-provider ${shellArg(opts["bot-provider"])}` : "");
+  const messenger = new LarkCliMessenger(bot ? { appId: bot.appId, runner: bot.runner } : { profile });
+  const search = `onlyloops feishu groups ${identity} --json`;
+  if (command === "groups") {
+    const limit = Number(opts.limit ?? 10);
+    const page = await groupPage(messenger, opts.query, limit, opts.cursor);
+    const next = page.next_cursor ? [`${search} --limit ${limit}${opts.query ? ` --query ${shellArg(opts.query)}` : ""} --cursor ${shellArg(page.next_cursor)}`] : [];
+    if (json) return emitResult("onlyloops feishu groups", { code: "groups_found", data: page, next });
+    for (const item of page.items) console.log(item.name.replace(/[\p{Cc}\p{Cf}]/gu, " "));
+    if (!page.items.length) console.log("No matches on this page.");
+    if (next.length) console.log(`Next: ${next[0]}`);
+    return;
+  }
+  if (command === "setup-card") {
+    const ids = await resolveGroups(messenger, opts.chat!, search);
+    await sendSetupCards(messenger, ids, json);
+    if (json) emitResult("onlyloops feishu setup-card", { code: "setup_cards_sent", data: { count: ids.length } });
+    return;
+  }
+  if (command === "doctor" && json) {
+    const details = bot?.details ?? await setupBot(profile);
+    const listener = await listenerCheck(profile, selector);
+    return emitResult("onlyloops feishu doctor", { code: "ready", data: { name: details.name, event_delivery: "unverified", listener } });
+  }
   if (command === "doctor" || command === "auth") {
     const details = await doctor(profile, setup, bot);
     if (details.name) console.log(`Bot: ${details.name}`);
@@ -214,30 +337,72 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   if (service) {
     if (command === "logs") return showLogs(service, opts.lines, opts.follow);
     if (command !== "up" && command !== "install") {
-      console.log(await manageService(service, command));
+      const status = await manageService(service, command);
+      if (json) return emitResult("onlyloops feishu status", { code: "service_status", data: { status } });
+      console.log(status);
       if (command === "status" && existsSync(service.log)) showLogs(service, "10");
       return;
     }
   }
   const store = new ChatBindingStore({ filePath: opts["chats-file"] });
-  const needsPairing = !opts["allow-user"] && !opts["allow-chat"] && !store.list().some(b => b.wired);
-  if (needsPairing && !interactive) {
+  const needsPairing = !opts.owner && !opts["allow-user"] && !opts["allow-chat"] &&
+    (opts.pair || opts["setup-card"] || !store.list().some(b => b.wired));
+  if (needsPairing && !interactive && !opts.pair) {
+    if (json) {
+      const base = `onlyloops feishu up ${identity} --json`;
+      const access_options = [
+        { id: "all_chats", recommended: true, summary: "Only you in DMs and groups where you mention the bot", command: `${base} --pair --pair-scope all` },
+        { id: "send_setup_card", summary: "Pair as owner and send a setup card", command: `${base} --pair --pair-scope all --setup-card oc_GROUP` },
+        { id: "allow_chat", summary: "All members in the chosen group", command: `${base} --allow-chat oc_GROUP` },
+        { id: "pair", summary: "Only the paired private chat", command: `${base} --pair --pair-scope dm` },
+      ];
+      return emitResult("onlyloops feishu up", { exit: 3, code: "feishu_access_required", data: { access_options },
+        humanAction: "Choose access and pair the operator by DM.", next: [access_options[0]!.command, search, access_options[3]!.command] });
+    }
     throw new Error(`No wired chats in ${store.path}. Run onlyloops feishu ${command} in a terminal to pair, or use onlyloops feishu ids with the same profile to find --allow-user ou_... and --allow-chat oc_... values.`);
   }
-  const details = service || needsPairing ? await doctor(profile, interactive, bot) : bot?.details ?? getBotDetails(profile);
+  const details = json ? bot?.details ?? await setupBot(profile) :
+    service || needsPairing ? await doctor(profile, interactive, bot) : bot?.details ?? getBotDetails(profile);
   const providers = discoverLocalProviders();
-  if (!providers.length) throw new Error("No providers configured. Run onlyloops login first.");
+  if (!providers.length) throw new CliError("provider_required", 3, [{ message: "No providers configured. Run onlyloops login first." }], ["onlyloops init"]);
+  let ids = await resolveGroups(messenger, opts["setup-card"] ?? [], search);
   if (needsPairing) {
-    const match = await discoverIds(profile, details, "pair", undefined, process, bot?.subscribe);
-    showIds(match);
-    const scope = await prompt("Allow only this sender? [1] This private chat only  [2] All chats including groups  [Enter] Cancel: ");
-    if (scope !== "1" && scope !== "2") throw new Error("Feishu pairing cancelled. No access granted.");
-    opts["allow-user"] = [match.user];
-    if (scope === "1") opts["allow-chat"] = [match.chat];
+    let scope = opts["pair-scope"] ?? (ids.length ? "all" : "dm");
+    if (interactive && !opts.pair && !ids.length) {
+      const choice = await prompt("[1] All chats (default)  [2] All chats + setup cards  [3] Private chat only  [4] Cancel: ");
+      if (!["", "1", "2", "3"].includes(choice)) throw new Error("Feishu pairing cancelled. No access granted.");
+      scope = choice === "3" ? "dm" : "all";
+      if (choice === "2") {
+        ids = await chooseGroups(messenger, prompt);
+        if (!ids.length) throw new Error("Feishu pairing cancelled. No access granted.");
+      }
+    }
+    const match = await discoverIds(profile, details, "pair", undefined, process, bot?.subscribe,
+      json ? code => console.log(JSON.stringify({ event: "pairing_ready", code, bot_dm_url: details.chatUrl, expires_in_sec: 300 })) : undefined)
+      .catch(async error => {
+        if (error instanceof Error && /listener/i.test(error.message)) throw await listenerFailure(profile, selector, identity);
+        if (error instanceof Error && /No matching message/.test(error.message)) {
+          throw new CliError("feishu_pairing_required", 3, [{ message: "Pairing timed out." }], [`onlyloops feishu up ${identity} --pair --pair-scope ${scope}`]);
+        }
+        throw error;
+      });
+    if (json) console.log(JSON.stringify({ event: "paired", scope }));
+    if (scope === "dm") {
+      opts["allow-user"] = [match.user];
+      opts["allow-chat"] = [match.chat];
+    } else opts.owner = match.user;
   }
   const { authorize, wiring } = chatPolicy(opts, store);
   if (service) {
-    console.log(await manageService(service, command, startArgs(opts)));
+    const status = await manageService(service, command, startArgs(opts));
+    if (json) console.log(JSON.stringify({ event: "service_start_requested", profile }));
+    if (opts["app-id"]) {
+      mkdirSync(path.dirname(lastAppFile()), { recursive: true });
+      writeFileSync(lastAppFile(), opts["app-id"], { mode: 0o600 });
+    }
+    if (!json) console.log(status);
+    await sendSetupCards(messenger, ids, json);
+    if (json) emitResult("onlyloops feishu up", { code: "service_started", data: { status, cards_sent: ids.length }, next: [`onlyloops feishu status ${selector} --json`] });
     return;
   }
   const root = path.resolve(opts["sessions-dir"] ?? path.join(resolveOnlyloopsHome(), "sessions"));
