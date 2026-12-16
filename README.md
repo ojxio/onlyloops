@@ -171,6 +171,34 @@ For a missing profile, `auth` opens the native setup menu to create an app or co
 
 Manage the running service with `onlyloops feishu status`, `onlyloops feishu logs -f`, `onlyloops feishu restart`, and `onlyloops feishu stop`. For programmatic embedding (`FeishuSessionBridge` / `connectBot`), see the [Docs](https://onlyloops.github.io/onlyloops/docs.html).
 
+#### Keyless self-built bots
+
+With a trusted identity provider installed, use the public app ID to select your bot. This bypasses the saved `lark-cli` profile. `doctor` checks the bot API, `ids` listens for a pairing message without granting access, and `up` pairs and starts a user service.
+
+```bash
+onlyloops feishu doctor --app-id "$APP_ID"
+onlyloops feishu ids --app-id "$APP_ID"
+onlyloops feishu up --app-id "$APP_ID"
+onlyloops feishu status --app-id "$APP_ID"
+onlyloops feishu stop --app-id "$APP_ID"
+```
+
+Use `--app-id` in place of `--profile` for `auth`, `start`, `install` and service management too. The app ID names the service. Default chat bindings and sessions are isolated under `$ONLYLOOPS_HOME/feishu/<app-id>/` (home defaults to `~/.onlyloops`). The service saves the absolute provider path and needs access to the same authorized identity on restart.
+
+**Provider setup.** Install a trusted ESM module at `~/.onlyloops/feishu/provider.mjs` or select one with `--bot-provider <file>`. It runs as the host user, so keep it outside agent-writable workspaces. Install `@larksuiteoapi/node-sdk` (tested with 1.77.0) and your identity SDK alongside the module. Its default export receives the app ID, or the profile name when using `--profile` with an explicit provider.
+
+```js
+import * as sdk from "@larksuiteoapi/node-sdk";
+import { resolveBotIdentity } from "./identity.mjs";
+
+export default async function bot(profile) {
+  const { appId, clientAssertionProvider } = await resolveBotIdentity(profile);
+  return { sdk, appId, clientAssertionProvider };
+}
+```
+
+`resolveBotIdentity` selects a self-built app bound to the authenticated user or workload. For user federation, use the signed-in account and a matching user runtime identity. Do not configure a service identity or pass personal login tokens as bot tokens. Its provider implements the SDK's `retrieveToken(audience)` and optionally `close()`. For custom deployments supply both `domain` and `oauthBaseUrl` as trusted HTTPS origins. The SDK handles the OAuth exchange and WebSocket handshake. OnlyLoops does not save assertions or fall back to a CLI identity.
+
 ### 3. Self-Evolving Extensions & Hot Reload
 
 Ask OnlyLoops to add a capability or write an extension under `~/.onlyloops/extensions/`, then run `/reload` to activate it live without restarting. On the Feishu host (`scripts/feishu-host/`), turn-boundary hot reload stages versioned releases and swaps modules between turns with zero disconnect and automatic rollback.

@@ -33,7 +33,8 @@ function quoted(value: string) { return JSON.stringify(specifiers(value)); }
 
 export function renderService(service: Service, args: string[], cwd = process.cwd(), env = process.env) {
   const { name, log, mac } = service;
-  const argv = [process.execPath, path.resolve(process.argv[1]!), "feishu", "start", `--profile=${service.profile}`, ...args];
+  const profileArgs = args.some(arg => arg.startsWith("--app-id=")) ? [] : [`--profile=${service.profile}`];
+  const argv = [process.execPath, path.resolve(process.argv[1]!), "feishu", "start", ...profileArgs, ...args];
   const vars = { PATH: env.PATH || "/usr/local/bin:/usr/bin:/bin",
     ...(env.ONLYLOOPS_HOME ? { ONLYLOOPS_HOME: env.ONLYLOOPS_HOME } : {}) };
   if ([...argv, cwd, log, ...Object.values(vars)].some(v => /[\x00-\x1f]/.test(v))) throw new Error("Control characters in service settings");

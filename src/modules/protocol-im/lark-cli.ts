@@ -260,7 +260,14 @@ export interface LarkCliEventHandlers {
   handleMessage(message: AdmittedMessage): unknown;
   handleCardCallback(payload: unknown): unknown;
 }
+export type FeishuSubscription = (callbacks: {
+  ready(): void;
+  event(key: "im.message.receive_v1" | "card.action.trigger", payload: unknown): void;
+  disconnected(): void;
+}) => () => void;
+
 export interface LarkCliEventOptions {
+  subscribe?: FeishuSubscription;
   messagesOnly?: boolean;
   profile?: string;
   botIds?: string[];
@@ -278,14 +285,91 @@ export interface LarkCliEventOptions {
 export class LarkCliEventSource {
   private readonly inbox = new FeishuInbox();
   private readonly cardEvents = new Set<string>();
+  private unsubscribe?: () => void;
   private readonly consumers = new Map<ChildProcessWithoutNullStreams, () => void>();
   constructor(private readonly options: LarkCliEventOptions) {}
   start(handlers: LarkCliEventHandlers, inbox = this.inbox) {
-    if (this.consumers.size) return;
+    if (this.consumers.size || this.unsubscribe) return;
     const botIds = new Set(this.options.botIds ?? []);
     const report = this.options.onError ?? console.error;
+    const receive = (key: string, line: string) => {
+      try {
+        const payload = JSON.parse(line);
+        const raw = payload.event ?? payload;
+        const event = raw.message ? { ...raw.message, sender: raw.sender, sender_type: raw.sender?.sender_type } : raw;
+        if (key === "card.action.trigger" && event?.context) {
+          event.chat_id ??= event.context.open_chat_id;
+          event.open_message_id ??= event.context.open_message_id;
+        }
+        if (event && typeof event === "object") {
+          try { this.options.onEvent?.(key, event as Record<string, unknown>); } catch (err) { report(err); }
+        }
+        if (key === "im.message.receive_v1" && inbox.seenMessage(event.chat_id, event.message_id)) return;
+        const parsed = key === "im.message.receive_v1" ? parseFeishuInboundEvent(event, botIds) : undefined;
+        const peer = parsed?.peerMessage;
+        if (peer && this.options.onPeerMessage && this.options.shouldCapturePeer?.(peer)) {
+          if (inbox.claim(peer)) Promise.resolve(this.options.onPeerMessage(peer)).catch(report);
+          return;
+        }
+        const actor =
+          key === "card.action.trigger"
+            ? (event.operator_id ?? event.operator?.open_id)
+            : (parsed?.senderId ?? event.sender_id ?? event.sender?.id ?? event.sender?.sender_id?.open_id ?? event.sender?.sender_id?.app_id);
+        if (typeof event.chat_id !== "string" || typeof actor !== "string" || !this.options.authorize(event.chat_id, actor)) return;
+        let handled: unknown;
+        if (key === "card.action.trigger") {
+          const rawAction = event.action && typeof event.action === "object" ? (event.action as Record<string, unknown>) : {};
+          const rawVal = event.action_value ?? rawAction.value;
+          const value = typeof rawVal === "string" ? JSON.parse(rawVal) : rawVal;
+          const rawForm = event.form_value ?? rawAction.form_value;
+          const formValue =
+            typeof rawForm === "string"
+              ? (rawForm.trim() ? JSON.parse(rawForm) : undefined)
+              : rawForm;
+          if (typeof event.event_id === "string" && event.event_id) {
+            if (this.cardEvents.has(event.event_id)) return;
+            addBounded(this.cardEvents, event.event_id, 1024);
+          }
+          handled = handlers.handleCardCallback({
+            ...event,
+            action: { ...rawAction, value, ...(formValue ? { form_value: formValue } : {}) },
+            operator: { open_id: actor },
+          });
+        } else if (parsed && (event.content !== undefined || event.body?.content !== undefined)) {
+          const message = fromParsedEvent(parsed, botIds);
+          if (!message) return;
+          const result = inbox.admit(message);
+          if (result.status === "ignored") return;
+          handled = handlers.handleMessage(result.message);
+        }
+        Promise.resolve(handled).catch(report);
+      } catch (error) { report(error); }
+    };
+    const keys = ["im.message.receive_v1", "card.action.trigger"];
+    if (this.options.subscribe) {
+      let active = true;
+      let close: (() => void) | undefined;
+      this.unsubscribe = () => { active = false; close?.(); };
+      try {
+        close = this.options.subscribe({
+          ready: () => {
+            for (const key of keys) if (active && (!this.options.messagesOnly || key === keys[0])) this.options.onReady?.(key, "");
+          },
+          event: (key, payload) => {
+            if (active && keys.includes(key) && (!this.options.messagesOnly || key === keys[0])) receive(key, JSON.stringify(payload));
+          },
+          disconnected: () => {
+            if (!active) return;
+            this.stop();
+            this.options.onExit?.("subscription", null, null);
+          },
+        });
+        if (!active) close();
+      } catch (error) { this.stop(); throw error; }
+      return;
+    }
     try {
-      for (const key of ["im.message.receive_v1", "card.action.trigger"]) {
+      for (const key of keys) {
         if (this.options.messagesOnly && key === "card.action.trigger") continue;
         const child = (this.options.spawn ?? spawn)("lark-cli", ["event", "consume", key, "--as", "bot", ...profileArgs(this.options.profile)]);
         const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -314,58 +398,15 @@ export class LarkCliEventSource {
         });
         lines.on("line", line => {
           if (!line.trim() || !this.consumers.has(child)) return;
-          try {
-            const payload = JSON.parse(line);
-            const raw = payload.event ?? payload;
-            const event = raw.message ? { ...raw.message, sender: raw.sender, sender_type: raw.sender?.sender_type } : raw;
-            if (event && typeof event === "object") {
-              try { this.options.onEvent?.(key, event as Record<string, unknown>); } catch (err) { report(err); }
-            }
-            if (key === "im.message.receive_v1" && inbox.seenMessage(event.chat_id, event.message_id)) return;
-            const parsed = key === "im.message.receive_v1" ? parseFeishuInboundEvent(event, botIds) : undefined;
-            const peer = parsed?.peerMessage;
-            if (peer && this.options.onPeerMessage && this.options.shouldCapturePeer?.(peer)) {
-              if (inbox.claim(peer)) Promise.resolve(this.options.onPeerMessage(peer)).catch(report);
-              return;
-            }
-            const actor =
-              key === "card.action.trigger"
-                ? (event.operator_id ?? event.operator?.open_id)
-                : (parsed?.senderId ?? event.sender_id ?? event.sender?.id ?? event.sender?.sender_id?.open_id ?? event.sender?.sender_id?.app_id);
-            if (typeof event.chat_id !== "string" || typeof actor !== "string" || !this.options.authorize(event.chat_id, actor)) return;
-            let handled: unknown;
-            if (key === "card.action.trigger") {
-              const rawAction = event.action && typeof event.action === "object" ? (event.action as Record<string, unknown>) : {};
-              const rawVal = event.action_value ?? rawAction.value;
-              const value = typeof rawVal === "string" ? JSON.parse(rawVal) : rawVal;
-              const rawForm = event.form_value ?? rawAction.form_value;
-              const formValue =
-                typeof rawForm === "string"
-                  ? (rawForm.trim() ? JSON.parse(rawForm) : undefined)
-                  : rawForm;
-              if (typeof event.event_id === "string" && event.event_id) {
-                if (this.cardEvents.has(event.event_id)) return;
-                addBounded(this.cardEvents, event.event_id, 1024);
-              }
-              handled = handlers.handleCardCallback({
-                ...event,
-                action: { ...rawAction, value, ...(formValue ? { form_value: formValue } : {}) },
-                operator: { open_id: actor },
-              });
-            } else if (parsed && (event.content !== undefined || event.body?.content !== undefined)) {
-              const message = fromParsedEvent(parsed, botIds);
-              if (!message) return;
-              const result = inbox.admit(message);
-              if (result.status === "ignored") return;
-              handled = handlers.handleMessage(result.message);
-            }
-            Promise.resolve(handled).catch(report);
-          } catch (error) { report(error); }
+          receive(key, line);
         });
       }
     } catch (error) { this.stop(); throw error; }
   }
   stop() {
+    const close = this.unsubscribe;
+    this.unsubscribe = undefined;
+    close?.();
     for (const [child, close] of this.consumers) { this.consumers.delete(child); close(); }
   }
 }

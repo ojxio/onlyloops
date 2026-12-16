@@ -100,6 +100,8 @@ Options:
   Group sessions can run read_unseen_scope_messages as a standalone Bash command to read unseen history.
 
   --profile <name>                  Override for bot and service commands
+  --app-id <cli_...>                Keyless bot and service selector, instead of --profile
+  --bot-provider <file>             Trusted identity module (default for --app-id is ~/.onlyloops/feishu/provider.mjs)
   Profile priority                  --profile, LARK_CLI_PROFILE, LARKSUITE_CLI_PROFILE,
                                     current lark-cli profile, then default if empty
 

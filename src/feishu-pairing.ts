@@ -11,7 +11,7 @@ export const consoleSteps = [
 type Match = { user: string; chat: string; type: "p2p" | "group" };
 
 export function discoverIds(profile: string, details: BotDetails, mode: "pair" | "ids",
-  spawn?: LarkCliEventOptions["spawn"], signals: NodeJS.EventEmitter = process) {
+  spawn?: LarkCliEventOptions["spawn"], signals: NodeJS.EventEmitter = process, subscribe?: LarkCliEventOptions["subscribe"]) {
   const code = `onlyloops-${randomBytes(8).toString("hex")}`;
   const { botIds } = details;
   const self = new Set(botIds);
@@ -32,7 +32,7 @@ export function discoverIds(profile: string, details: BotDetails, mode: "pair" |
     }
     const source = new LarkCliEventSource({
       onReady: ready,
-      profile, botIds, spawn, messagesOnly: true,
+      profile, botIds, spawn, subscribe, messagesOnly: true,
       // Discovery must never dispatch messages to a session.
       authorize: () => false,
       onEvent(_, event) {

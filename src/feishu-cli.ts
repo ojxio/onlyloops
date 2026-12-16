@@ -1,3 +1,4 @@
+import { loadBotProvider, type BotProvider } from "./feishu-bot-provider.js";
 import { consoleSteps, discoverIds, showIds } from "./feishu-pairing.js";
 import { environmentProfile, currentProfile, manageProfiles } from "./feishu-profile.js";
 import { getBotDetails, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
@@ -11,7 +12,7 @@ import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
-  discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource,
+  discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
   resolveOnlyloopsHome, resolveSessionDir, type LarkCliEventOptions,
 } from "./index.js";
 
@@ -29,6 +30,7 @@ export function parseFeishuArgs(args: string[]) {
     cwd: { type: "string" }, model: { type: "string", short: "m" },
     sandbox: { type: "string", short: "s" }, "no-net": { type: "boolean" },
     "no-native-cot": { type: "boolean" },
+    "app-id": { type: "string" }, "bot-provider": { type: "string" },
     "sessions-dir": { type: "string" }, "chats-file": { type: "string" }, "mentions-file": { type: "string" },
     "allow-chat": { type: "string", multiple: true }, "allow-user": { type: "string", multiple: true },
   } });
@@ -47,15 +49,34 @@ export function parseFeishuArgs(args: string[]) {
   if (values.lines && !/^\d+$/.test(values.lines)) throw new Error("Expected -n <non-negative line count>");
   if (command !== "logs" && (values.follow || values.lines)) throw new Error("-n and -f require logs");
   if (!["start", "up", "install", "doctor"].includes(command) && !values.help &&
-      Object.keys(values).some(key => !["profile", "lines", "follow"].includes(key))) {
+      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider"].includes(key))) {
     throw new Error("Change startup options with onlyloops feishu up");
+  }
+  const appId = values["app-id"];
+  const usesBot = ["auth", "doctor", "ids", "start", "up", "install"].includes(command);
+  if (appId && !values.help) {
+    if (!/^cli_[a-fA-F0-9]{16}$/.test(appId)) throw new Error("Expected --app-id cli_<16 hex digits>");
+    if (values.profile) throw new Error("Choose either --app-id or --profile");
+    if (usesBot) {
+      const dir = path.join(resolveOnlyloopsHome(), "feishu");
+      values["bot-provider"] ??= path.join(dir, "provider.mjs");
+      // A newly connected app must not inherit another bot's collaborators or conversations.
+      values["chats-file"] ??= path.join(dir, appId, "chats.json");
+      values["sessions-dir"] ??= path.join(dir, appId, "sessions");
+    }
+  }
+  if (values["bot-provider"] && !values.help) {
+    if (!usesBot || !(appId || values.profile)) {
+      throw new Error("--bot-provider requires an explicit --app-id or --profile and auth, doctor, ids, start, up or install");
+    }
+    values["bot-provider"] = path.resolve(values["bot-provider"]);
   }
   const sandbox = values.sandbox;
   if (sandbox !== undefined && sandbox !== "off" && sandbox !== "workspace-write" && sandbox !== "read-only") {
     throw new Error("Expected --sandbox off | workspace-write | read-only");
   }
   if (sandbox === "off" && values["no-net"]) throw new Error("--no-net requires a sandbox");
-  const profile = values.profile ?? environmentProfile();
+  const profile = appId ?? values.profile ?? environmentProfile();
   return { ...values, command, profile, sandbox, target } as const;
 }
 
@@ -75,7 +96,7 @@ export function chatPolicy(options: Options, store: ChatBindingStore) {
   };
 }
 
-export function serveFeishu(bridge: FeishuSessionBridge, options: Pick<LarkCliEventOptions, "profile" | "authorize" | "spawn" | "botIds">,
+export function serveFeishu(bridge: FeishuSessionBridge, options: Pick<LarkCliEventOptions, "profile" | "authorize" | "spawn" | "subscribe" | "botIds">,
   signals: NodeJS.EventEmitter = process): Promise<void> {
   let stopped = false;
   let retry: NodeJS.Timeout | undefined;
@@ -96,7 +117,11 @@ export function serveFeishu(bridge: FeishuSessionBridge, options: Pick<LarkCliEv
       }
     },
     onExit: retryLater,
-    onError() { if (!retry && !stopped) console.error("Feishu event error. Run onlyloops feishu doctor with the same profile."); },
+    onError() {
+      if (!retry && !stopped) console.error(options.subscribe
+        ? "Feishu event error. Run onlyloops feishu doctor with the same profile and bot provider."
+        : "Feishu event error. Run onlyloops feishu doctor with the same profile.");
+    },
   });
   function connect() {
     retry = undefined;
@@ -124,8 +149,8 @@ async function prompt(question: string) {
   try { return (await rl.question(question)).trim(); } finally { rl.close(); }
 }
 
-async function doctor(profile: string, interactive: boolean) {
-  const details = await setupBot(profile, interactive ? prompt : undefined);
+async function doctor(profile: string, interactive: boolean, bot?: BotProvider) {
+  const details = bot?.details ?? await setupBot(profile, interactive ? prompt : undefined);
   console.log(`Profile ${profile}: bot API reachable. Event delivery still needs verification.`);
   console.log(consoleSteps);
   return details;
@@ -133,7 +158,7 @@ async function doctor(profile: string, interactive: boolean) {
 
 export function startArgs(opts: Options) {
   const args: string[] = [];
-  for (const key of ["cwd", "model", "sandbox", "sessions-dir", "chats-file", "mentions-file", "allow-chat", "allow-user"] as const) {
+  for (const key of ["app-id", "bot-provider", "cwd", "model", "sandbox", "sessions-dir", "chats-file", "mentions-file", "allow-chat", "allow-user"] as const) {
     for (const value of [opts[key]].flat()) if (value) args.push(`--${key}=${value}`);
   }
   if (opts["no-net"]) args.push("--no-net");
@@ -142,11 +167,11 @@ export function startArgs(opts: Options) {
 }
 
 export async function feishuCommand(args: string[]) {
-  const opts = { ...parseFeishuArgs(args) };
+  const opts = parseFeishuArgs(args);
   if (opts.help && opts.command === "profile") return console.log(profileHelp);
   if (opts.help) { printSubcommandHelp("feishu"); return; }
-  includeLocalCli();
-  const { model, command } = opts;
+  if (!opts["bot-provider"] && !opts["app-id"]) includeLocalCli();
+  const { command } = opts;
   const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY);
   if (command === "profile") {
     await manageProfiles(opts.target, interactive ? prompt : undefined);
@@ -155,15 +180,34 @@ export async function feishuCommand(args: string[]) {
   }
   const setup = interactive && ["auth", "up", "install", "start"].includes(command);
   const profile = opts.profile ?? await withCli(currentProfile, setup ? prompt : undefined);
+  const provider = opts["bot-provider"];
+  if (provider && !existsSync(provider)) {
+    throw new Error(`Missing Feishu provider at ${provider}. Install a trusted identity module or specify --bot-provider <file>.`);
+  }
+  const bot = provider ? await loadBotProvider(provider, profile, opts["app-id"]) : undefined;
+  try { await runFeishu(opts, profile, interactive, setup, bot); }
+  finally { await bot?.close(); }
+}
+
+async function runFeishu(options: Options, profile: string, interactive: boolean, setup: boolean, bot?: BotProvider) {
+  const opts = { ...options };
+  const { command, model } = opts;
   if (command === "doctor" || command === "auth") {
-    const details = await doctor(profile, setup);
+    const details = await doctor(profile, setup, bot);
     if (details.name) console.log(`Bot: ${details.name}`);
     if (details.chatUrl) console.log(`Open bot chat: ${details.chatUrl}`);
+    if (bot) {
+      const id = opts["app-id"];
+      if (id && opts["bot-provider"] === path.join(resolveOnlyloopsHome(), "feishu", "provider.mjs")) {
+        return console.log(`Next: run onlyloops feishu up --app-id ${id} in a terminal to pair.`);
+      }
+      return console.log("Next: run onlyloops feishu up with the same bot options.");
+    }
     console.log(`Next: run onlyloops feishu up --profile '${profile.replaceAll("'", "'\\''")}' in a terminal to pair without IDs, or use start for foreground mode.`);
     return;
   }
   if (command === "ids") {
-    showIds(await discoverIds(profile, getBotDetails(profile), "ids"));
+    showIds(await discoverIds(profile, bot?.details ?? getBotDetails(profile), "ids", undefined, process, bot?.subscribe));
     return;
   }
   const service = command === "start" ? undefined : servicePaths(profile);
@@ -180,11 +224,11 @@ export async function feishuCommand(args: string[]) {
   if (needsPairing && !interactive) {
     throw new Error(`No wired chats in ${store.path}. Run onlyloops feishu ${command} in a terminal to pair, or use onlyloops feishu ids with the same profile to find --allow-user ou_... and --allow-chat oc_... values.`);
   }
-  const details = service || needsPairing ? await doctor(profile, interactive) : getBotDetails(profile);
+  const details = service || needsPairing ? await doctor(profile, interactive, bot) : bot?.details ?? getBotDetails(profile);
   const providers = discoverLocalProviders();
   if (!providers.length) throw new Error("No providers configured. Run onlyloops login first.");
   if (needsPairing) {
-    const match = await discoverIds(profile, details, "pair");
+    const match = await discoverIds(profile, details, "pair", undefined, process, bot?.subscribe);
     showIds(match);
     const scope = await prompt("Allow only this sender? [1] This private chat only  [2] All chats including groups  [Enter] Cancel: ");
     if (scope !== "1" && scope !== "2") throw new Error("Feishu pairing cancelled. No access granted.");
@@ -199,6 +243,7 @@ export async function feishuCommand(args: string[]) {
   const root = path.resolve(opts["sessions-dir"] ?? path.join(resolveOnlyloopsHome(), "sessions"));
   const gate = new ApprovalGate();
   const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
+    messenger: bot && new LarkCliMessenger({ appId: bot.appId, runner: bot.runner }),
     nativeCot: !opts["no-native-cot"],
     mentionsPath: opts["mentions-file"] && path.resolve(opts["mentions-file"]),
     listModels: () => [...new Set(providers.flatMap(p => p.models.map(m => m.id)))],
@@ -220,5 +265,5 @@ export async function feishuCommand(args: string[]) {
       }).kernel;
     },
   });
-  await serveFeishu(bridge, { profile, authorize, botIds: details.botIds });
+  await serveFeishu(bridge, { profile, authorize, subscribe: bot?.subscribe, botIds: details.botIds });
 }
