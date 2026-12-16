@@ -54,7 +54,7 @@ export function buildBashToolSpecs(options?: {
             type: "string",
             description: "Concise active-voice description of what this command does (5-12 words).",
           },
-          yield_time_ms: { type: "integer", minimum: 0, description: "Milliseconds before automatic backgrounding (default 10000). For long polls, exceed the poll duration. Use timeout_s * 1000 to wait until exit or timeout." },
+          yield_s: { type: "integer", minimum: 0, description: "Seconds before automatic backgrounding (default 10). For long polls, exceed the poll duration. Use timeout_s to wait until exit or timeout." },
           timeout_s: { type: "integer", description: "Seconds before killing the process group." },
         },
         required: ["command", "description"],

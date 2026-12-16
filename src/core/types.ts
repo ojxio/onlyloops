@@ -27,7 +27,7 @@ export interface ToolSpec {
 export interface BashToolCall {
   id: string;
   name: "bash";
-  arguments: { command: string; description?: string; timeout_s?: number; yield_time_ms?: number };
+  arguments: { command: string; description?: string; timeout_s?: number; yield_s?: number };
   rawArguments?: string;
 }
 
@@ -129,7 +129,7 @@ export interface BashRunRequest {
   spawnOverride?: { command: string; args: string[]; backend: string };
   signal?: AbortSignal;
   detachSignal?: AbortSignal;
-  yieldTimeMs?: number;
+  yieldSeconds?: number;
   foregroundMs?: number;
   trackAutoJob?: (finished: Promise<void>) => boolean;
   onJobExit?: (id: string, code: number | null, signal: string | null, timedOut: boolean, aborted: boolean) => void;

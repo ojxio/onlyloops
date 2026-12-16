@@ -67,9 +67,9 @@ describe("automatic Bash background jobs", () => {
     const req = request("true");
     const jobs = createDetachedJobsModule(750);
     const ctx = { sessionId: "test", sessionDir: req.cwd, transcriptPath: "", cwd: req.cwd, turn: 1 };
-    for (const [value, expected] of [[0, 0], [60000, 60000], [undefined, 750], [-1, 750], [0.5, 750], ["1", 750], [1e20, 750]]) {
-      const call = parseBashToolCall("c", JSON.stringify({ command: "true", yield_time_ms: value }));
-      const decision = await jobs.beforeBash?.({ ...req, yieldTimeMs: call.arguments.yield_time_ms }, ctx);
+    for (const [value, expected] of [[0, 0], [60, 60_000], [undefined, 750], [-1, 750], [0.5, 750], ["1", 750], [1e13, 750], [1e20, 750]]) {
+      const call = parseBashToolCall("c", JSON.stringify({ command: "true", yield_s: value }));
+      const decision = await jobs.beforeBash?.({ ...req, yieldSeconds: call.arguments.yield_s }, ctx);
       expect(decision?.request?.foregroundMs).toBe(expected);
     }
   });
@@ -83,8 +83,8 @@ describe("automatic Bash background jobs", () => {
         turn++;
         const jobs = listDetachedJobs(cwd);
         const args = turn === 1
-          ? { command: "until test -f resume; do sleep 0.05; done; sleep 0.4; exit 7", yield_time_ms: 0 }
-          : { command: `touch resume && "${process.execPath}" "${path.resolve("dist/cli.js")}" jobs poll ${jobs[0]?.id} --wait 3`, yield_time_ms: 5000 };
+          ? { command: "until test -f resume; do sleep 0.05; done; sleep 0.4; exit 7", yield_s: 0 }
+          : { command: `touch resume && "${process.execPath}" "${path.resolve("dist/cli.js")}" jobs poll ${jobs[0]?.id} --wait 3`, yield_s: 5 };
         if (turn === 2) expect(jobs).toHaveLength(1);
         if (turn === 3) {
           expect(jobs).toHaveLength(1);

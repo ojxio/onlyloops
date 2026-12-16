@@ -229,7 +229,7 @@ export class OnlyLoopsKernel {
 
     let req: BashRunRequest = {
       callId: tc.id, command, description: tc.arguments.description, cwd: this.cwd, sessionDir: this.sessionDir,
-      yieldTimeMs: tc.arguments.yield_time_ms,
+      yieldSeconds: tc.arguments.yield_s,
       timeoutSeconds: tc.arguments.timeout_s ?? this.defaultTimeoutSeconds, maxOutputChars: this.maxOutputChars,
       env: { ...process.env, ONLYLOOPS_SESSION: this.sessionDir }, signal, detachSignal,
       onChunk: (chunk) => this.emit({ type: "tool_delta", sessionId: this.sessionId, turn: this.turn, callId: tc.id, chunk }),
