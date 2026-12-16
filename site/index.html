@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OnlyLoops — Minimal Coding Agent Harness (ACP, CLI, Feishu)</title>
-<meta name="description" content="OnlyLoops is a minimal TypeScript coding agent harness and ACP v1 kernel — ~200-word prompt, one bash tool, editable transcript.json, and 44.5% fewer tokens on Terminal-Bench 2.0.">
+<meta name="description" content="OnlyLoops is a minimal TypeScript coding agent harness and ACP v1 kernel — ~200-word prompt, one bash tool, editable transcript.json, and 44.5% fewer tokens in a 77-task subset of Terminal-Bench 2.0 versus Codex.">
 <meta name="robots" content="index,follow">
 <link rel="canonical" href="https://onlyloops.github.io/onlyloops/">
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
@@ -19,7 +19,7 @@
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="OnlyLoops — Minimal Coding Agent Harness (ACP, CLI, Feishu)">
-<meta name="twitter:description" content="Less harness. Fewer tokens. Minimal TypeScript coding agent harness and ACP v1 kernel with 44.5% fewer tokens on Terminal-Bench 2.0.">
+<meta name="twitter:description" content="Less harness. Fewer tokens. Minimal TypeScript coding agent harness and ACP v1 kernel with 44.5% fewer tokens in a 77-task subset of Terminal-Bench 2.0 versus Codex.">
 <meta name="twitter:image" content="https://onlyloops.github.io/onlyloops/og-card.png">
 <script type="application/ld+json">
 {
@@ -85,7 +85,7 @@ html[data-theme="dark"]{
 }
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
-html[lang^="zh"], html[lang^="zh"] *{font-style:normal !important}
+body,body *{font-style:normal !important}
 html[lang^="zh"] .en{display:none !important}
 html:not([lang^="zh"]) .zh{display:none !important}
 body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--serif);font-size:18px;line-height:1.6;
@@ -152,33 +152,54 @@ html[lang^="zh"] .tri h3{font-weight:500}
 .tri p{margin:0;font-size:15.5px;color:var(--gray);line-height:1.62}
 .tri p code{color:var(--ink)}
 
-/* FIG 01 */
-.ev{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);border-top:1px solid var(--ink);border-bottom:1px solid var(--ink)}
-.ev>div{padding:30px 38px 34px 0}
-.ev>div:nth-child(even){padding-left:38px;padding-right:0;border-left:1px solid var(--hair)}
-.ev>div:nth-child(n+3){border-top:1px solid var(--hair)}
-.ev .duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:30px}
-.ev .duo .bars{margin-top:18px}
-.ev .sub-l{font-family:var(--sans);font-size:12.5px;color:var(--gray);margin:0}
-.ev .lead{font-size:16.5px;line-height:1.6;color:var(--ink);margin:14px 0 22px;max-width:30em}
-.ev .hero-n{font-size:clamp(60px,8vw,96px);line-height:1;letter-spacing:-.035em;color:var(--accent);margin:16px 0 6px}
-.ev .mid-n{font-size:clamp(38px,4.4vw,52px);line-height:1;letter-spacing:-.025em;margin:16px 0 6px}
-.ev .mid-n small{font-size:.44em;color:var(--gray);letter-spacing:0;margin:0 6px}
-.ev .mid-n span{color:var(--gray)}
-.ev .d{font-family:var(--sans);font-size:13px;color:var(--gray);line-height:1.6;margin:0}
-.bars{margin-top:24px;display:grid;gap:11px}
-.bar{display:grid;grid-template-columns:74px minmax(0,1fr) 66px;gap:12px;align-items:center;font-family:var(--sans);font-size:12px;color:var(--gray)}
-.bar .t{height:9px;background:transparent;border-bottom:1px solid var(--hair);position:relative}
-.bar .t::after{content:"";position:absolute;left:0;top:0;bottom:-1px;width:0;background:var(--seg-c);transition:width 1.2s var(--ease)}
-.bar.fl{color:var(--ink)} .bar.fl .t::after{background:var(--accent)}
-.in .bar .t::after{width:var(--w)}
-.bar .r{text-align:right;color:var(--ink)}
-.rule{height:1px;background:var(--hair);margin:22px 0 16px}
-.kv{display:flex;justify-content:space-between;gap:12px;font-family:var(--sans);font-size:12.5px;color:var(--gray);padding:3px 0}
-.kv b{font-weight:400;color:var(--ink)}
-.note{margin:22px 0 0;font-family:var(--sans);font-size:12.5px;line-height:1.7;color:var(--gray);max-width:66em}
+/* Head-to-head comparison */
+.match{display:grid;grid-template-columns:1fr minmax(540px,64%) 1fr;align-items:center;border-block:1px solid var(--ink)}
+.wing{display:grid;justify-items:center;gap:12px;font-size:24px}
+.wing svg,.wing img{display:block;width:68px;height:68px}
+.wing img{padding:8px}
+.stats{width:100%;border-collapse:collapse;table-layout:fixed;border-inline:1px solid var(--hair)}
+.stats tr{position:relative}
+.stats tbody tr:nth-child(odd){background:var(--panel)}
+.stats col{width:35%}
+.stats col:nth-child(2){width:30%}
+.stats td,.stats th{padding:14px 12px 24px;white-space:nowrap}
+.stats td{font-size:21px;line-height:1.3}
+.stats td:last-child{text-align:right}
+.stats th{font:500 14px var(--sans);padding-inline:0}
+.stats small{display:inline-block;vertical-align:middle;margin-left:8px;padding:3px 7px;border-radius:20px;background:var(--accent);color:var(--paper);font:600 12px var(--sans)}
+.stats td:first-child::after{content:"";position:absolute;inset:auto 12px 12px;height:5px;background:linear-gradient(to right,var(--accent) var(--share),var(--seg-c) var(--share))}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.note,.credit{margin:22px 0 0;font:13px/1.7 var(--sans);color:var(--gray)}
+.credit a{color:var(--ink)}
+.tri code{overflow-wrap:anywhere}
+@media(max-width:900px){
+  .match{grid-template-columns:1fr 1fr}
+  .wing{display:flex;gap:6px;font-size:19px;padding:12px 0}
+  .wing:last-child{justify-content:flex-end;flex-direction:row-reverse}
+  .wing svg,.wing img{width:40px;height:40px}
+  .wing img{padding:5px}
+  .stats{grid-area:2/1/3/-1;border:0}
+}
+@media(max-width:600px){
+  .stats td{padding:32px 10px 22px;font-size:19px}
+  .stats th{position:absolute;inset:9px 0 auto;width:auto;padding:0;font-size:13px}
+  .stats td:first-child::after{inset:auto 10px 10px}
+  .stats small{margin-left:5px;font-size:11px}
+  .tools{gap:12px}.brand{font-size:17px;gap:5px}.tbtn{letter-spacing:.06em}
+  .install{display:flex}.install .cmd{font-size:12px;gap:5px;padding:13px 8px;flex:1}.install button{min-width:0;padding:0 10px}
+}
 
-/* FIG 02 */
+/* Setup and command examples */
+.setup{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:22px 0;margin-bottom:36px;border-block:1px solid var(--ink)}
+.setup label{font:14px var(--sans);color:var(--gray);min-width:0}
+.setup select,.setup button{font:16px var(--sans);padding:12px;border:1px solid var(--hair)}
+.setup select{display:block;width:100%;background:var(--panel);color:var(--ink);margin-top:8px}
+.setup pre{grid-column:1/-1;margin:0;font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.setup button{background:var(--ink);color:var(--paper);border:0;padding-inline:24px}
+.setup button:hover,.setup button.done{background:var(--accent)}
+.setup .actions{grid-column:1/-1;display:flex;gap:20px;align-items:center;font:14px var(--sans)}
+@media(max-width:600px){.setup{grid-template-columns:1fr}}
+
 .tabs{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--ink)}
 .tabs button{font-family:var(--mono);font-size:13px;padding:12px 22px 12px 0;margin-right:22px;color:var(--gray);position:relative;transition:color .2s}
 .tabs button .k{font-family:var(--sans);font-size:10.5px;letter-spacing:.14em;margin-right:8px;color:var(--gray)}
@@ -190,7 +211,7 @@ html[lang^="zh"] .tri h3{font-weight:500}
 .tabs .replay::after{display:none}
 .tabs .replay:hover{color:var(--accent)}
 .term{background:var(--panel);border:1px solid var(--hair);border-top:0;padding:28px 32px;min-height:372px;font-family:var(--mono);font-size:13.5px;line-height:1.85;overflow-x:auto}
-.term div{white-space:pre;min-height:1.85em}
+.term div{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.85em}
 .term .c .p{color:var(--accent);margin-right:10px}
 .term .o{color:var(--gray)}
 .term .ok::before{content:"\2713";color:var(--accent);margin-right:10px}
@@ -213,11 +234,9 @@ footer a{color:var(--ink)}
   body{font-size:17px}.wrap{padding:0 20px}
   .hero{padding:56px 0 48px}.hero-bar{margin-top:32px;padding-top:22px;gap:20px}
   .plate{padding:56px 0}
-  .tri,.ev{grid-template-columns:1fr}
-  .tri div+div,.ev>div+div{padding-left:0;border-left:0;border-top:1px solid var(--hair)}
+  .tri{grid-template-columns:1fr}
+  .tri div+div{padding-left:0;border-left:0;border-top:1px solid var(--hair)}
   .tri div{padding-bottom:22px}
-  .ev>div,.ev>div:nth-child(even){padding-left:0;padding-right:0;border-left:0}
-  .ev .duo{gap:20px}
   .term{padding:20px 16px;font-size:12px}
   .tools .gh{display:none}
 }
@@ -247,13 +266,13 @@ footer a{color:var(--ink)}
 </header>
 
 <main id="top">
-<section class="hero">
+<section class="hero" id="hero">
   <div class="hero-top">
     <div>
-      <h1>Less harness<span class="dot">.</span><br>Fewer tokens<span class="dot">.</span></h1>
+      <h1><span class="en">Less harness<span class="dot">.</span><br>Fewer tokens<span class="dot">.</span></span><span class="zh">框架更轻<span class="dot">。</span><br>消耗更少<span class="dot">。</span></span></h1>
       <p class="manifesto">
-        <span class="en">We believe the best harness is no harness at all.</span>
-        <span class="zh">我们相信，最好的 Harness 就是没有 Harness。</span>
+        <span class="en">A fixed plan can be a crutch for a weaker model. Once the model can plan for itself, those rules can become a cage.</span>
+        <span class="zh">模型还不会规划时，预设流程是一副拐杖。等它能自己拿主意了，同一套流程就可能变成牢笼。</span>
       </p>
     </div>
     <figure class="stet">
@@ -282,107 +301,118 @@ footer a{color:var(--ink)}
       </div>
     </div>
     <p class="about">
-      <span class="en"><strong>OnlyLoops</strong> is a minimal TypeScript coding agent harness and kernel for ACP clients, Feishu, and headless scripts — ~200-word prompt, one <code>bash</code> tool, and an editable <code>transcript.json</code>.</span>
-      <span class="zh"><strong>OnlyLoops</strong> 是一款极简内核的 TypeScript Coding Agent Harness，支持 ACP 客户端、飞书与无头脚本——约 200 词提示词、一个 <code>bash</code> 工具、可自编辑的 <code>transcript.json</code>。</span>
+      <span class="en"><strong>OnlyLoops</strong> is a minimal TypeScript coding agent. Use it in an ACP client, chat with a Feishu bot, or run <code>onlyloops -p</code> in a script.</span>
+      <span class="zh"><strong>OnlyLoops</strong> 是用 TypeScript 写的极简编程智能体。可以在 ACP 客户端或飞书里用，也可以在脚本里通过 <code>onlyloops -p</code> 非交互运行。</span>
     </p>
   </div>
+  <p class="credit"><span class="en">Design inspiration</span><span class="zh">设计灵感来自</span> · <a href="https://arxiv.org/abs/2612.02442">FreeHand: The Bitter Lesson Comes to Agent Harnesses (arXiv:2612.02442)</a></p>
 </section>
 
 <section class="plate" id="benchmarks">
   <div class="phead">
-    <h2><span class="en">Terminal-Bench 2.0, 77 tasks × 3 rounds</span><span class="zh">Terminal-Bench 2.0，77 个任务 × 3 轮</span></h2>
-    <p><span class="en">Measured, not modelled. OnlyLoops and Codex on the same base model, 231 runs each.</span><span class="zh">全部为实测数据，没有任何示意公式。OnlyLoops 与 Codex 使用同一基座模型，各 231 次运行。</span></p>
+    <h2>Terminal-Bench 2.0 · <span class="en">Head to head</span><span class="zh">同场对比</span></h2>
+    <p><span class="en">77 of 89 tasks × 3 rounds. Both agents used the same base model with reasoning effort set to <code>high</code>.</span><span class="zh">从 89 个任务中选取 77 个，各跑 3 轮。双方使用同一基座模型，推理强度均为 <code>high</code>。</span></p>
   </div>
-
-  <div class="ev" id="ev">
-    <div>
-      <div class="label"><span class="en">Total tokens vs Codex</span><span class="zh">总 Token，相对 Codex</span></div>
-      <div class="hero-n num">−44.5%</div>
-      <p class="d"><span class="en">Across 219 valid task pairs.</span><span class="zh">基于 219 组有效配对。</span></p>
-      <div class="bars">
-        <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">203.34M</span></div>
-        <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:55.5%"></span><span class="r num">112.92M</span></div>
-      </div>
-      <div class="rule"></div>
-      <div class="kv"><span><span class="en">Uncached input</span><span class="zh">未缓存输入</span></span><b class="num">−4.1%</b></div>
-      <div class="kv"><span><span class="en">Output</span><span class="zh">输出</span></span><b class="num">+5.6%</b></div>
+  <div class="match">
+    <div class="wing">
+      <svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M47.6 18.0 A21 21 0 1 0 52.8 34.8" stroke="currentColor" stroke-width="4.2" stroke-linecap="round"/>
+        <circle cx="52" cy="20.4" r="4.5" fill="var(--accent)"/>
+      </svg>
+      OnlyLoops
     </div>
-    <div>
-      <div class="label"><span class="en">Where the saving comes from</span><span class="zh">节省来自哪里</span></div>
-      <p class="lead"><span class="en">Fewer round-trips, and leaner input on each one. A prompt of about 200 words and a single <code>bash</code> tool leave little to resend.</span><span class="zh">往返次数更少，每次携带的输入也更轻。约 200 词的提示词加上一个 <code>bash</code> 工具，几乎没有什么需要反复重发。</span></p>
-      <div class="duo">
-        <div>
-          <div class="mid-n num">−31.1%</div>
-          <p class="sub-l"><span class="en">Model requests</span><span class="zh">模型请求数</span></p>
-          <div class="bars">
-            <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">6,149</span></div>
-            <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:68.9%"></span><span class="r num">4,235</span></div>
-          </div>
-        </div>
-        <div>
-          <div class="mid-n num">−19.8%</div>
-          <p class="sub-l"><span class="en">Average input per request</span><span class="zh">单次请求平均输入</span></p>
-          <div class="bars">
-            <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">32.9K</span></div>
-            <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:80.2%"></span><span class="r num">26.3K</span></div>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div>
-      <div class="label"><span class="en">Pass rate</span><span class="zh">通过率</span></div>
-      <div class="mid-n num">82.3%<small>vs</small><span>80.5%</span></div>
-      <p class="d"><span class="en">A four-run margin is modest. Read it as parity or better.</span><span class="zh">仅 4 次运行的差距并不大，应理解为持平或略优。</span></p>
-      <div class="bars">
-        <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:82.3%"></span><span class="r num">190/231</span></div>
-        <div class="bar"><span>Codex</span><span class="t" style="--w:80.5%"></span><span class="r num">186/231</span></div>
-      </div>
-      <div class="rule"></div>
-      <div class="kv"><span><span class="en">Passed all 3 rounds</span><span class="zh">3 轮全部通过</span></span><b class="num">60/77 · 58/77</b></div>
-    </div>
-    <div>
-      <div class="label"><span class="en">Estimated baseline cost</span><span class="zh">估算基准成本</span></div>
-      <div class="mid-n num">$147.77<small>vs</small><span>$183.12</span></div>
-      <p class="d"><span class="en">19.3% lower, on the same 219 pairs.</span><span class="zh">低 19.3%，同样基于 219 组配对。</span></p>
-      <div class="bars">
-        <div class="bar"><span>Codex</span><span class="t" style="--w:100%"></span><span class="r num">$183.12</span></div>
-        <div class="bar fl"><span>OnlyLoops</span><span class="t" style="--w:80.7%"></span><span class="r num">$147.77</span></div>
-      </div>
-      <div class="rule"></div>
-      <div class="kv"><span><span class="en">Standard list rates. Illustrative, not an invoice.</span><span class="zh">按标准目录价估算，仅供参考，并非账单。</span></span></div>
-    </div>
+    <table class="stats num">
+      <colgroup><col><col><col></colgroup>
+      <thead class="sr-only"><tr><th scope="col">OnlyLoops</th><th scope="col"><span class="en">Metric</span><span class="zh">指标</span></th><th scope="col">Codex</th></tr></thead>
+      <tbody>
+        <tr style="--share:35.7%">
+          <td>112.92M<small>−44.5%</small></td>
+          <th scope="row"><span class="en">Total tokens</span><span class="zh">总 Token 数</span></th>
+          <td>203.34M</td>
+        </tr>
+        <tr style="--share:40.8%">
+          <td>4,235<small>−31.1%</small></td>
+          <th scope="row"><span class="en">Model requests</span><span class="zh">模型请求次数</span></th>
+          <td>6,149</td>
+        </tr>
+        <tr style="--share:44.4%">
+          <td>26.3K<small>−19.8%</small></td>
+          <th scope="row"><span class="en">Avg input/request</span><span class="zh">平均每次输入量</span></th>
+          <td>32.9K</td>
+        </tr>
+        <tr style="--share:50.6%">
+          <td>82.3%<small><span class="en">+1.8 pp</span><span class="zh">+1.8 pp</span></small></td>
+          <th scope="row"><span class="en">Pass rate</span><span class="zh">通过率</span></th>
+          <td>80.5%</td>
+        </tr>
+        <tr style="--share:44.7%">
+          <td>$147.77<small>−19.3%</small></td>
+          <th scope="row"><span class="en">Est. baseline cost</span><span class="zh">预估基准成本</span></th>
+          <td>$183.12</td>
+        </tr>
+      </tbody>
+    </table>
+    <!-- Codex color mark from Lobe Icons (MIT), served locally. -->
+    <div class="wing"><img src="./codex.svg" alt="">Codex</div>
   </div>
-  <p class="note"><span class="en"><sup>†</sup> Method. A 77-task subset of Terminal-Bench 2.0 (89 tasks in total), 3 rounds, same base model for both agents. Pass rate counts all 231 runs per agent. Tokens, requests, input per request and cost use the 219 valid pairs that remain after excluding a disk-anomaly window. No OnlyLoops run edited its own transcript: peak single-turn input was about 135.5K in a 272K window, so none of the saving comes from context pruning.</span><span class="zh"><sup>†</sup> 方法说明：取 Terminal-Bench 2.0（共 89 个任务）中的 77 个任务子集，运行 3 轮，两个智能体使用同一基座模型。通过率按各自全部 231 次运行统计；Token、请求数、单次请求输入与成本排除磁盘异常窗口后，采用 219 组有效配对。全部 OnlyLoops 运行中没有一次主动编辑 transcript：单轮输入峰值约 135.5K，窗口为 272K，因此上述节省与上下文裁剪无关。</span></p>
+  <p class="note">
+    <span class="en">Each bar splits the combined value between OnlyLoops (red) and Codex (gray). Changes are relative to Codex. Pass rate differences are in percentage points (pp). Pass rates cover all 231 runs per agent. Other metrics use 219 valid pairs after excluding runs affected by a disk issue. Cost estimates use standard list prices. No OnlyLoops run edited its transcript.</span>
+    <span class="zh">每条色带按双方数值占合计的比例划分，红色代表 OnlyLoops，灰色代表 Codex。差值以 Codex 为基准，pp 表示百分点。通过率按双方各 231 次运行统计，其余指标剔除磁盘异常时段后按 219 组有效配对计算。成本按标准目录价估算。测试中 OnlyLoops 从未主动裁剪上下文。</span>
+  </p>
 
   <div class="tri">
     <div>
       <span class="n">I</span>
       <h3><span class="en">One prompt, about 200 words</span><span class="zh">一段提示词，约 200 词</span></h3>
-      <p><span class="en">Descriptive, not procedural. It tells the model where it is and gets out of the way.</span><span class="zh">只做描述，不写流程。告诉模型身在何处，然后让开。</span></p>
+      <p><span class="en">The prompt describes the workspace and the tools available. The model decides how to proceed.</span><span class="zh">说明工作目录和可用工具，具体怎么做由模型自己决定。</span></p>
     </div>
     <div>
       <span class="n">II</span>
       <h3><span class="en">One tool: <code>bash</code></span><span class="zh">一个工具：<code>bash</code></span></h3>
-      <p><span class="en">No schema catalog to resend every turn. The shell already speaks to everything on the machine.</span><span class="zh">没有需要逐轮重发的 Schema 目录。Shell 本来就能调动机器上的一切。</span></p>
+      <p><span class="en">Resending dozens of tool definitions every turn wastes context. The model can call command-line tools through the shell as needed.</span><span class="zh">每轮都重发几十份工具说明，会白烧大量上下文。模型可以通过 shell 按需调用命令行工具。</span></p>
     </div>
     <div>
       <span class="n">III</span>
       <h3><span class="en">One file the model can edit</span><span class="zh">一份模型可以编辑的文件</span></h3>
-      <p><span class="en"><code>$ONLYLOOPS_SESSION/transcript.json</code> is an ordinary file. When a long session nears the window limit or needs pruning, the model can edit it. Edits are SHA-256 verified before adoption, with automatic rollback to <code>last_good</code>. An escape hatch for long sessions, not a routine.</span><span class="zh"><code>$ONLYLOOPS_SESSION/transcript.json</code> 只是一份普通文件。当长会话逼近窗口上限或需要裁剪时，模型可以直接编辑它。改动经 SHA-256 校验后才被采纳，出错时自动回滚到 <code>last_good</code>。它是长会话的安全出口，而不是例行动作。</span></p>
+      <p><span class="en">When context runs low, the model can trim <code>transcript.json</code>. If validation fails, OnlyLoops restores the last good copy.</span><span class="zh">上下文快满时，模型可以自己精简 <code>transcript.json</code>。如果校验失败，OnlyLoops 会恢复上一个可用版本。</span></p>
     </div>
   </div>
 </section>
 
 <section class="plate" id="usage">
   <div class="phead">
-    <h2><span class="en">Four ways in</span><span class="zh">四种用法</span></h2>
-    <p><span class="en">Any ACP wrapper first. Then a Feishu chat, OnlyLoops extending itself while it runs, or a headless script and a daemon.</span><span class="zh">首先是任意 ACP 客户端；其次是飞书会话、让 OnlyLoops 在运行中扩展自己，以及无头脚本与 Daemon。</span></p>
+    <h2><span class="en">Build a setup prompt</span><span class="zh">生成安装配置提示词</span></h2>
+    <p><span class="en">Choose where to run OnlyLoops and how to connect a model. Copy the instructions into your coding assistant.</span><span class="zh">选好使用入口和模型来源，复制下方提示词，交给你的编程助手完成配置。</span></p>
+  </div>
+  <div class="setup">
+    <label><span class="en">Use OnlyLoops in</span><span class="zh">使用入口</span>
+      <select id="entry">
+        <option>Zed (ACP)</option>
+        <option>JetBrains (ACP)</option>
+        <option>T3 (ACP)</option>
+        <option>Orca (ACP)</option>
+        <option value="feishu" data-zh="飞书机器人">Feishu bot</option>
+        <option value="cli" data-zh="脚本 / 非交互 CLI">Headless CLI</option>
+      </select>
+    </label>
+    <label><span class="en">Model source</span><span class="zh">模型来源</span>
+      <select id="source">
+        <option value="openai" data-zh="OpenAI API 密钥">OpenAI API key</option>
+        <option value="codex" data-zh="Codex 登录">Codex login</option>
+        <option value="custom" data-zh="自定义 models.json">Custom models.json</option>
+      </select>
+    </label>
+    <pre id="prompt" aria-live="polite"></pre>
+    <div class="actions">
+      <button type="button" id="promptBtn" aria-live="polite"><span class="en">Copy prompt</span><span class="zh">复制提示词</span></button>
+      <a href="./docs.html#first-run"><span class="en">Setup guide</span><span class="zh">配置指南</span></a>
+    </div>
   </div>
   <div class="tabs" role="tablist" id="tabs">
-    <button type="button" role="tab" data-tab="acp" aria-selected="true"><span class="k">01</span>acp (any wrapper)</button>
-    <button type="button" role="tab" data-tab="feishu" aria-selected="false"><span class="k">02</span>feishu &amp; botmux</button>
-    <button type="button" role="tab" data-tab="evolve" aria-selected="false"><span class="k">03</span>self-evolve /reload</button>
-    <button type="button" role="tab" data-tab="headless" aria-selected="false"><span class="k">04</span>headless &amp; daemon</button>
+    <button type="button" role="tab" data-tab="acp" aria-selected="true"><span class="k">01</span><span class="en">ACP client</span><span class="zh">ACP 客户端</span></button>
+    <button type="button" role="tab" data-tab="feishu" aria-selected="false"><span class="k">02</span><span class="en">Feishu bot</span><span class="zh">飞书机器人</span></button>
+    <button type="button" role="tab" data-tab="evolve" aria-selected="false"><span class="k">03</span><span class="en">Extensions</span><span class="zh">扩展</span></button>
+    <button type="button" role="tab" data-tab="headless" aria-selected="false"><span class="k">04</span><span class="en">Headless CLI</span><span class="zh">脚本 CLI</span></button>
     <span class="sp"></span>
     <button type="button" class="replay" id="replayBtn"><span class="en">Replay</span><span class="zh">重播</span></button>
   </div>
@@ -417,6 +447,17 @@ footer a{color:var(--ink)}
     $('themeEn').textContent = dark ? 'Light' : 'Dark';
     $('themeZh').textContent = dark ? '浅色' : '深色';
     document.title = TITLE[lang()];
+    $('langBtn').ariaLabel = lang() === 'zh' ? '切换语言' : 'Switch language';
+    $('themeBtn').ariaLabel = lang() === 'zh' ? '切换明暗主题' : 'Toggle light and dark theme';
+    document.querySelector('.stet svg').setAttribute('aria-label', lang() === 'zh'
+      ? '删去冗余指令后，系统提示词只剩一句：你是一个只有 bash 工具的智能体。'
+      : 'A system prompt edited down to one sentence. You are an agent with one bash tool.');
+    $('term').ariaLabel = lang() === 'zh' ? '命令演示' : 'Command examples';
+    document.querySelectorAll('.setup option[data-zh]').forEach(function (option) {
+      option.dataset.en ||= option.textContent;
+      option.textContent = option.dataset[lang()];
+    });
+    renderPrompt();
   }
   $('themeBtn').addEventListener('click', function () {
     var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
@@ -428,36 +469,71 @@ footer a{color:var(--ink)}
     syncChrome(); renderTerm(true);
   });
 
-  /* ---------- copy ---------- */
-  $('copyBtn').addEventListener('click', function () {
-    var text = $('installCmd').textContent, btn = this;
-    var done = function () {
-      btn.classList.add('done'); $('copyEn').textContent = 'Copied'; $('copyZh').textContent = '已复制';
-      setTimeout(function () { btn.classList.remove('done'); $('copyEn').textContent = 'Copy'; $('copyZh').textContent = '复制'; }, 1600);
-    };
-    var fallback = function () {
-      var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      try { document.execCommand('copy'); done(); } catch (e) {}
-      document.body.removeChild(ta);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
-    else fallback();
-  });
+  var instructions = {
+    en: {
+      start: 'Help me set up OnlyLoops. Check for Node.js 22+ and install with npm install -g onlyloops if needed. Preserve my settings and keep secrets out of chat.',
+      openai: 'Use OPENAI_API_KEY if set. Otherwise let me enter my key locally with onlyloops login openai.',
+      codex: 'Let me sign in with onlyloops login openai-codex using the browser or device flow.',
+      custom: 'Find models.json with onlyloops models path. Ask for the API root, protocol and model ID. Merge a new provider using this schema, adapting api to the protocol. Use an environment variable for any key. Run onlyloops models validate.',
+      check: 'Run onlyloops models list and help me select a model from that provider.',
+      acp: 'Register onlyloops acp --sandbox workspace-write as a stdio agent in ',
+      feishu: 'Help me configure a Feishu bot with onlyloops feishu auth. Confirm access and workspace with me before starting the service with onlyloops feishu up. Verify with onlyloops feishu status.',
+      cli: 'Show me a headless script using onlyloops -p "Reply with OK" and explain how to check its exit code.'
+    },
+    zh: {
+      start: '请帮我配置 OnlyLoops。检查 Node.js 版本是否达到 22，必要时用 npm install -g onlyloops 安装 OnlyLoops。保留已有配置，不要在聊天里索取或显示密钥。',
+      openai: '优先使用已设置的 OPENAI_API_KEY，否则让我通过 onlyloops login openai 在本地输入密钥。',
+      codex: '请运行 onlyloops login openai-codex，让我通过浏览器或设备码登录。',
+      custom: '用 onlyloops models path 找到 models.json，向我确认 API 根地址、协议和模型 ID。按以下结构合并新服务，按协议调整 api 字段，密钥用环境变量引用。运行 onlyloops models validate 校验配置。',
+      check: '运行 onlyloops models list，帮我从该服务中选择模型。',
+      acp: '请将 onlyloops acp --sandbox workspace-write 作为 stdio 智能体注册到 ',
+      feishu: '用 onlyloops feishu auth 帮我配置飞书机器人。先和我确认访问范围和工作目录，再用 onlyloops feishu up 启动服务，用 onlyloops feishu status 检查状态。',
+      cli: '请用 onlyloops -p "Reply with OK" 写一个非交互脚本示例，说明如何检查退出码。'
+    }
+  };
+  var schema = '{"providers":{"custom":{"baseUrl":"<API_ROOT>","api":"openai-completions","models":[{"id":"<MODEL_ID>"}]}}}';
+  function renderPrompt() {
+    var text = instructions[lang()], entry = $('entry').value, source = $('source').value;
+    var steps = [text.start, text[source]];
+    if (source === 'custom') steps.push(schema);
+    steps.push(text.check, text[entry] || text.acp + entry + (lang() === 'zh' ? '。' : '.'));
+    $('prompt').textContent = steps.join('\n');
+  }
+  $('entry').addEventListener('change', renderPrompt);
+  $('source').addEventListener('change', renderPrompt);
 
-  /* ---------- FIG. 01: reveal bars ---------- */
-  var ev = $('ev');
-  if ('IntersectionObserver' in window && !reduced) {
-    var io = new IntersectionObserver(function (es) {
-      es.forEach(function (e) { if (e.isIntersecting) { ev.classList.add('in'); io.disconnect(); } });
-    }, { threshold: 0.2 });
-    io.observe(ev);
-  } else ev.classList.add('in');
+  function enableCopy(button, target) {
+    var en = button.querySelector('.en'), zh = button.querySelector('.zh');
+    var originalEn = en.textContent, originalZh = zh.textContent, timer;
+    button.addEventListener('click', async function () {
+      var copied = false;
+      try {
+        await navigator.clipboard.writeText(target.textContent);
+        copied = true;
+      } catch (error) {
+        var range = document.createRange(), selection = window.getSelection();
+        range.selectNodeContents(target);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try { copied = document.execCommand('copy'); } catch (ignored) {}
+        if (copied) selection.removeAllRanges();
+      }
+      button.classList.toggle('done', copied);
+      en.textContent = copied ? 'Copied' : 'Copy manually';
+      zh.textContent = copied ? '已复制' : '请手动复制';
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        button.classList.remove('done'); en.textContent = originalEn; zh.textContent = originalZh;
+      }, 1600);
+    });
+  }
+  enableCopy($('copyBtn'), $('installCmd'));
+  enableCopy($('promptBtn'), $('prompt'));
 
   /* ---------- FIG. 02: command strip ---------- */
   var SCRIPTS = {
     acp: [
-      { k: 'n', en: '# sign in once, then serve ACP v1 over stdio to Zed, JetBrains, T3, Orca or BotMux', zh: '# 登录一次，随后通过 stdio 向 Zed、JetBrains、T3、Orca 或 BotMux 提供 ACP v1' },
+      { k: 'n', en: '# sign in once, then serve ACP v1 over stdio to Zed, JetBrains, T3 or Orca', zh: '# 登录一次，随后通过 stdio 向 Zed、JetBrains、T3 或 Orca 提供 ACP v1' },
       { k: 'c', p: '$', s: 'onlyloops init' },
       { k: 'ok', s: 'runtime · OS sandbox · providers' },
       { k: 'ok', s: 'signed in · saved ~/.onlyloops/auth.json' },
@@ -479,8 +555,6 @@ footer a{color:var(--ink)}
       { k: 'o', s: 'active (running) · pid 48213 · ~/.onlyloops/logs/feishu-default.log' },
       { k: 'c', p: '$', s: 'onlyloops feishu logs -f -n 100' },
       { k: 'o', s: 'message received · approval card answered · final card sent' },
-      { k: 'n', en: '# BotMux reaches the same kernel over ACP', zh: '# BotMux 则通过 ACP 接入同一个内核' },
-      { k: 'c', p: '$', s: 'onlyloops acp' }
     ],
     evolve: [
       { k: 'n', en: '# ask for a capability; it lands as an extension, never in src/core/', zh: '# 提出一个能力需求；它以扩展的形式落地，不会改动 src/core/' },
