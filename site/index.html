@@ -335,13 +335,14 @@ footer a{color:var(--ink)}
           <th scope="row"><span class="en">Model requests</span><span class="zh">模型请求次数</span></th>
           <td>6,149</td>
         </tr>
-        <tr style="--share:44.4%">
+        <!-- Compute shares before rounding, using 111542372 / 4235 and 202041271 / 6149. -->
+        <tr style="--share:44.5%">
           <td>26.3K<small>−19.8%</small></td>
           <th scope="row"><span class="en">Avg input/request</span><span class="zh">平均每次输入量</span></th>
           <td>32.9K</td>
         </tr>
-        <tr style="--share:50.6%">
-          <td>82.3%<small><span class="en">+1.8 pp</span><span class="zh">+1.8 pp</span></small></td>
+        <tr style="--share:50.5%">
+          <td>82.3%<small><span class="en">+1.7 pp</span><span class="zh">+1.7 pp</span></small></td>
           <th scope="row"><span class="en">Pass rate</span><span class="zh">通过率</span></th>
           <td>80.5%</td>
         </tr>
@@ -356,8 +357,8 @@ footer a{color:var(--ink)}
     <div class="wing"><img src="./codex.svg" alt="">Codex</div>
   </div>
   <p class="note">
-    <span class="en">Each bar splits the combined value between OnlyLoops (red) and Codex (gray). Changes are relative to Codex. Pass rate differences are in percentage points (pp). Pass rates cover all 231 runs per agent. Other metrics use 219 valid pairs after excluding runs affected by a disk issue. Cost estimates use standard list prices. No OnlyLoops run edited its transcript.</span>
-    <span class="zh">每条色带按双方数值占合计的比例划分，红色代表 OnlyLoops，灰色代表 Codex。差值以 Codex 为基准，pp 表示百分点。通过率按双方各 231 次运行统计，其余指标剔除磁盘异常时段后按 219 组有效配对计算。成本按标准目录价估算。测试中 OnlyLoops 从未主动裁剪上下文。</span>
+    <span class="en">Each bar splits the combined value between OnlyLoops (red) and Codex (gray). Changes are relative to Codex. OnlyLoops passed 190 of 231 runs and Codex passed 186 of 231. The gap in percentage points (pp) is calculated before rounding. Other metrics use 219 valid pairs after excluding runs affected by a disk issue. Cost estimates use standard list prices. No OnlyLoops run edited its transcript.</span>
+    <span class="zh">每条色带按双方数值占合计的比例划分，红色代表 OnlyLoops，灰色代表 Codex。差值以 Codex 为基准，pp 表示百分点。双方各跑 231 次，OnlyLoops 通过 190 次，Codex 通过 186 次。通过率差值按通过次数计算后再四舍五入。其余指标剔除磁盘异常时段后按 219 组有效配对计算。成本按标准目录价估算。测试中 OnlyLoops 从未主动裁剪上下文。</span>
   </p>
 
   <div class="tri">
@@ -497,7 +498,11 @@ footer a{color:var(--ink)}
     var steps = [text.start, text[source]];
     if (source === 'custom') steps.push(schema);
     steps.push(text.check, text[entry] || text.acp + entry + (lang() === 'zh' ? '。' : '.'));
-    $('prompt').textContent = steps.join('\n');
+    var next = steps.join('\n');
+    if ($('prompt').textContent !== next) {
+      resetPromptCopy();
+      $('prompt').textContent = next;
+    }
   }
   $('entry').addEventListener('change', renderPrompt);
   $('source').addEventListener('change', renderPrompt);
@@ -505,12 +510,23 @@ footer a{color:var(--ink)}
   function enableCopy(button, target) {
     var en = button.querySelector('.en'), zh = button.querySelector('.zh');
     var originalEn = en.textContent, originalZh = zh.textContent, timer;
+    var revision = 0;
+    function reset() {
+      revision++;
+      clearTimeout(timer);
+      button.classList.remove('done');
+      en.textContent = originalEn;
+      zh.textContent = originalZh;
+    }
     button.addEventListener('click', async function () {
+      reset();
+      var request = revision;
       var copied = false;
       try {
         await navigator.clipboard.writeText(target.textContent);
         copied = true;
       } catch (error) {
+        if (request !== revision) return;
         var range = document.createRange(), selection = window.getSelection();
         range.selectNodeContents(target);
         selection.removeAllRanges();
@@ -518,17 +534,16 @@ footer a{color:var(--ink)}
         try { copied = document.execCommand('copy'); } catch (ignored) {}
         if (copied) selection.removeAllRanges();
       }
+      if (request !== revision) return;
       button.classList.toggle('done', copied);
       en.textContent = copied ? 'Copied' : 'Copy manually';
       zh.textContent = copied ? '已复制' : '请手动复制';
-      clearTimeout(timer);
-      timer = setTimeout(function () {
-        button.classList.remove('done'); en.textContent = originalEn; zh.textContent = originalZh;
-      }, 1600);
+      timer = setTimeout(reset, 1600);
     });
+    return reset;
   }
   enableCopy($('copyBtn'), $('installCmd'));
-  enableCopy($('promptBtn'), $('prompt'));
+  var resetPromptCopy = enableCopy($('promptBtn'), $('prompt'));
 
   /* ---------- FIG. 02: command strip ---------- */
   var SCRIPTS = {

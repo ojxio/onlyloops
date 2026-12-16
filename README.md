@@ -154,7 +154,7 @@ OnlyLoops vs. Codex on the same base model (231 runs each):
 | **Total tokens** (219 valid pairs) | 112.92M | 203.34M | **−44.5%** |
 | **Model requests** (219 valid pairs) | 4,235 | 6,149 | **−31.1%** |
 | **Avg input / request** (219 valid pairs) | 26.3K | 32.9K | **−19.8%** |
-| **Pass rate** (all 231 runs) | **82.3%** (190/231) | 80.5% (186/231) | +1.8 pp *(parity or better)* |
+| **Pass rate** (all 231 runs) | **82.3%** (190/231) | 80.5% (186/231) | +1.7 pp *(parity or better)* |
 | **Passed all 3 rounds** | 60/77 | 58/77 | +2 tasks |
 | **Est. baseline cost** *(list rates, 219 pairs)* | **$147.77** | $183.12 | **−19.3%** |
 
