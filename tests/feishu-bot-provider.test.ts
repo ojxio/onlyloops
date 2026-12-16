@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { loadBotProvider } from "../src/feishu-bot-provider.js";
 import { renderService, servicePaths } from "../src/feishu-service.js";
 import { feishuCommand, parseFeishuArgs, startArgs } from "../src/feishu-cli.js";
@@ -49,7 +50,7 @@ it("fails closed when the default provider is missing or selects another app", a
     await writeFile(file, `export let closed = false;
       export default () => ({appId: "cli_1111111111111111", clientAssertionProvider: { close() { closed = true; } }});`);
     await expect(feishuCommand([...args, "--bot-provider", file])).rejects.toThrow(/different app ID/);
-    expect((await import(file)).closed).toBe(true);
+    expect((await import(pathToFileURL(file).href)).closed).toBe(true);
   } finally { vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); }
 });
 
@@ -87,7 +88,7 @@ it("uses one assertion provider for bot requests and the socket, and cleans up o
     stop();
     await bot.close();
     await expect(loadBotProvider(file, "fail")).rejects.toThrow(/^Feishu bot provider verification failed\.[^.]+\.$/);
-    const { calls } = await import(file);
+    const { calls } = await import(pathToFileURL(file).href);
     expect(calls).toEqual([
       ["GET", "/open-apis/bot/v3/info", {}, undefined],
       ["POST", "/open-apis/im/v1/messages", { receive_id_type: "chat_id" }, expect.objectContaining({ receive_id: "room" })],
