@@ -391,7 +391,7 @@ export async function loginCommand(
   if (flags.help) {
     console.log(`Usage:
   onlyloops login [provider] [--method oauth|device|api-key] [--api-key <val> | --key-stdin] [--enterprise-domain <host>] [--no-browser]
-  onlyloops login agent-plan              Link the local Agent Plan account provider
+  onlyloops login agent-plan [--no-browser]  Link the local Agent Plan account provider
   onlyloops login --list [--json]
 
 With no arguments, choose one or more sign-ins with the arrow keys and Space.

@@ -1,5 +1,4 @@
 import { agentPlanFile, authorizeAgentPlan } from "./modules/discovery-router/agent-plan.js";
-import { spawnSync } from "node:child_process";
 import type readline from "node:readline";
 import { codexLoginPath, readCodexLogin } from "./modules/discovery-router/codex-login.js";
 import { isDeepStrictEqual } from "node:util";
@@ -105,22 +104,7 @@ export async function linkCodex(ask: Ask) {
   return true;
 }
 
-function runLogin(rl: readline.Interface, program: string, args: string[]) {
-  rl.pause();
-  const raw = process.stdin.isRaw;
-  try {
-    if (raw) process.stdin.setRawMode(false);
-    const result = spawnSync(program, args, { stdio: "inherit", timeout: 300_000, killSignal: "SIGKILL" });
-    if (result.error || result.status !== 0) {
-      throw new Error(`${program} login failed (${result.error?.message ?? result.signal ?? result.status}). Check installation and account access.`);
-    }
-  } finally {
-    if (raw) process.stdin.setRawMode(true);
-    rl.resume();
-  }
-}
-
-export async function setupAgentPlan(file: string, rl: readline.Interface, ask: Ask) {
+export async function setupAgentPlan(file: string, rl: readline.Interface, ask: Ask, noBrowser = false) {
   const store = new AuthStorage();
   const filePath = agentPlanFile(store.authPath);
   const port = process.env.ONLYLOOPS_AGENT_PLAN_PORT ?? "42532";
@@ -128,25 +112,25 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
   const url = `http://127.0.0.1:${Number(port)}/v1`;
   const previous = store.get("agent-plan");
   const allowGateway = gateway && !previous;
-  console.log("Agent Plan can use your account directly, without a gateway.");
   console.log(`Only authorize a trusted provider. This runs ${JSON.stringify(filePath)} with your local account until logout.`);
-  console.log("  p  Authorize direct access using your existing account login");
-  console.log("  l  Sign in with your account CLI and authorize direct access");
-  if (allowGateway) console.log(`  r  Reuse a trusted running gateway (Agent Plan at ${url})`);
-  const method = (await ask(`Agent Plan method [p/l${allowGateway ? "/r" : ""}, Enter to cancel]: `)).trim().toLowerCase();
-  if (method === "p" || method === "l") {
+  console.log("Agent Plan will reuse your login or guide you through browser sign-in if supported by your provider.");
+  if (allowGateway) console.log(`Advanced: type gateway to reuse Agent Plan at ${url} if you trust it with your prompts.`);
+  const choice = (await ask("Allow Agent Plan access? [y/N] ")).trim().toLowerCase();
+  if (/^y(es)?$/.test(choice)) {
     if (previous && previous.type !== "agent_plan") throw new Error("Remove the existing Agent Plan credential with onlyloops logout agent-plan first.");
     if (!fs.existsSync(filePath)) throw new Error(`Install the trusted Agent Plan provider with its dependencies at ${filePath}, then run onlyloops login agent-plan.`);
     if (loadModelsConfigFile(file).config?.providers?.["agent-plan"]) {
       const answer = await ask("Use the direct account instead of the configured Agent Plan endpoint until logout? [y/N] ");
       if (!/^y(es)?$/i.test(answer.trim())) throw new Error("Agent Plan setup cancelled.");
     }
-    if (method === "l") {
-      const program = (await ask("Account CLI executable to run with 'auth login': ")).trim();
-      if (!program) throw new Error("Account login cancelled.");
-      runLogin(rl, program, ["auth", "login"]);
-    }
-    const link = await authorizeAgentPlan(filePath);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    rl.once("SIGINT", cancel);
+    rl.once("close", cancel);
+    const link = await authorizeAgentPlan(filePath, { noBrowser, signal: controller.signal }).finally(() => {
+      rl.off("SIGINT", cancel);
+      rl.off("close", cancel);
+    });
     await store.modify("agent-plan", async current => {
       if (!isDeepStrictEqual(current, previous)) throw new Error("Agent Plan credentials changed during sign-in. Retry login.");
       return link;
@@ -154,7 +138,7 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
     console.log(`Signed in to agent-plan directly (${link.models.length} models). Run onlyloops logout agent-plan to unlink.`);
     return new Set(link.models.map(model => model.id));
   }
-  if (method !== "r" || !allowGateway) throw new Error("Agent Plan setup cancelled.");
+  if (choice !== "gateway" || !allowGateway) throw new Error("Agent Plan setup cancelled.");
   const original = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
   const catalog = loadModelsConfigFile(file);
   const existing = catalog.config?.providers?.["agent-plan"];

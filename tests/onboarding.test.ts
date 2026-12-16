@@ -178,7 +178,7 @@ it("only saves confirmed Agent Plan chat models, preserving gateway IDs and exis
     declined.stdout.on("data", data => { if (data.toString().includes("Choose sign-ins")) declined.stdin.write("\x1b"); });
     expect((await once(declined, "close"))[0]).toBe(0);
     expect(fs.existsSync(path.join(home, "models.json"))).toBe(false);
-    const output = await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan method", "r"]], extra);
+    const output = await interact(["init"], [["Choose sign-ins", down + space], ["Allow Agent Plan access", "gateway"]], extra);
     expect(output).toContain(`Agent Plan at http://127.0.0.1:${port}/v1`);
     expect(output).not.toContain("Create starter catalog");
     const file = path.join(home, "models.json");
@@ -261,7 +261,11 @@ function installAgentPlan(ids: string[] = ["test"]) {
           methods: [{ type: "oauth", async authorize() {
             record("authorize");
             if (process.env.FAIL_AUTH) throw new Error("fixture-key");
-            return { method: "auto", callback: async () => ({ type: "success", key: "local" }) };
+            return { method: "auto", url: process.env.SIGN_IN_URL || "", callback: async () => {
+              record("callback");
+              if (process.env.FAIL_CALLBACK) throw new Error("fixture-key");
+              return { type: "success", key: "local" };
+            }, cancel: () => record("cancel") };
           }}],
           async loader(getAuth) {
             if ((await getAuth()).key !== "local") throw new Error("missing account");
@@ -287,21 +291,28 @@ function installAgentPlan(ids: string[] = ["test"]) {
   return file;
 }
 
-it.each(["p", "l"])("authorizes direct Agent Plan via %s alongside Codex with no gateway or Magpie", async method => {
+it.each(["existing", "browser"])("authorizes direct Agent Plan via %s login alongside Codex", async method => {
   const file = installAgentPlan(["old", "kept", "bad/model"]);
-  fs.writeFileSync(path.join(home, "account-cli"), '#!/bin/sh\necho "$*" >> "$HOME/events"\n', { mode: 0o700 });
+  const url = "https://example.invalid/sign-in?code=public";
+  const browser = method === "browser";
+  fs.writeFileSync(path.join(home, process.platform === "darwin" ? "open" : "xdg-open"),
+    '#!/bin/sh\nprintf "%s" "$1" > "$HOME/opened"\n', { mode: 0o700 });
   fs.mkdirSync(path.join(home, ".codex"));
   fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
-  const steps: [string, string][] = [["Choose sign-ins", space + down + space], ["Allow read-only reuse", "y"], ["Agent Plan method", method]];
-  if (method === "l") steps.push(["Account CLI executable", "account-cli"]);
-  steps.push(["Create starter catalog", "n"]);
-  const output = await interact(["init"], steps, { PATH: home });
-  expect(output).not.toMatch(/magpie|127\.0\.0\.1/i);
+  const steps: [string, string][] = [["Choose sign-ins", space + down + space], ["Allow read-only reuse", "y"],
+    ["Allow Agent Plan access", "y"], ["Create starter catalog", "n"]];
+  const output = await interact(["init"], steps, { PATH: home, SIGN_IN_URL: browser ? url : "" });
+  expect(output).not.toMatch(/magpie|127\.0\.0\.1|Account CLI executable|Agent Plan method/i);
+  expect(output.includes(url)).toBe(browser);
+  const opened = path.join(home, "opened");
+  if (browser) expect(fs.readFileSync(opened, "utf8")).toBe(url);
+  else expect(fs.existsSync(opened)).toBe(false);
   const events = path.join(home, "events");
-  expect(fs.readFileSync(events, "utf8")).toBe((method === "l" ? "auth login\n" : "") + "load\nauthorize\n");
+  expect(fs.readFileSync(events, "utf8")).toBe("load\nauthorize\ncallback\n");
   const authStorePath = path.join(home, "auth.json");
   const saved = fs.readFileSync(authStorePath, "utf8");
   expect(saved).not.toContain("fixture-key");
+  expect(saved).not.toContain(url);
   expect(Object.keys(JSON.parse(saved)).sort()).toEqual(["agent-plan", "openai-codex"]);
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: home, env: { ...env(), PATH: home }, encoding: "utf8", timeout: 4000 });
   const provider = discoverLocalProviders({ onlyloopsHome: home, env: {} }).find(p => p.id === "agent-plan")!;
@@ -316,7 +327,7 @@ it.each(["p", "l"])("authorizes direct Agent Plan via %s alongside Codex with no
   const settings = path.join(home, "settings.json");
   fs.writeFileSync(settings, JSON.stringify({ defaultProvider: "agent-plan", defaultModel: "agent-plan/old" }));
   installAgentPlan(["kept", "new"]);
-  await interact(["init"], [["Add or change", down + space], ["Agent Plan method", "p"], ["Replacement model (", "1"], ["Create starter catalog", "n"]]);
+  await interact(["init"], [["Add or change", down + space], ["Allow Agent Plan access", "y"], ["Replacement model (", "1"], ["Create starter catalog", "n"]]);
   expect(JSON.parse(fs.readFileSync(settings, "utf8")).defaultModel).toBe("agent-plan/kept");
   expect(run("-p", "test").stdout).toContain("direct reply");
   expect(run("logout", "agent-plan").status).toBe(0);
@@ -328,10 +339,10 @@ it.each(["p", "l"])("authorizes direct Agent Plan via %s alongside Codex with no
 
 it("loads the account provider only with consent and preserves a working link on failure", async () => {
   const login = ["login", "agent-plan"];
-  const steps: [string, string][] = [["Agent Plan method", "p"]];
+  const steps: [string, string][] = [["Allow Agent Plan access", "y"]];
   await interact(login, [...steps], {}, "Install the trusted Agent Plan provider");
   installAgentPlan();
-  await interact(login, [["Agent Plan method", ""]], {}, "setup cancelled");
+  await interact(login, [["Allow Agent Plan access", ""]], {}, "setup cancelled");
   expect(fs.existsSync(path.join(home, "events"))).toBe(false);
   await interact(login, [...steps]);
   const auth = path.join(home, "auth.json");
@@ -347,11 +358,27 @@ it("keeps Codex linked when the second account login fails", async () => {
   installAgentPlan();
   fs.mkdirSync(path.join(home, ".codex"));
   fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
-  fs.writeFileSync(path.join(home, "account-cli"), "#!/bin/sh\nexit 7\n", { mode: 0o700 });
   await interact(["init"], [["Choose sign-ins", space + down + space], ["Allow read-only reuse", "y"],
-    ["Agent Plan method", "l"], ["Account CLI executable", "account-cli"]], { PATH: home }, "account-cli login failed (7)");
+    ["Allow Agent Plan access", "y"]], { PATH: home, SIGN_IN_URL: "https://example.invalid/", FAIL_CALLBACK: "1" }, "authorization failed");
   expect(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8")))).toEqual(["openai-codex"]);
-  expect(fs.existsSync(path.join(home, "events"))).toBe(false);
+  expect(fs.readFileSync(path.join(home, "events"), "utf8")).toMatch(/callback\ncancel\n$/);
+});
+
+it("shows the fallback link with --no-browser and never launches an opener", async () => {
+  installAgentPlan();
+  const url = "https://example.invalid/sign-in";
+  fs.writeFileSync(path.join(home, process.platform === "darwin" ? "open" : "xdg-open"),
+    '#!/bin/sh\necho opened > "$HOME/opened"\n', { mode: 0o700 });
+  const output = await interact(["login", "agent-plan", "--no-browser"], [["Allow Agent Plan access", "y"]], { PATH: home, SIGN_IN_URL: url });
+  expect(output).toContain(url);
+  expect(fs.existsSync(path.join(home, "opened"))).toBe(false);
+});
+
+it.each(["javascript:fixture-key", "https://fixture-key@example.invalid", "invalid"])("rejects an unsafe login URL %s", async url => {
+  installAgentPlan();
+  await interact(["login", "agent-plan"], [["Allow Agent Plan access", "y"]], { PATH: home, SIGN_IN_URL: url }, "authorization failed");
+  expect(fs.readFileSync(path.join(home, "events"), "utf8")).toBe("load\nauthorize\ncancel\n");
+  expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
 });
 
 it("requires consent to shadow a gateway and restores it on logout without editing models.json", async () => {
@@ -360,7 +387,7 @@ it("requires consent to shadow a gateway and restores it on logout without editi
   const baseUrl = "http://127.0.0.1:9876/v1";
   const original = JSON.stringify({ providers: { "agent-plan": { baseUrl, models: ["agent-plan/existing"] } } });
   fs.writeFileSync(file, original);
-  const steps = (choice: string): [string, string][] => [["Agent Plan method", "p"], ["Use the direct account", choice]];
+  const steps = (choice: string): [string, string][] => [["Allow Agent Plan access", "y"], ["Use the direct account", choice]];
   await interact(["login", "agent-plan"], steps("n"), {}, "cancelled");
   expect(fs.existsSync(path.join(home, "events"))).toBe(false);
   await interact(["login", "agent-plan"], steps("y"));
@@ -373,7 +400,7 @@ it("requires consent to shadow a gateway and restores it on logout without editi
 
 it("uses direct Agent Plan automatically and rejects stream errors and unknown models", async () => {
   installAgentPlan();
-  await interact(["login", "agent-plan"], [["Agent Plan method", "p"]]);
+  await interact(["login", "agent-plan"], [["Allow Agent Plan access", "y"]]);
   const run = (extra: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [cli, ...args, "-p", "hi"], {
     cwd: home, env: { ...env(), ...extra }, timeout: 4000, encoding: "utf8",
   });
@@ -440,7 +467,7 @@ it.each(["auto", "user", "canonical", "legacy", "both"])("checks Agent Plan gate
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("Missing port");
     const extra = { PATH: home, ONLYLOOPS_AGENT_PLAN_PORT: String(addr.port) };
-    await interact(["init"], [["Choose sign-ins", down + space], ["Agent Plan method", "r"]], extra);
+    await interact(["init"], [["Choose sign-ins", down + space], ["Allow Agent Plan access", "gateway"]], extra);
     const file = path.join(home, "models.json");
     const original = fs.readFileSync(file, "utf8");
     const user = path.join(home, "settings.json");
@@ -457,7 +484,7 @@ it.each(["auto", "user", "canonical", "legacy", "both"])("checks Agent Plan gate
       : { defaultProvider: "agent-plan", defaultModel: "agent-plan/old", other: 42 }));
     const init = ["init", "--cwd", cwd];
     const steps = (): [string, string][] => {
-      return [["Add or change", down + space], ["Agent Plan method", "r"]];
+      return [["Add or change", down + space], ["Allow Agent Plan access", "gateway"]];
     };
     ids = ["agent-plan/new", "agent-plan/kept"];
     const repair = steps();

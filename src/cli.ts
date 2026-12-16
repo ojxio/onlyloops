@@ -76,8 +76,8 @@ async function main(): Promise<void> {
   if (parsed.command === "skill") return skillCommand(parsed.positionals, parsed.flags);
   if (parsed.command === "login") {
     if (parsed.positionals[0] === "agent-plan" && !parsed.flags.help && !parsed.flags.list) {
-      if (process.argv.length !== 4) throw new Error("Usage: onlyloops login agent-plan");
-      return loginAgentPlan();
+      if (process.argv.length !== (parsed.flags["no-browser"] === true ? 5 : 4)) throw new Error("Usage: onlyloops login agent-plan [--no-browser]");
+      return loginAgentPlan(undefined, parsed.flags["no-browser"] === true);
     }
     if (process.argv.length === 3 && process.stdin.isTTY && process.stdout.isTTY) return onboard("login");
     return loginCommand(parsed.positionals, parsed.flags);

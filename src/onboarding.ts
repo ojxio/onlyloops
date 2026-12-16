@@ -95,12 +95,12 @@ async function checkAgentPlan(live: ReadonlySet<string>, mode: Mode, cwd: string
   }
 }
 
-export async function loginAgentPlan(existing?: readline.Interface) {
+export async function loginAgentPlan(existing?: readline.Interface, noBrowser = false) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Run onlyloops login agent-plan in a terminal to authorize account access.");
   const rl = existing ?? readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     const { ask } = createPromptHelper(rl);
-    const live = await setupAgentPlan(resolveModelsConfigPath(), rl, ask);
+    const live = await setupAgentPlan(resolveModelsConfigPath(), rl, ask, noBrowser);
     if (live) await checkAgentPlan(live, "login", process.cwd(), ask);
   } finally {
     if (!existing) rl.close();

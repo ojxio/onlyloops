@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { OnlyLoopsKernel } from "../src/core/kernel.js";
 import { AuthStorage, discoverLocalProviders, logoutProvider, ProviderRouter } from "../src/modules/discovery-router/index.js";
 import { agentPlanFile, authorizeAgentPlan } from "../src/modules/discovery-router/agent-plan.js";
@@ -30,6 +30,11 @@ beforeEach(async () => {
         provider: { id: "agent-plan", async models() { return [{ id: "new" }]; } },
         auth: {
           methods: [{ type: "oauth", async authorize() {
+            if (fs.existsSync(home + "/wait")) return {
+              method: "auto", url: "https://example.invalid/authorize",
+              callback: () => new Promise(() => fs.writeFileSync(home + "/waiting", "")),
+              cancel: () => fs.writeFileSync(home + "/cancelled", ""),
+            };
             return { method: "auto", callback: async () => ({ type: "success", key: "local" }) };
           }}],
           async loader() {
@@ -49,6 +54,24 @@ beforeEach(async () => {
   await store.set("agent-plan", await authorizeAgentPlan(file));
 });
 afterEach(() => fs.rmSync(home, { force: true, recursive: true }));
+
+it.each(["cancel", "timeout"])("releases a pending Agent Plan browser login on %s", async action => {
+  const controller = new AbortController();
+  const timeout = new AbortController();
+  const clock = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+  try {
+    fs.writeFileSync(path.join(home, "wait"), "");
+    const login = authorizeAgentPlan(file, { signal: controller.signal, noBrowser: true });
+    await vi.waitFor(() => expect(fs.existsSync(path.join(home, "waiting"))).toBe(true));
+    expect(clock).toHaveBeenCalledWith(300_000);
+    if (action === "cancel") controller.abort();
+    else timeout.abort(new DOMException("Expired", "TimeoutError"));
+    await expect(login).rejects.toThrow(action === "cancel" ? "cancelled" : "timed out");
+    expect(fs.existsSync(path.join(home, "cancelled"))).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 function complete(stream: string) {
   fs.writeFileSync(path.join(home, "stream"), stream);

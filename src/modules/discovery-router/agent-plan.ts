@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { openUrlInBrowser } from "./oauth-callback.js";
 import type { ModelSpec, ProviderConfig } from "../../core/types.js";
 
 // The account provider owns its sign-in flow and network protocol. Never resolve
@@ -25,13 +26,20 @@ interface DriverModel {
   capabilities?: { reasoning?: boolean; toolcall?: boolean };
 }
 const local = { type: "api", key: "local" } as const;
+interface AuthorizationFlow {
+  method: string;
+  url?: string;
+  callback(options: { signal: AbortSignal }): Promise<{ type: string; key?: string }>;
+  cancel?(): void | Promise<void>;
+}
+
 interface Driver {
   provider: {
     id: string;
-    models(provider: unknown, context: { auth: typeof local }): Promise<Record<string, DriverModel>>;
+    models(provider: unknown, context: { auth: typeof local; signal: AbortSignal }): Promise<Record<string, DriverModel>>;
   };
   auth: {
-    methods: Array<{ type: string; authorize(): Promise<{ method: string; callback(): Promise<{ type: string; key?: string }> }> }>;
+    methods: Array<{ type: string; authorize(options: { signal: AbortSignal }): Promise<AuthorizationFlow> }>;
     loader(getAuth: () => Promise<typeof local>): Promise<{ fetch?: typeof fetch }>;
   };
 }
@@ -66,31 +74,85 @@ function driverDigest(file: string): string {
   catch { throw new Error(`Install your trusted Agent Plan provider with its dependencies at ${file}, then run onlyloops login agent-plan.`); }
 }
 
-async function loadDriver(file: string, digest: string): Promise<Driver> {
+async function loadDriver(file: string, digest: string, signal?: AbortSignal): Promise<Driver> {
   if (driverDigest(file) !== digest) throw new Error("Agent Plan provider changed. Run onlyloops login agent-plan again.");
   try {
     const module = await import(`${pathToFileURL(file).href}?sha256=${digest}`);
-    const driver: Driver = await module.AgentPlanPlugin({});
+    signal?.throwIfAborted();
+    const driver: Driver = await module.AgentPlanPlugin(signal ? { signal } : {});
     if (driver.provider.id === "agent-plan") return driver;
   } catch { /* Do not echo account SDK errors or credentials. */ }
   throw new Error(`Cannot load the Agent Plan provider at ${file}. Check its version and dependencies.`);
 }
 
-export async function authorizeAgentPlan(file: string): Promise<AgentPlanLink> {
+interface SignInOptions {
+  noBrowser?: boolean;
+  signal?: AbortSignal;
+}
+
+// A provider may ignore cancellation or return a flow after the terminal has closed.
+// Never wait for provider cleanup on the path that releases the terminal.
+function cancelFlow(flow: AuthorizationFlow) {
+  void Promise.resolve().then(() => flow.cancel?.()).catch(() => {});
+}
+
+export async function authorizeAgentPlan(file: string, options: SignInOptions = {}): Promise<AgentPlanLink> {
+  const timeout = AbortSignal.timeout(300_000);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  let abort: (() => void) | undefined;
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    signal.throwIfAborted();
+    return await Promise.race([stopped, linkAccount(file, signal, options.noBrowser)]);
+  } catch (error) {
+    if (options.signal?.aborted) throw new Error("Agent Plan sign-in cancelled.");
+    if (timeout.aborted) throw new Error("Agent Plan sign-in timed out. Retry onlyloops login agent-plan.");
+    throw error;
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
+  }
+}
+
+async function linkAccount(file: string, signal: AbortSignal, noBrowser = false): Promise<AgentPlanLink> {
   const digest = driverDigest(file);
-  const driver = await loadDriver(file, digest);
+  const driver = await loadDriver(file, digest, signal);
+  signal.throwIfAborted();
   const method = driver.auth.methods.find(item => item.type === "oauth");
   if (!method) throw new Error("Agent Plan provider does not support local sign-in.");
+  let flow: AuthorizationFlow | undefined;
+  const cancel = () => {
+    if (flow) cancelFlow(flow);
+    flow = undefined;
+  };
   try {
-    const flow = await method.authorize();
-    const result = flow.method === "auto" && await flow.callback();
-    if (!result || result.type !== "success" || result.key !== local.key) throw new Error();
+    flow = await method.authorize({ signal });
+    signal.throwIfAborted();
+    signal.addEventListener("abort", cancel, { once: true });
+    if (flow.method !== "auto") throw new Error();
+    if (flow.url) {
+      const url = new URL(flow.url);
+      if (url.protocol !== "https:" || url.username || url.password) throw new Error();
+      console.log(`Open this link to sign in to Agent Plan:\n${url.href}\nWaiting for confirmation...`);
+      // The shared Windows launcher uses cmd. Keep shell metacharacters out of its arguments.
+      const manual = process.platform === "win32" && /[&|<>^%!()]/.test(url.href);
+      if (!noBrowser && !manual) openUrlInBrowser(url.href);
+    }
+    const result = await flow.callback({ signal });
+    signal.throwIfAborted();
+    if (result.type !== "success" || result.key !== local.key) throw new Error();
   } catch {
-    throw new Error("Agent Plan authorization failed. Sign in with your account CLI and retry onlyloops login agent-plan.");
+    cancel();
+    throw new Error("Agent Plan authorization failed. Check your account or ask your administrator for a browser-enabled provider and retry onlyloops login agent-plan.");
+  } finally {
+    signal.removeEventListener("abort", cancel);
   }
-  const catalog = await driver.provider.models({}, { auth: local }).catch(() => {
+  const catalog = await driver.provider.models({}, { auth: local, signal }).catch(() => {
     throw new Error("Agent Plan model discovery failed. Check network access and account permissions.");
   });
+  signal.throwIfAborted();
   const models = Object.values(catalog).filter(row => row?.capabilities?.toolcall !== false).map(row => ({
     id: typeof row?.id === "string" ? `agent-plan/${row.id}` : undefined,
     contextWindow: row?.limit?.context, maxOutputTokens: row?.limit?.output, reasoning: row?.capabilities?.reasoning,
