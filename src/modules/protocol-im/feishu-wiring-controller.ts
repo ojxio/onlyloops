@@ -1,3 +1,4 @@
+import { startsWithToken } from "./feishu-tokens.js";
 import { redact } from "./redact.js";
 import os from "node:os";
 import path from "node:path";
@@ -155,11 +156,11 @@ export class FeishuWiringController<
    */
   async gateGroupMessage(msg: TMessage, rawText: string): Promise<{ handled: true } | { handled: false; binding: ChatBinding }> {
     const { wiring, defaultRequireMention, locale } = this.deps;
-    const isWireCmd = rawText === "/wire" || /^\/wire\s+/.test(rawText) || rawText === "/line" || /^\/line\s+/.test(rawText);
-    if (isWireCmd) {
+    const command = ["/wire", "/line"].find(name => startsWithToken(rawText, name));
+    if (command) {
       if (!this.isOwner(msg.senderId)) return { handled: true };
       const t = getIMMessages(locale);
-      const rawArgs = rawText.replace(/^\/(?:wire|line)\b/, "").trim();
+      const rawArgs = rawText.slice(command.length).trim();
       const parsed = parseWiringCommandArgs(rawArgs);
       if (parsed.unwire) {
         const unwired = wiring.store.unwire(msg.chatId);

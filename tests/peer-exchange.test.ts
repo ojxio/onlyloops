@@ -76,16 +76,23 @@ it("reads buffered and historical replies before explicit or implicit continuati
   expect(send).toHaveBeenCalledOnce();
 });
 
+it.each(["Working", "Completed"])("accepts %s as a reply without a progress signal", async text => {
+  const { broker, msg, emit } = setup();
+  const { exchangeId } = await broker.askPeer({ ...ask, peers: "B", waitMs: 0 });
+  emit(msg("B", text));
+  expect(await broker.watchPeer({ ...context, exchangeId, waitMs: 0 })).toMatchObject({ status: "answered" });
+});
+
 it("ignores progress and refreshes a patched card before settlement and watch", async () => {
   let emit!: (msg: PeerInboundMessage) => void;
   const readMessage = vi.fn();
   const { broker, msg } = setup({ replySource: { subscribe(fn) { emit = fn; return () => {}; }, readMessage } });
   const { exchangeId } = await broker.askPeer({ ...ask, peers: "B", waitMs: 0 });
-  emit(msg("B", "Working")); emit(msg("B", "Completed")); emit(msg("B", "almost", { isProgress: true }));
-  const card = msg("B", "Working", { isCard: true });
+  emit(msg("B", "almost", { isProgress: true }));
+  const card = msg("B", "Working", { isCard: true, isProgress: true });
   emit(card);
   expect(await broker.watchPeer({ ...context, exchangeId, waitMs: 0 })).toMatchObject({ status: "pending", pendingPeers: ["B"] });
-  readMessage.mockResolvedValue({ ...card, text: "patched answer" });
+  readMessage.mockResolvedValue({ ...card, isProgress: false, text: "patched answer" });
   expect(await broker.watchPeer({ ...context, exchangeId, waitMs: 0 })).toMatchObject({ status: "answered", replies: [{ text: expect.stringContaining("patched answer") }] });
   expect(readMessage).toHaveBeenCalledWith(card.messageId);
 });

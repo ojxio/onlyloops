@@ -11,7 +11,7 @@ const WAIT_CALL = "qa-wait";
 function fixtureTransport(prefix, nonce) {
   return {
     async complete(provider, { items, model }) {
-      const prompts = items.filter(i => i.type === "message" && i.role === "user").map(i => i.content);
+      const prompts = items.filter(i => i.type === "message" && i.role === "user").map(i => JSON.parse(i.content).operator_instruction.text);
       const command = prompts.at(-1).slice(prefix.length);
       let text = "";
       const toolCalls = [];
@@ -161,9 +161,12 @@ export async function startHost(env, { report = emit, spawnConsumer = spawn, run
         return;
       }
       if (!text.startsWith(prefix)) return;
-      const match = /^(remember) ([^\s]{1,256})$|^(recall|wait|ping)$/u.exec(text.slice(prefix.length));
-      if (!match) return;
-      const turn = { case: match[1] ?? match[3] };
+      const command = text.slice(prefix.length);
+      const marker = command.slice("remember ".length);
+      const remember = command.startsWith("remember ") && marker.length > 0 && marker.length <= 256 &&
+        Array.from(marker).every(char => char.trim());
+      if (!remember && !["recall", "wait", "ping"].includes(command)) return;
+      const turn = { case: remember ? "remember" : command };
       if (received.has(turn.case)) return;
       received.add(turn.case);
       pending = pending.then(async () => {

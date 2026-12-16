@@ -41,7 +41,7 @@ function remember(set: Set<string>, id: string, limit: number) {
   if (set.size > limit) set.delete(set.values().next().value!);
 }
 const fingerprint = (text: string) => createHash("sha256").update(text.trim().replace(/\s+/g, " ")).digest("hex");
-const progress = (msg: PeerInboundMessage) => msg.isProgress || !msg.text.trim() || /^(working|completed)[.!…]*$/i.test(msg.text.trim());
+const progress = (msg: PeerInboundMessage) => msg.isProgress || !msg.text.trim();
 const looksLikePlatformId = (value: string) => /^(?:ou|cli|on|oc|u)_[A-Za-z0-9_-]+$/.test(value);
 export class PeerExchangeBroker {
   private readonly exchanges = new Map<string, Exchange>();

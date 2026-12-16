@@ -1,3 +1,4 @@
+import { mentionBoundary, trimMentionPrefix } from "./feishu-tokens.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -7,8 +8,6 @@ export interface FeishuInboundMention {
   name?: string;
 }
 
-const INVISIBLE_LEADING_RE = /^[\s\u200b-\u200f\u2060\ufeff]+/u;
-const MENTION_BOUNDARY_RE = /^(?:$|[\s,.;:!?，。；：！？)）\]】/])/;
 const MAX_ANCHOR_ENTRIES = 2000;
 
 /**
@@ -25,20 +24,20 @@ export function isFeishuAddressedElsewhere(
 ): boolean {
   if (leadingMentions !== undefined) return leadingMentions.length > 0;
   if (!mentions.length) return false;
-  const trimmed = rawText.replace(INVISIBLE_LEADING_RE, "");
+  const trimmed = trimMentionPrefix(rawText);
   if (!trimmed) return false;
   for (const m of mentions) {
     if (m.key) {
       if (trimmed.startsWith(m.key)) {
         const rest = trimmed.slice(m.key.length);
-        if (MENTION_BOUNDARY_RE.test(rest)) return true;
+        if (mentionBoundary(rest)) return true;
       }
     }
     if (m.name) {
       const token = m.name.startsWith("@") ? m.name : `@${m.name}`;
       if (trimmed.startsWith(token)) {
         const rest = trimmed.slice(token.length);
-        if (MENTION_BOUNDARY_RE.test(rest)) return true;
+        if (mentionBoundary(rest)) return true;
       }
     }
   }

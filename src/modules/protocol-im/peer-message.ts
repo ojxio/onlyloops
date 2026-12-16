@@ -1,3 +1,5 @@
+import { startsWithToken, mentionBoundary, mentionKey, trimMentionPrefix } from "./feishu-tokens.js";
+import { readCard } from "./feishu-card-content.js";
 import { redact } from "./redact.js";
 import type { PeerInboundMessage, PeerSendRequest } from "../peer-exchange/index.js";
 
@@ -78,11 +80,18 @@ export interface ParsedFeishuInboundEvent {
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const CARD_INLINE_TAGS_RE = /<\/?(?:at|font|card)(?:\s+[^<>]*)?\s*>/gi;
-const INVISIBLE_LEADING_RE = /^[\s\u200b-\u200f\u2060\ufeff]+/u;
-const LEADING_KEY_TOKEN_RE = /^(@_user_\d+)(?=$|[\s,.;:!?，。；：！？)）\]】/\u200b-\u200f\u2060\ufeff])/u;
-const LEADING_AT_TAG_RE = /^<at\s+(?:id|user_id)=["']?([^"'\s>]+)["']?[^>]*>.*?<\/at>/i;
+function inlineMention(text: string) {
+  if (!text.startsWith("<at ")) return;
+  const end = text.indexOf(">");
+  const close = text.indexOf("</at>", end);
+  if (end < 0 || close < 0) return;
+  const attr = text.slice(4, end).trimStart();
+  if (!attr.startsWith("id=") && !attr.startsWith("user_id=")) return;
+  const value = attr.slice(attr.indexOf("=") + 1);
+  const quote = value[0];
+  const id = quote === "'" || quote === '"' ? value.slice(1).split(quote, 1)[0] : value.split(" ", 1)[0];
+  if (id) return { id, length: close + 5 };
+}
 
 function parseContentObject(content: unknown): Record<string, unknown> | undefined {
   if (content && typeof content === "object") return content as Record<string, unknown>;
@@ -116,10 +125,9 @@ function extractLeadingKeyMentions(
   const out: FeishuLeadingMention[] = [];
   let rest = rawText;
   while (rest) {
-    rest = rest.replace(INVISIBLE_LEADING_RE, "");
-    const match = LEADING_KEY_TOKEN_RE.exec(rest);
-    if (!match) break;
-    const key = match[1]!;
+    rest = trimMentionPrefix(rest);
+    const key = mentionKey(rest);
+    if (!key || !mentionBoundary(rest.slice(key.length))) break;
     const known = byKey.get(key);
     out.push({
       key,
@@ -128,7 +136,7 @@ function extractLeadingKeyMentions(
     });
     rest = rest.slice(key.length);
   }
-  return { mentions: out, remainder: rest.replace(INVISIBLE_LEADING_RE, "") };
+  return { mentions: out, remainder: trimMentionPrefix(rest) };
 }
 
 function extractInteractiveLeadingMentions(
@@ -139,22 +147,21 @@ function extractInteractiveLeadingMentions(
   const out: FeishuLeadingMention[] = [];
   let rest = rawWithTags;
   while (rest) {
-    rest = rest.replace(INVISIBLE_LEADING_RE, "");
-    const atTag = LEADING_AT_TAG_RE.exec(rest);
+    rest = trimMentionPrefix(rest);
+    const atTag = inlineMention(rest);
     if (atTag) {
-      const id = atTag[1]!.trim();
+      const id = atTag.id;
       const known = byId.get(id);
       out.push({
         id,
         ...(known?.key ? { key: known.key } : {}),
         ...(known?.name ? { name: known.name } : {}),
       });
-      rest = rest.slice(atTag[0].length);
+      rest = rest.slice(atTag.length);
       continue;
     }
-    const keyMatch = LEADING_KEY_TOKEN_RE.exec(rest);
-    if (keyMatch) {
-      const key = keyMatch[1]!;
+    const key = mentionKey(rest);
+    if (key && mentionBoundary(rest.slice(key.length))) {
       const known = byKey.get(key);
       out.push({
         key,
@@ -193,7 +200,7 @@ function extractPostParts(
       if (!node || typeof node !== "object") continue;
       const n = node as Record<string, unknown>;
       if ((n.tag === "text" || n.tag === "md") && typeof n.text === "string") {
-        if (n.text.replace(INVISIBLE_LEADING_RE, "")) consuming = false;
+        if (trimMentionPrefix(n.text)) consuming = false;
         line.push(n.text);
         if (scanningLeading) {
           const { mentions, remainder } = extractLeadingKeyMentions(n.text, byKey);
@@ -245,51 +252,20 @@ function extractPostParts(
   return { title, body, fullText, imageKeys, leadingMentions, addressedBody };
 }
 
-function extractInteractiveNodeText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.map(extractInteractiveNodeText).filter(Boolean).join("\n");
-  if (!value || typeof value !== "object") return "";
-  const node = value as Record<string, unknown>;
-  if (node.tag === "button" || node.tag === "hr") return "";
-  return ["header", "title", "body", "elements", "columns", "text", "content", "zh_cn", "en_us"]
-    .filter((k) => k in node)
-    .map((k) => extractInteractiveNodeText(node[k]))
-    .filter(Boolean)
-    .join("\n");
-}
-
-// Schema 2 cards put the status in a column set. The API may omit button callbacks.
-function interactiveState(card: unknown): "progress" | "final" | undefined {
-  const elements = record(record(card).body).elements ?? record(card).elements;
-  if (!Array.isArray(elements)) return;
-  const footer = record(elements.at(-1));
-  // History responses can drop text_size while retaining the styled footer and tool count.
-  const footerText = cleanInteractiveText(extractInteractiveNodeText(footer));
-  if (footer.tag === "markdown" && /^(done|failed|aborted)\s*·/i.test(footerText) &&
-      /·\s*\d+ tools\b/.test(footerText)) return "final";
-  for (const element of elements) {
-    const { tag, columns } = record(element);
-    if (tag !== "column_set" || !Array.isArray(columns)) continue;
-    const status = cleanInteractiveText(extractInteractiveNodeText(columns[0]));
-    if (/^\*\*(running|waiting[ _]approval)\*\*\s*·/i.test(status)) return "progress";
-    for (const column of columns) {
-      const children = record(column).elements;
-      if (!Array.isArray(children)) continue;
-      for (const child of children) {
-        const { tag, behaviors } = record(child);
-        if (tag === "button" && Array.isArray(behaviors) && behaviors.some(b =>
-          record(b).type === "callback" && record(record(b).value).kind === "stop")) return "progress";
-      }
-    }
-  }
-}
-
 function cleanInteractiveText(rawWithTags: string): string {
-  return rawWithTags
-    .replace(CARD_INLINE_TAGS_RE, " ")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  let start = 0, result = "";
+  while (start < rawWithTags.length) {
+    const open = rawWithTags.indexOf("<", start);
+    if (open < 0) break;
+    const close = rawWithTags.indexOf(">", open);
+    if (close < 0) break;
+    const tag = rawWithTags.slice(open + 1, close).toLowerCase();
+    if (["at", "font", "card"].some(name => tag === "/" + name || startsWithToken(tag, name))) {
+      result += rawWithTags.slice(start, open) + " ";
+    } else result += rawWithTags.slice(start, close + 1);
+    start = close + 1;
+  }
+  return (result + rawWithTags.slice(start)).split("\n").map(line => line.trimEnd()).join("\n").trim();
 }
 
 export function normalizeInboundMentions(mentions: unknown): FeishuNormalizedMention[] {
@@ -319,11 +295,18 @@ function restoreNormalized(text: string, list: ReadonlyArray<FeishuNormalizedMen
     if (m.key && m.name) byKey.set(m.key, `@${m.name}`);
   }
   if (byKey.size === 0) return text;
-  return text.replace(/@_user_\d+(?!\d)/g, (match) => byKey.get(match) ?? match);
+  let start = 0, result = "";
+  for (let i = text.indexOf("@_user_"); i >= 0; i = text.indexOf("@_user_", i + 1)) {
+    const key = mentionKey(text, i);
+    if (!key) continue;
+    result += text.slice(start, i) + (byKey.get(key) ?? key);
+    start = i + key.length;
+  }
+  return result + text.slice(start);
 }
 
 function stripLeadingAndRestore(rawText: string, list: ReadonlyArray<FeishuNormalizedMention>, self?: ReadonlySet<string>): string {
-  let text = rawText.replace(INVISIBLE_LEADING_RE, "");
+  let text = trimMentionPrefix(rawText);
   const isSelf = (m: FeishuNormalizedMention) => Boolean(m.id && self?.has(m.id));
   const includesSelf = list.some(isSelf);
   // A compact name shared with another or unidentified recipient cannot prove
@@ -334,25 +317,15 @@ function stripLeadingAndRestore(rawText: string, list: ReadonlyArray<FeishuNorma
     .filter(m => !includesSelf || !otherNames.has(m.name))
     .filter(m => !m.key || !rawText.includes(m.key))
     .map(m => m.name ?? "").filter(Boolean).sort((a, b) => b.length - a.length);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    const nextPlaceholder = text.replace(/^(@_user_\d+)\s*/, (token, key) =>
-      includesSelf && !addressed.some(m => m.key === key) ? token : "");
-    if (nextPlaceholder !== text) {
-      text = nextPlaceholder.replace(INVISIBLE_LEADING_RE, "");
-      changed = true;
+  while (text) {
+    const key = mentionKey(text);
+    if (key && addressed.some(m => m.key === key)) {
+      text = trimMentionPrefix(text.slice(key.length));
       continue;
     }
-    for (const name of names) {
-      const re = new RegExp(`^@${escapeRegExp(name)}(?:\\s+|$)`);
-      const next = text.replace(re, "");
-      if (next !== text) {
-        text = next.replace(INVISIBLE_LEADING_RE, "");
-        changed = true;
-        break;
-      }
-    }
+    const name = names.find(name => startsWithToken(text, `@${name}`));
+    if (!name) break;
+    text = trimMentionPrefix(text.slice(name.length + 1));
   }
   return restoreNormalized(text, list).trim();
 }
@@ -371,7 +344,7 @@ export function extractFeishuRawText(messageType: string, content: unknown): str
       return post.fullText;
     }
     if (kind === "interactive") {
-      return cleanInteractiveText(extractInteractiveNodeText(parsed));
+      return cleanInteractiveText(readCard(parsed).text);
     }
     if (typeof parsed.text === "string") return parsed.text;
     return "";
@@ -436,7 +409,7 @@ export function parseFeishuInboundEvent(raw: unknown, self?: ReadonlySet<string>
   let addressedBody: string | undefined;
   let imageKeys: string[] = [];
   let leadingMentions: FeishuLeadingMention[] = [];
-  let cardTitle = "";
+  const card = kind === "interactive" && parsed ? readCard(parsed) : undefined;
 
   if (kind === "image") {
     if (parsed && typeof parsed.image_key === "string" && parsed.image_key.trim()) {
@@ -458,9 +431,8 @@ export function parseFeishuInboundEvent(raw: unknown, self?: ReadonlySet<string>
       leadingMentions = extractLeadingKeyMentions(rawContent, byKey).mentions;
     }
   } else if (kind === "interactive") {
-    if (parsed) {
-      cardTitle = extractInteractiveNodeText(record(parsed.header).title).trim() || extractInteractiveNodeText(parsed.title).trim();
-      const rawWithTags = extractInteractiveNodeText(parsed);
+    if (card) {
+      const rawWithTags = card.text;
       leadingMentions = extractInteractiveLeadingMentions(rawWithTags, byKey, byId);
       rawText = cleanInteractiveText(rawWithTags);
       bodyText = rawText;
@@ -488,9 +460,7 @@ export function parseFeishuInboundEvent(raw: unknown, self?: ReadonlySet<string>
   const parentId = str(row.reply_to) ?? str(row.parent_id);
   const createdAtMs = Number(row.create_time ?? row.create_time_ms) || Date.now();
   const isCard = kind === "interactive";
-  const state = isCard ? interactiveState(parsed) : undefined;
-  // Only legacy cards need a title fallback. Markdown may quote progress labels.
-  const isProgress = state === "progress" || (isCard && state === undefined && /^working$/i.test(cardTitle));
+  const isProgress = card?.progress ?? false;
 
   const peerMessage: PeerInboundMessage | undefined =
     messageId && (kind === "text" || kind === "interactive" || kind === "post")
@@ -500,12 +470,13 @@ export function parseFeishuInboundEvent(raw: unknown, self?: ReadonlySet<string>
           chatType,
           senderId,
           senderType,
+          messageType: kind,
           threadId,
           rootId,
           replyTo: parentId,
           text: restoredForPeer,
           isCard,
-          ...(state === "final" ? { isFinalCard: true } : {}),
+          ...(card?.final ? { isFinalCard: true } : {}),
           isProgress,
           createdAtMs,
         }

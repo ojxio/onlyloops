@@ -1,3 +1,4 @@
+import { currentText, envelope } from "./feishu-input.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -427,7 +428,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     await steerBridge.handleMessage({ chatId: "oc_steer", messageId: "om_s2", text: "steer msg" });
     steerTurn.resolve();
     await sp1;
-    expect(steered).toEqual(["steer msg"]);
+    expect(steered.map(currentText)).toEqual(["steer msg"]);
     expect(reactions).not.toContain("+om_s2:Get");
     expect(reactions).toContain("+om_s2:OK");
 
@@ -464,7 +465,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       callId: "c1",
       result: { output: "ok", exitCode: 0, timedOut: false, aborted: false, truncated: false, durationMs: 1, backend: "local" },
     });
-    await bridge.handleMessage({ chatId: "oc_opt", messageId: "om_stop", senderId: "ou_1", text: "/stop" });
+    await bridge.handleMessage({ chatId: "oc_opt", messageId: "om_stop", senderId: "ou_1", senderType: "user", text: "/stop" });
     await p1;
 
     expect(reactions).toContain("+om_active:Get");
@@ -494,7 +495,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       });
       let bridge = start();
       const send = (chatId: string, text: string, messageId: string) => bridge.handleMessage({
-        chatId, chatType: chatId === "group" ? "group" : "p2p", senderId: "peer", mentioned: true,
+        chatId, senderType: "user", chatType: chatId === "group" ? "group" : "p2p", senderId: "peer", mentioned: true,
         text, messageId, threadId: `thread-${messageId}`,
       });
       expect(await send("group", "/cot off", "a")).toMatchObject({ status: "command", command: "/cot" });
@@ -588,7 +589,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     const p1 = bridge.handleMessage({ chatId: "oc_1", messageId: "om_1", text: "first" });
     const p2 = bridge.handleMessage({ chatId: "oc_1", messageId: "om_2", text: "queued" });
     await Promise.resolve();
-    await bridge.handleMessage({ chatId: "oc_1", messageId: "om_stop", text: "/stop" });
+    await bridge.handleMessage({ chatId: "oc_1", messageId: "om_stop", senderType: "user", text: "/stop" });
     await Promise.all([p1, p2]);
 
     expect(messenger.addReaction).toHaveBeenCalledWith("om_1", "OK");
@@ -653,7 +654,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     const turn = bridge.handleMessage({ chatId: "oc_1", messageId: "om_u3", senderId: "ou_1", text: "clean" });
     await Promise.resolve();
     await Promise.resolve();
-    await bridge.handleMessage({ chatId: "oc_1", messageId: "om_stop", senderId: "ou_1", text: "/stop" });
+    await bridge.handleMessage({ chatId: "oc_1", messageId: "om_stop", senderId: "ou_1", senderType: "user", text: "/stop" });
     await turn;
 
     expect(patched.length).toBeGreaterThanOrEqual(1);
@@ -911,11 +912,8 @@ describe("Feishu quote chains, bare @mentions, and post rich text", () => {
     // Quoting a brand-new unseen parent combines quote + follow-up text
     await bridge.handleMessage({ chatId: "oc_1", messageId: "om_3", parentId: "om_parent_2", mentioned: true, text: "verify links" });
 
-    expect(prompts).toEqual([
-      "[Quoted message]\nPlease review PR #26",
-      "focus on tests",
-      "[Quoted message]\nAlso check docs\n\nverify links",
-    ]);
+    expect(prompts.map(envelope).map(m => m.quote?.text)).toEqual(["Please review PR #26", undefined, "Also check docs"]);
+    expect(prompts.map(currentText)).toEqual(["", "focus on tests", "verify links"]);
   });
 
   it("replies with a Ready notice card on an unquoted bare @mention instead of dropping silently", async () => {
@@ -1043,7 +1041,7 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
       // 2. Top-level @bot question starts a thread via replyInThread
       await bridge1.handleMessage({ chatId: "oc_g1", chatType: "group", messageId: "om_root", mentioned: true, text: "can you do per-chat profiles?" });
       expect(createdSessions).toHaveLength(1);
-      expect(prompts).toEqual(["can you do per-chat profiles?"]);
+      expect(prompts.map(currentText)).toEqual(["can you do per-chat profiles?"]);
 
       // 3. Follow-up inside the spawned thread WITHOUT @bot -> admitted to the EXACT SAME session
       await bridge1.handleMessage({
@@ -1150,15 +1148,13 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
     await bridge.handleMessage({ chatId: "oc_1", threadId: "omt_9", messageId: "om_t2", mentioned: true, text: "did you see it?" });
     await bridge.handleMessage({ chatId: "oc_1", threadId: "omt_9", messageId: "om_t3", mentioned: true, text: "next question" });
 
-    expect(prompts).toEqual([
-      "[Thread context]\nclarification: agent profile\n\ndid you see it?",
-      "next question",
-    ]);
+    expect(prompts.map(currentText)).toEqual(["did you see it?", "next question"]);
+    expect(prompts.map(envelope).map(m => m.history)).toMatchObject([[{ text: "clarification: agent profile" }], []]);
 
     // Degrades cleanly when listThreadMessages fails (e.g. 230027 missing group_msg)
     listThreadMessages.mockRejectedValueOnce(new Error("230027 access denied"));
     await bridge.handleMessage({ chatId: "oc_1", threadId: "omt_9", messageId: "om_t4", mentioned: true, text: "still works" });
-    expect(prompts[2]).toBe("still works");
+    expect(currentText(prompts[2])).toBe("still works");
   });
 
   it("restores @_user_N in parsePeerMessage and strips quote headers / raw IDs from visible card titles", () => {
@@ -1430,7 +1426,7 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
       }) + "\n",
     );
 
-    // 3. Bot interactive progress card mentioning self -> ignored (both header.title and flat content.title)
+    // 3. Progress markers work independently of title shape or translated labels
     msgChild.stdout.write(
       JSON.stringify({
         chat_id: "oc_1",
@@ -1440,7 +1436,7 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
         sender_id: "cli_helper",
         sender_type: "app",
         mentions: [{ key: "@_user_1", id: "ou_self", name: "" }],
-        content: JSON.stringify({ header: { title: { content: "Working" } }, elements: [] }),
+        content: JSON.stringify({ header: { title: { content: "Working" } }, elements: [{ tag: "markdown", element_id: "onlyloops_progress" }] }),
       }) + "\n",
     );
     msgChild.stdout.write(
@@ -1452,7 +1448,7 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
         sender_id: "cli_helper",
         sender_type: "app",
         mentions: [{ key: "@_user_1", id: "ou_self", name: "" }],
-        content: JSON.stringify({ title: "Working", elements: [] }),
+        content: JSON.stringify({ title: "Working", elements: [{ tag: "markdown", element_id: "onlyloops_progress" }] }),
       }) + "\n",
     );
 
@@ -1520,7 +1516,7 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
       mentioned: true,
       text: "",
     });
-    expect(prompts).toEqual(["Fetched card body for PR #26"]);
+    expect(envelope(prompts[0]).peer_message.text).toBe("Fetched card body for PR #26");
 
     sendCard.mockClear();
     replyCard.mockClear();

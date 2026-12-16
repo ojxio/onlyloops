@@ -1,3 +1,4 @@
+import { currentText, envelope } from "./feishu-input.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   ApprovalGate, FeishuSessionBridge, classifyFeishuMessageKind, isFeishuAddressedElsewhere,
@@ -113,7 +114,7 @@ describe("Feishu single-source inbound parsing & kind classification", () => {
     const outcome = await bridge.handleMessage({
       chatId: "oc_1",
       chatType: "group",
-      messageType: "post",
+      senderType: "user", messageType: "post",
       messageId: "om_post_title_cmd",
       mentioned: true,
       text: parsed!.text,
@@ -123,7 +124,7 @@ describe("Feishu single-source inbound parsing & kind classification", () => {
 
     expect(outcome.status).toBe("dispatched");
     expect(aborted).not.toHaveBeenCalled();
-    expect(prompts).toEqual(["/stop"]);
+    expect(prompts.map(currentText)).toEqual(["/stop"]);
   });
 
   it("preserves mention-only native post replies that quote a parent message", async () => {
@@ -171,7 +172,7 @@ describe("Feishu single-source inbound parsing & kind classification", () => {
     const outcome = await bridge.handleMessage({
       chatId: "oc_1",
       chatType: "group",
-      messageType: "post",
+      senderType: "user", messageType: "post",
       messageId: "om_post_mention_only",
       parentId: "om_parent_card",
       mentioned: true,
@@ -182,12 +183,12 @@ describe("Feishu single-source inbound parsing & kind classification", () => {
     });
 
     expect(outcome.status).toBe("dispatched");
-    expect(prompts).toEqual(["[Quoted message]\nThe change needs review"]);
+    expect(envelope(prompts[0]).quote.text).toBe("The change needs review");
   });
 });
 
 const other = { key: "@_user_1", id: "ou_other", name: "Alex" };
-const row = { chat_id: "oc_chat", sender_id: "ou_user", message_id: "om_one", msg_type: "text",
+const row = { sender_type: "user", chat_id: "oc_chat", sender_id: "ou_user", message_id: "om_one", msg_type: "text",
   updated: true, mentions: [{ ...other, id: { open_id: other.id } }], body: { content: '{"text":"@Alex ask @_user_1"}' } };
 
 it.each([
@@ -207,7 +208,7 @@ it.each([
   const outcome = await bridge.handleMessage({ chatId: "oc_chat", chatType: "group", senderId: "ou_user", messageId: "om_one",
     text: "ask @Alex", rawText: "@Alex ask @Alex", mentions: [other] });
   expect(outcome.status).toBe(expected);
-  if (expected === "dispatched") expect(run).toHaveBeenCalledWith("@Alex ask @Alex");
+  if (expected === "dispatched") expect(currentText(run.mock.calls[0]?.[0])).toBe("@Alex ask @Alex");
   else expect(run).not.toHaveBeenCalled();
 });
 
@@ -255,7 +256,7 @@ it.each([
   });
   const outcome = await bridge.handleMessage({ ...parsed, mentioned: true, messageType: "post", chatType: "group" });
   expect(outcome.status).toBe(expected);
-  if (mixed) expect(run).toHaveBeenCalledWith("@Alex /stop");
+  if (mixed) expect(currentText(run.mock.calls[0]?.[0])).toBe("@Alex /stop");
   else {
     expect(outcome).toMatchObject({ command: "/stop" });
     expect(run).not.toHaveBeenCalled();

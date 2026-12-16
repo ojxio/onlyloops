@@ -300,6 +300,7 @@ export class LarkCliEventSource {
     const receive = (key: string, line: string) => {
       try {
         const payload = JSON.parse(line);
+        if (payload.header?.event_type && payload.header.event_type !== key) return;
         const raw = payload.event ?? payload;
         const event = raw.message ? { ...raw.message, sender: raw.sender, sender_type: raw.sender?.sender_type } : raw;
         if (key === "card.action.trigger" && event?.context) {
@@ -312,7 +313,9 @@ export class LarkCliEventSource {
         if (key === "im.message.receive_v1" && inbox.seenMessage(event.chat_id, event.message_id)) return;
         const parsed = key === "im.message.receive_v1" ? parseFeishuInboundEvent(event, botIds) : undefined;
         const peer = parsed?.peerMessage;
-        if (peer && this.options.onPeerMessage && this.options.shouldCapturePeer?.(peer)) {
+        // A human stop must go through authorization and admission even during a peer wait.
+        const stop = parsed?.senderType === "user" && (parsed.kind === "text" || parsed.kind === "post") && parsed.commandText === "/stop";
+        if (!stop && peer && this.options.onPeerMessage && this.options.shouldCapturePeer?.(peer)) {
           if (inbox.claim(peer)) Promise.resolve(this.options.onPeerMessage(peer)).catch(report);
           return;
         }

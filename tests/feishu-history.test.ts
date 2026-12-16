@@ -1,3 +1,4 @@
+import { currentText, envelope } from "./feishu-input.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -130,7 +131,7 @@ describe("scoped Feishu history", () => {
         const read = ctx!.readUnseenScopeMessages!;
         reads.push(read);
         return { subscribe: () => () => {}, abort() {}, async run(input) {
-          if (input === "read") results.push((await read()).messages.map(m => m.messageId));
+          if (currentText(input) === "read") results.push((await read()).messages.map(m => m.messageId));
           return { text: "done", stopReason: "completed" };
         } };
       },
@@ -203,7 +204,8 @@ describe("scoped Feishu history", () => {
     items.splice(1, 2, row(1), row(2));
     await bridge.handleMessage({ ...msg, messageId: "second" });
     expect(prompts[0]).not.toContain("message 0");
-    expect(prompts[1]).toBe("[Thread context]\nmessage 0\n---\nmessage 1\n---\nmessage 2\n\ngo");
+    expect(envelope(prompts[1]).history).toMatchObject([{ text: "message 0" }, { text: "message 1" }, { text: "message 2" }]);
+    expect(currentText(prompts[1])).toBe("go");
   });
 
   it("recovers edited progress and empty cards even after an off-page update", async () => {

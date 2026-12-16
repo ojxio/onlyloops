@@ -1,3 +1,4 @@
+import { currentText } from "./feishu-input.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -148,8 +149,8 @@ it("patches one threaded turn, routes approvals, steers, stops and explicitly im
     createSession(id): FeishuSessionHost {
       sessionId = id;
       return { abort, steer, setRequestedModel: model, subscribe(fn) { emit = fn; return () => {}; }, async run(text) {
-        prompts.push(text);
-        if (text === "first") await ready.promise;
+        prompts.push(currentText(text));
+        if (prompts.at(-1) === "first") await ready.promise;
         const decision = await gate.requestApproval({ sessionId, command: "echo ok", reason: "Review" });
         decisions.push(decision);
         return { stopReason: "completed", text: "**Answer**\nOK\nOptions: Again" };
@@ -157,7 +158,7 @@ it("patches one threaded turn, routes approvals, steers, stops and explicitly im
     },
   });
   let seq = 0;
-  const message = (text: string) => bridge.handleMessage({ text, chatId: "chat", threadId: "thread", messageId: seq++ ? `reply-${seq}` : "parent" });
+  const message = (text: string) => bridge.handleMessage({ senderType: "user", text, chatId: "chat", threadId: "thread", messageId: seq++ ? `reply-${seq}` : "parent" });
   const run = message("first"); await tick();
   expect(messenger.replyCard).toHaveBeenCalledWith("parent", expect.objectContaining({ schema: "2.0" }), { replyInThread: true });
   for (const delta of ["hi there password=fix", "ture-pass"]) emit!({ type: "text_delta", sessionId, turn: 1, delta });
@@ -167,7 +168,7 @@ it("patches one threaded turn, routes approvals, steers, stops and explicitly im
   await vi.advanceTimersByTimeAsync(999); expect(messenger.patchCard).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1); expect(messenger.patchCard).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(messenger.patchCard.mock.calls[0])).toContain("hi there password=[redacted]");
-  await message("extra"); expect(steer).toHaveBeenCalledWith("extra");
+  await message("extra"); expect(currentText(steer.mock.calls[0]?.[0])).toBe("extra");
   await message("/model second"); expect(model).not.toHaveBeenCalled();
   ready.resolve(); await tick();
   const [pending] = gate.listPending();
@@ -203,7 +204,7 @@ it("drains queued messages in order after a delivery failure and reuses the sess
   const second = bridge.handleMessage({ chatId: "chat", text: "two" });
   firstDelivery.reject(new Error("Send failed"));
   await expect(first).rejects.toThrow("Send failed"); await second;
-  expect(run.mock.calls).toEqual([["two"]]);
+  expect(run.mock.calls.map(([input]) => currentText(input))).toEqual(["two"]);
   expect(factory).toHaveBeenCalledTimes(1);
   await new FeishuSessionBridge(options).handleMessage({ chatId: "chat", text: "three" });
   expect(factory.mock.calls[0]).toEqual(factory.mock.calls[1]);
@@ -393,7 +394,7 @@ it("replies to each queued thread message and binds its approval to its sender",
   const messenger = { sendCard: vi.fn(), patchCard: vi.fn(), replyCard: vi.fn(async (_anchor: string) => "card") };
   const bridge = new FeishuSessionBridge({ gate, messenger, createSession: sessionId => ({
     subscribe: () => () => {}, abort() {}, async run(text) {
-      await gate.requestApproval({ sessionId, command: text, reason: "Review" });
+      await gate.requestApproval({ sessionId, command: currentText(text), reason: "Review" });
       return { text, stopReason: "completed" };
     },
   }) });
@@ -441,7 +442,7 @@ it("shares command and picker selections across existing and new threads only wi
     },
   });
   const send = (chatId: string, messageId: string, text: string, rootId?: string) =>
-    bridge.handleMessage({ chatId, messageId, rootId, text, chatType: "group", mentioned: true });
+    bridge.handleMessage({ senderType: "user", chatId, messageId, rootId, text, chatType: "group", mentioned: true });
   await send("a", "old", "hello");
   await send("a", "command", "/model one");
   await send("a", "followup", "hello", "old");
@@ -480,15 +481,15 @@ it("handles /model list, fuzzy search, unique switch, and pick_model callback", 
     },
   });
 
-  await bridge.handleMessage({ chatId: "chat", text: "/model" });
+  await bridge.handleMessage({ chatId: "chat", senderType: "user", text: "/model" });
   expect(JSON.stringify(cards.at(-1))).toContain("collapsible_panel");
   expect(JSON.stringify(cards.at(-1))).toContain("14 available models");
 
-  await bridge.handleMessage({ chatId: "chat", text: "/model mini" });
+  await bridge.handleMessage({ chatId: "chat", senderType: "user", text: "/model mini" });
   expect(JSON.stringify(cards.at(-1))).toContain('"kind":"pick_model"');
   expect(setRequestedModel).not.toHaveBeenCalled();
 
-  await bridge.handleMessage({ chatId: "chat", text: "/model large" });
+  await bridge.handleMessage({ chatId: "chat", senderType: "user", text: "/model large" });
   expect(setRequestedModel).toHaveBeenCalledWith("demo/example-large");
   expect(JSON.stringify(cards.at(-1))).toContain("Switched model to `demo/example-large`");
 
@@ -542,7 +543,7 @@ it("reports a deferred model failure and cleans up before the next turn", async 
       setRequestedModel(model) { if (model === "bad" && unsubscribe.mock.calls.length) throw new Error("unsupported choice"); },
     }),
   });
-  const send = (messageId: string, text: string) => bridge.handleMessage({ chatId: "a", chatType: "group", mentioned: true, messageId, text });
+  const send = (messageId: string, text: string) => bridge.handleMessage({ senderType: "user", chatId: "a", chatType: "group", mentioned: true, messageId, text });
   await send("choice", "/model bad");
   await send("first", "hello");
   await send("second", "hello");

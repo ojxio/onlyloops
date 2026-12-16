@@ -1,3 +1,4 @@
+import { currentText } from "./feishu-input.js";
 import { createDelivery, upgradeContextModule, withUpgradeContext } from "../scripts/feishu-host/upgrade-notify.mjs";
 import { finishUpgrade, outbox, readUpgrade, resultPath } from "../scripts/feishu-host/upgrade-state.mjs";
 import { EventEmitter } from "node:events";
@@ -195,7 +196,7 @@ describe("reloadable Feishu worker", () => {
     });
     let run;
     if (kind === "button") {
-      await worker.handleMessage({ chatId: "chat", text: "/model" });
+      await worker.handleMessage({ chatId: "chat", senderType: "user", text: "/model" });
       const toast = await worker.handleCardCallback({ event: { operator: { open_id: "user" },
         action: { value: { kind: "reply_option", sessionId, label: "Deploy" } } } });
       expect(toast.toast.type).toBe("info");
@@ -580,7 +581,7 @@ describe("upgrade receipts", () => {
       messenger: { sendCard: async () => "card", replyCard: async () => "card", patchCard: async () => {} },
       createSession: () => ({ subscribe: () => () => {}, abort() {}, steer() { steered.resolve(); },
         async run(input) {
-          if (input === "first") { entered.resolve(); await steered.promise; }
+          if (currentText(input) === "first") { entered.resolve(); await steered.promise; }
           contexts.push(upgradeContextModule.beforeBash({ env: {} }).request.env);
           return { text: "done", stopReason: "completed" };
         } }),

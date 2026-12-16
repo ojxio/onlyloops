@@ -105,10 +105,21 @@ export function parseWiringCommandArgs(rawArgs: string): {
     memoEnabled?: boolean;
     model?: string;
   } = {};
-  const tokenRe = /([a-zA-Z_]+)=(?:"([^"]*)"|'([^']*)'|(\S+))/g;
-  for (const match of trimmed.matchAll(tokenRe)) {
-    const key = match[1]!.toLowerCase();
-    const val = (match[2] ?? match[3] ?? match[4] ?? "").trim();
+  let i = 0;
+  while (i < trimmed.length) {
+    while (i < trimmed.length && !trimmed[i]!.trim()) i++;
+    const start = i;
+    while (i < trimmed.length && trimmed[i] !== "=" && trimmed[i]!.trim()) i++;
+    if (trimmed[i] !== "=") continue;
+    const key = trimmed.slice(start, i++).toLowerCase();
+    const quote = trimmed[i];
+    const quoted = quote === '"' || quote === "'";
+    if (quoted) i++;
+    const valueStart = i;
+    while (i < trimmed.length && (quoted ? trimmed[i] !== quote : trimmed[i]!.trim())) i++;
+    if (quoted && i === trimmed.length) break;
+    const val = trimmed.slice(valueStart, i).trim();
+    if (quoted) i++;
     if (!val) continue;
     if (key === "cwd" || key === "workdir" || key === "dir") out.cwd = val;
     else if (key === "profile") out.profile = val;
