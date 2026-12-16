@@ -1,3 +1,4 @@
+import { currentText } from "./feishu-input.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -100,6 +101,9 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
         requireMention: false,
         sandboxMode: "strict",
         memoEnabled: true,
+      });
+      expect(parseWiringCommandArgs(`cwd="/work/with spaces" profile='dev' memo=0`)).toEqual({
+        cwd: "/work/with spaces", profile: "dev", memoEnabled: false,
       });
       expect(parseWiringCommandArgs("unwire")).toEqual({ unwire: true });
     } finally {
@@ -238,7 +242,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
       });
       let bridge = start(store);
       const send = (messageId: string, text: string, rootId?: string) => bridge.handleMessage({
-        chatId: "chat", chatType: "group", senderId: "owner", mentioned: true, messageId, text, rootId,
+        chatId: "chat", chatType: "group", senderType: "user", senderId: "owner", mentioned: true, messageId, text, rootId,
       });
       await send("command", "/model one");
       await send("fresh", "hello");
@@ -368,7 +372,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
       // Wait a tick for replayed handleMessage turn to complete
       await new Promise((r) => setTimeout(r, 20));
       expect(runs).toHaveLength(1);
-      expect(runs[0]!.input).toBe("check simulator status");
+      expect(currentText(runs[0]!.input)).toBe("check simulator status");
       expect(sessionContexts[0]!.ctx?.binding).toMatchObject({
         chatId: "oc_group_a",
         cwd: "/repos/simulator",
@@ -396,7 +400,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
         text: "unlisted user",
       });
       expect(runs).toHaveLength(2);
-      expect(runs[1]!.input).toBe("collab message");
+      expect(currentText(runs[1]!.input)).toBe("collab message");
 
       // 6. Second group wired via inline /wire shortcut gets completely separate workdir & profile
       await bridge.handleMessage({
@@ -405,7 +409,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
         messageId: "om_b_wire",
         senderId: "ou_owner",
         mentioned: true,
-        text: "/wire cwd=/repos/onlyloops profile=dev sandbox=strict mention=true memo=false",
+        senderType: "user", text: "/wire cwd=/repos/onlyloops profile=dev sandbox=strict mention=true memo=false",
       });
       await bridge.handleMessage({
         chatId: "oc_group_b",
@@ -564,7 +568,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
         messageId: "om_rewire",
         senderId: "ou_owner",
         mentioned: true,
-        text: "/wire cwd=/data00/home/alice/repo-v2",
+        senderType: "user", text: "/wire cwd=/data00/home/alice/repo-v2",
       });
       for (const action of [{ kind: "pick_model", model: "old" }, { kind: "reply_option", label: "Retry" }]) {
         const response = await bridge.handleCardCallback({ operator: { open_id: "ou_owner" },
@@ -618,7 +622,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
         messageId: "om_unwire_cmd",
         senderId: "ou_owner",
         mentioned: true,
-        text: "/wire unwire",
+        senderType: "user", text: "/wire unwire",
       });
       await busyTurn2;
       expect(aborts.length).toBeGreaterThanOrEqual(1);
@@ -639,7 +643,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
         messageId: "om_p2",
         senderId: "ou_owner",
         mentioned: true,
-        text: "/wire cwd=/repo-inline",
+        senderType: "user", text: "/wire cwd=/repo-inline",
       });
       expect(deletedEphemeral).toContain(offerCardId);
       // Clicking the stale offer button afterwards must not replay "first ask"
@@ -692,7 +696,7 @@ it("rejects a foreign command before owner wiring or anchored session side effec
         },
       }),
     });
-    const base = { chatId: "room", chatType: "group" as const, senderId: "owner", threadId: "topic" };
+    const base = { senderType: "user" as const, chatId: "room", chatType: "group" as const, senderId: "owner", threadId: "topic" };
     const turn = bridge.handleMessage({ ...base, mentioned: true, messageId: "root", text: "hello" });
     await started.promise;
     const mentions = [{ key: "@_user_1", id: "ou_other", name: "Other" }];
@@ -744,7 +748,7 @@ it.each(["text", "post"])("preserves ambiguous same-name %s mentions through hos
   const send = async (text: string, mentions = [self, other]) => {
     const content = messageType === "text" ? { text } : { title: "Title", content: [[{ tag: "text", text }]] };
     const index = host.mock.calls.length;
-    stream.stdout.write(JSON.stringify({ chat_id: "room", chat_type: "group", thread_id: "topic", sender_id: "owner",
+    stream.stdout.write(JSON.stringify({ chat_id: "room", chat_type: "group", thread_id: "topic", sender_id: "owner", sender_type: "user",
       message_id: `message-${index}`, message_type: messageType, content: JSON.stringify(content), mentions }) + "\n");
     const msg = host.mock.calls[index]?.[0];
     return [msg?.commandText ?? msg?.text, (await host.mock.results[index]?.value)?.status];

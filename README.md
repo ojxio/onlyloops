@@ -202,6 +202,10 @@ onlyloops feishu up       # Background service (systemd --user or launchd)
 2. With no filters or wired chats, choose access and wait for the listener to connect. Follow the printed link to open the bot’s private chat, or search for the displayed bot name. Send the one-time code **in that private chat** within five minutes. The link contains only the public app ID. If publication took longer, rerun the command. Choose `1` or Enter for your DMs and mentions in groups, `2` to also send setup cards, `3` for this DM only or `4` to cancel. `up` saves the filters in the service configuration. Use `restart` to reuse them. `start` keeps them for this run only.
 3. Send a new message and try a card button to check both subscriptions. `auth` and `doctor` verify bot API access only.
 
+**Messages and controls.** Send `/stop` as a human text message or in a post body to interrupt a turn. Stop buttons and approval decisions use `card.action.trigger`. The bridge ignores slash commands from apps, cards and unidentified senders. Custom adapters must pass `senderType: "user"` only for verified human events and supply `commandText` from the body for posts.
+
+Session hosts receive Feishu text as a JSON envelope with `history`, `quote`, `peer_message` and `operator_instruction`. Each message carries `sender_type`, `msg_type`, `message_id` and `parent_id`. The bridge reads supported card text nodes and ignores controls. If the platform only returns flattened text, it stays in the peer message or read-only context. Cards without structural state markers remain unclassified, regardless of their wording.
+
 For keyless setup, provide `--app-id`, set `feishu.appId` in the user settings, or reuse the last successful keyless `up` selection. Use `--profile` to select a saved profile explicitly. When keyless authentication fails, scripts get exit 4 and a suggested profile command.
 
 ```bash

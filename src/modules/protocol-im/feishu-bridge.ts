@@ -1,7 +1,8 @@
+import { startsWithToken } from "./feishu-tokens.js";
 import { createHash } from "node:crypto";
 import type { Conversation, FeishuSessionHost, TurnMessage } from "./feishu-conversation.js";
 import { FeishuHistory, type ReadFeishuHistory } from "./feishu-history.js";
-import { FeishuInputContext } from "./feishu-context.js";
+import { FeishuInputContext, feishuInput } from "./feishu-context.js";
 import { createIMAdapterModule } from "./adapter.js";
 import { ApprovalGate, TurnSnapshotTracker, type IMCallbackAction } from "./primitives.js";
 import {
@@ -354,7 +355,11 @@ export class FeishuSessionBridge {
 
   private async dispatch(msg: AdmittedMessage): Promise<FeishuInboundOutcome> {
     let rawText = msg.text.trim();
-    let commandText = (msg.commandText ?? rawText).trim();
+    // Only the current human text or post body can carry a slash command.
+    // Missing sender metadata, titles, cards, history and quoted text confer no authority.
+    let commandText = msg.senderType !== "user" ? ""
+      : msg.messageType === "post" ? msg.commandText?.trim() ?? ""
+      : !msg.messageType || msg.messageType === "text" ? rawText : "";
     const isDm = msg.chatType === "p2p";
     let binding: ChatBinding | undefined;
 
@@ -403,7 +408,7 @@ export class FeishuSessionBridge {
       this.stopTurn(s);
       return { status: "command", sessionId: s.id, command: "/stop" };
     }
-    if (commandText === "/cot" || /^\/cot\s+/.test(commandText)) {
+    if (startsWithToken(commandText, "/cot")) {
       const arg = commandText.slice(4).trim().toLowerCase();
       const messages = getIMMessages(this.options.locale);
       const supported = this.supportsCot();
@@ -412,7 +417,7 @@ export class FeishuSessionBridge {
       await this.send(s, renderFeishuNoticeCard(body, { title: "CoT", color: "blue" }), msg.messageId, msg.threadId);
       return { status: "command", sessionId: s.id, command: "/cot" };
     }
-    if (commandText === "/model" || /^\/model\s+/.test(commandText)) {
+    if (startsWithToken(commandText, "/model")) {
       await this.handleModelCommand(s, commandText.slice(6), msg.messageId);
       return { status: "command", sessionId: s.id, command: "/model" };
     }
@@ -441,22 +446,19 @@ export class FeishuSessionBridge {
       ? await context.resolveInboundImages(msg, effectiveText)
       : { imageKeys: msg.imageKeys, text: effectiveText };
     const { imageKeys, text } = inbound;
-    const contextBlocks: string[] = [];
     // Resolve the explicit quote before thread history can mark a post delivered as text only.
     const quoted = msg.parentId ? await context.fetchQuotedContext(s, msg) : undefined;
     const threadContext = this.options.historyMode !== "on-demand" && msg.threadId && this.messenger.listThreadMessages
       ? await context.fetchThreadContext(s, msg, quoted?.messageId)
       : undefined;
-    if (threadContext) contextBlocks.push(`[Thread context]\n${threadContext}`);
-    if (quoted) contextBlocks.push(`[Quoted message]\n${quoted.text}`);
     if (msg.messageId && (effectiveText || imageKeys?.length)) {
       addBounded(s.deliveredMessageIds, msg.messageId);
       if (msg.messageType === "interactive") this.history.rememberCard(msg.messageId, msg.rawText || effectiveText);
     }
 
-    const textPrompt = [...contextBlocks, text].filter(Boolean).join("\n\n");
+    const textPrompt = text || threadContext?.length || quoted ? feishuInput(msg, text, threadContext, quoted) : "";
     const input = quoted?.images.length || imageKeys?.length
-      ? await context.buildMultimodalInput({ messageId: msg.messageId, ...inbound }, textPrompt, s.imageDeliveries, quoted)
+      ? await context.buildMultimodalInput({ ...msg, ...inbound }, textPrompt, s.imageDeliveries, quoted)
       : textPrompt;
     const hasImages = Array.isArray(input) && input.some(p => p.type === "input_image");
     if (!textPrompt && !hasImages) {
@@ -471,7 +473,8 @@ export class FeishuSessionBridge {
       }
       return { status: "ignored", reason: "empty_message" };
     }
-    const displayTitle = sanitizeDisplayTitle(text || (hasImages ? getIMMessages(this.options.locale).imageMessageTitle : textPrompt), 80, "Task");
+    const fallback = hasImages ? getIMMessages(this.options.locale).imageMessageTitle : quoted?.text || threadContext?.at(-1)?.text;
+    const displayTitle = sanitizeDisplayTitle(text || fallback || "", 80, "Task");
     if (this.closing) return { status: "ignored", reason: "closing" };
     const steered = await this.enqueue(s, {
       input,
@@ -751,7 +754,7 @@ export class FeishuSessionBridge {
         case "reply_option": {
           const optText = action.value ?? action.label;
           void this.trackBackground(this.enqueue(s, {
-            input: optText,
+            input: feishuInput({ chatId: s.chatId, text: optText, senderType: "user" }, optText),
             displayTitle: sanitizeDisplayTitle(optText, 80, "Task"),
             textSummary: optText,
             senderId: action.actorId,

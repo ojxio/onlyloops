@@ -1,3 +1,4 @@
+import { finalElement, progressElement } from "./feishu-card-content.js";
 import { redact } from "./redact.js";
 import { parseStructuredAnswer, type IMCallbackAction, type IMDiffSummary, type IMPendingApproval, type IMTurnSnapshot } from "./primitives.js";
 import type { ChatBinding, ChatSandboxMode } from "./feishu-wiring.js";
@@ -5,7 +6,7 @@ import { getIMMessages, type IMLocale } from "./i18n.js";
 
 export const FEISHU_CARD_MAX_BYTES = 28_000;
 type Plain = { tag: "plain_text"; content: string };
-type MarkdownEl = { tag: "markdown"; content: string; text_size?: "notation" | "normal"; margin?: string };
+type MarkdownEl = { element_id?: string; tag: "markdown"; content: string; text_size?: "notation" | "normal"; margin?: string };
 type ButtonEl = {
   tag: "button";
   name?: string;
@@ -350,7 +351,7 @@ export function renderFeishuProgressCard(s: IMTurnSnapshot): FeishuCard {
   ].filter(Boolean).join(" · ");
   const sub = s.model ? `\n<font color='grey'>${oneLine(s.model, 120)}</font>` : "";
   const statusCols: ColumnEl[] = [
-    { tag: "column", width: "weighted", weight: 1, padding: "8px 12px 8px 12px", elements: [md(meta + sub, "notation")] },
+    { tag: "column", width: "weighted", weight: 1, padding: "8px 12px 8px 12px", elements: [{ ...md(meta + sub, "notation"), element_id: progressElement }] },
   ];
   if (s.status === "running" || s.status === "waiting_approval") {
     statusCols.push({
@@ -493,7 +494,7 @@ export function renderFeishuFinalCard(
     formatContextWatermark(s.context),
     s.contextEdits > 0 ? `${s.contextEdits} prunes` : "",
   ].filter(Boolean).join(" · ");
-  b.add(-1, md(`<font color='grey'>${footer}</font>`, "notation"));
+  b.add(-1, { ...md(`<font color='grey'>${footer}</font>`, "notation"), element_id: finalElement });
   return b.build();
 }
 

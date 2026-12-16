@@ -14,6 +14,8 @@ export function classifyFeishuError(error: Error, code: unknown): Error & { feis
 export interface FeishuQuotedMessage {
   messageId: string;
   senderId?: string;
+  senderType?: PeerInboundMessage["senderType"];
+  messageType?: string;
   text: string;
   imageKeys?: string[];
   replyTo?: string;

@@ -22,7 +22,7 @@ function fixture(botIds = ["self"]) {
     createSession: () => ({ subscribe: () => () => {}, abort() {}, async run() { throw Error("unexpected turn"); } }),
   });
   const send = (chat_id: string, message_id: string, content = "/model", mentions: unknown[] = []) => {
-    stream.stdout.write(JSON.stringify({ chat_id, message_id, sender_id: "user", chat_type: "group",
+    stream.stdout.write(JSON.stringify({ chat_id, message_id, sender_id: "user", sender_type: "user", chat_type: "group",
       message_type: "text", content, mentions }) + "\n");
   };
   return { source, bridge, send, onEvent, onError, sendCard };
@@ -39,7 +39,7 @@ it("shares one admission and claim across the attached source and direct calls i
     expect(admit).toHaveBeenCalledOnce();
     expect(decide).toHaveBeenCalledOnce();
     send("a", "first");
-    const direct = (messageId?: string) => bridge.handleMessage({ chatId: "a", messageId, text: "/model" });
+    const direct = (messageId?: string) => bridge.handleMessage({ chatId: "a", messageId, senderType: "user", text: "/model" });
     expect(await direct("first")).toEqual({ status: "ignored", reason: "duplicate" });
     const pending = direct("next");
     send("a", "next");

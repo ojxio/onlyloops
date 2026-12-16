@@ -22,6 +22,7 @@ export interface FeishuMessage {
   imageKeys?: string[];
   text: string;
   senderId?: string;
+  senderType?: ParsedFeishuInboundEvent["senderType"];
 }
 
 /** Adapt the wire parser's facts without rebuilding the body from rendered text. */
@@ -47,6 +48,7 @@ export function fromParsedEvent(parsed: ParsedFeishuInboundEvent, botIds: Readon
     ...(parsed.kind === "post" ? { commandText: parsed.commandText, bodyText: parsed.bodyText } : {}),
     ...(parsed.imageKeys.length > 0 ? { imageKeys: parsed.imageKeys } : {}),
     senderId: parsed.senderId,
+    senderType: parsed.senderType,
     text: parsed.text,
   };
 }

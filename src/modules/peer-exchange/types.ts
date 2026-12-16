@@ -17,6 +17,7 @@ export interface PeerInboundMessage {
   rootId?: string;
   replyTo?: string;
   senderId: string;
+  messageType?: string;
   senderType?: "user" | "app" | "bot";
   text: string;
   isProgress?: boolean;

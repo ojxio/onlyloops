@@ -1,18 +1,23 @@
+import { envelope } from "./feishu-input.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { onTestFinished, describe, expect, it, vi } from "vitest";
 import { ApprovalGate, FeishuSessionBridge, parseFeishuInboundEvent } from "../src/modules/protocol-im/index.js";
-import type { UserPromptInput } from "../src/core/types.js";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const explain = { history: [], quote: undefined, text: "explain" };
 const image = { type: "input_image", image_url: `data:image/png;base64,${png}` };
-const reply = { chatId: "chat", threadId: "thread", messageId: "reply", parentId: "parent", mentioned: true, text: "explain" };
+const reply = { senderType: "user" as const, chatId: "chat", threadId: "thread", messageId: "reply", parentId: "parent", mentioned: true, text: "explain" };
 
 function setup(kind = "image", chatId = "chat") {
   const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), "fl-quote-"));
   onTestFinished(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
-  const prompts: UserPromptInput[] = [];
+  const prompts: unknown[] = [];
+  function parts(input: string) {
+    const { history, quote, operator_instruction } = envelope(input);
+    return { history: history.map((m: { text: string }) => m.text), quote: quote?.text, text: operator_instruction.text };
+  }
   const parent = parseFeishuInboundEvent({
     message_id: "parent", chat_id: chatId, sender: { id: "author" }, msg_type: kind,
     body: { content: JSON.stringify(kind === "image" ? { image_key: "original" } : {
@@ -36,7 +41,8 @@ function setup(kind = "image", chatId = "chat") {
     createSession: () => ({
       subscribe: () => () => {}, abort() {},
       async run(input) {
-        prompts.push(input);
+        prompts.push(typeof input === "string" ? parts(input) : input.map(part =>
+          part.type === "input_text" ? parts(part.text) : part));
         return { text: "ok", stopReason: "completed" };
       },
     }),
@@ -51,8 +57,8 @@ describe("Feishu quoted images", () => {
     await bridge.handleMessage({ ...reply, messageId: "again" });
     expect(downloadResource.mock.calls.map(call => call.slice(0, 3))).toEqual([["parent", "original", "image"]]);
     expect(prompts).toEqual([[
-      { type: "input_text", text: "[Quoted message]\n[Quoted images attached: 1/1]" }, image,
-    ], "explain"]);
+      { ...explain, text: "", quote: "[Quoted images attached: 1/1]" }, image,
+    ], explain]);
   });
 
   it("keeps a quoted post's caption once and loads its image before the reply's own image", async () => {
@@ -60,7 +66,7 @@ describe("Feishu quoted images", () => {
     await bridge.handleMessage({ ...reply, imageKeys: ["new"] });
     expect(downloadResource.mock.calls.map(call => call.slice(0, 2))).toEqual([["parent", "original"], ["reply", "new"]]);
     expect(prompts).toEqual([[
-      { type: "input_text", text: "[Quoted message]\ncaption\n[Quoted images attached: 1/1]\n\nexplain" }, image, image,
+      { ...explain, quote: "caption\n[Quoted images attached: 1/1]" }, image, image,
     ]]);
   });
 
@@ -71,7 +77,7 @@ describe("Feishu quoted images", () => {
     await bridge.handleMessage(reply);
     await bridge.handleMessage({ ...reply, messageId: "retry" });
     expect(onError).toHaveBeenCalledWith(error);
-    expect(prompts[0]).toBe("[Quoted message]\ncaption\n[Quoted images attached: 0/1]\n\nexplain");
+    expect(prompts[0]).toEqual({ ...explain, quote: "caption\n[Quoted images attached: 0/1]" });
     expect(prompts[1]).toContainEqual(image);
   });
 
@@ -79,7 +85,7 @@ describe("Feishu quoted images", () => {
     const { bridge, prompts, downloadResource } = setup("image", "elsewhere");
     await bridge.handleMessage(reply);
     expect(downloadResource).not.toHaveBeenCalled();
-    expect(prompts).toEqual(["explain"]);
+    expect(prompts).toEqual([explain]);
   });
 });
 
@@ -88,9 +94,9 @@ it("delivers a quoted image once after thread history already supplied its capti
   await bridge.handleMessage({ ...reply, parentId: undefined, messageId: "first", text: "hello" });
   await bridge.handleMessage(reply);
   await bridge.handleMessage({ ...reply, messageId: "again" });
-  expect(prompts).toEqual(["[Thread context]\ncaption\n\nhello", [
-    { type: "input_text", text: "[Quoted message]\n[Quoted images attached: 1/1]\n\nexplain" }, image,
-  ], "explain"]);
+  expect(prompts).toEqual([{ ...explain, history: ["caption"], text: "hello" }, [
+    { ...explain, quote: "[Quoted images attached: 1/1]" }, image,
+  ], explain]);
   expect(downloadResource).toHaveBeenCalledTimes(1);
 });
 
@@ -108,20 +114,20 @@ it.each(["quote", "direct"])("retries only missing images after partial %s deliv
   await bridge.handleMessage({ ...reply, messageId: "again" });
   expect(downloadResource.mock.calls.map(call => call[1])).toEqual(["first", "second", "first"]);
   expect(prompts[1]).toEqual([
-    { type: "input_text", text: "[Quoted message]\n[Quoted images attached: 1/1]\n\nexplain" }, image,
+    { ...explain, quote: "[Quoted images attached: 1/1]" }, image,
   ]);
-  expect(prompts[2]).toBe("explain");
+  expect(prompts[2]).toEqual(explain);
 });
 
 describe("Feishu rendered inbound images", () => {
-  const direct = { chatId: "chat", senderId: "author", messageId: "parent", mentioned: true, text: "" };
+  const direct = { senderType: "user" as const, chatId: "chat", senderId: "author", messageId: "parent", mentioned: true, text: "" };
   const post = { ...direct, messageType: "post" as const, text: "caption\n![Image](img_v3_a-b)" };
 
   it("recovers standalone images from empty event content", async () => {
     const { bridge, prompts, downloadResource } = setup();
     await bridge.handleMessage({ ...direct, messageType: "image" });
     expect(downloadResource.mock.calls[0]?.slice(0, 3)).toEqual(["parent", "original", "image"]);
-    expect(prompts).toEqual([[image]]);
+    expect(prompts).toEqual([[{ ...explain, text: "" }, image]]);
   });
 
   it("only attaches images shared by the event and snapshot, preserving literal markers", async () => {
@@ -130,7 +136,7 @@ describe("Feishu rendered inbound images", () => {
     parent.imageKeys = ["img_v3_a-b", "img_new", "img_two"];
     await bridge.handleMessage({ ...post, text: `${post.text}\n![Image](img_two)![Image](img_literal)` });
     expect(downloadResource.mock.calls.map(call => call[1])).toEqual(["img_v3_a-b", "img_two"]);
-    expect(prompts).toEqual([[{ type: "input_text", text: "caption\n\n![Image](img_literal)" }, image, image]]);
+    expect(prompts).toEqual([[{ ...explain, text: "caption\n\n![Image](img_literal)" }, image, image]]);
   });
 
   const pair = { ...post, threadId: reply.threadId, text: "first then second\n![Image](img_a)![Image](img_b)" };
@@ -153,9 +159,9 @@ describe("Feishu rendered inbound images", () => {
     await bridge.handleMessage({ ...reply, messageId: "again" });
     expect(downloadResource.mock.calls.map(call => call[1])).toEqual(["img_a", "img_c"]);
     expect(prompts[1]).toEqual([
-      { type: "input_text", text: "[Quoted message]\n[Quoted images attached: 1/1]\n\nexplain" }, image,
+      { ...explain, quote: "[Quoted images attached: 1/1]" }, image,
     ]);
-    expect(prompts[2]).toBe("explain");
+    expect(prompts[2]).toEqual(explain);
   });
 
   it("keeps event text on lookup failure and rejects mismatched snapshots", async () => {
@@ -166,7 +172,7 @@ describe("Feishu rendered inbound images", () => {
     await bridge.handleMessage({ ...post, messageId: "other" });
     expect(onError).toHaveBeenCalledWith(error);
     expect(downloadResource).not.toHaveBeenCalled();
-    expect(prompts).toEqual([post.text, post.text]);
+    expect(prompts).toEqual([1, 2].map(() => ({ ...explain, text: post.text })));
   });
 
   it("skips lookups for text, ordinary posts and structured attachments", async () => {
