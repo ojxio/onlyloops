@@ -7,7 +7,7 @@ import { defineConfig } from "vitest/config";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "ol-"));
 process.once("exit", () => fs.rmSync(root, { recursive: true, force: true }));
 for (const key of Object.keys(process.env)) {
-  if (/^(ONLYLOOPS|LARK|FEISHU)_/.test(key)) delete process.env[key];
+  if (/^(ONLYLOOPS|LARK|LARKSUITE|FEISHU)_/.test(key)) delete process.env[key];
 }
 for (const dir of ["home", "state", "tmp"]) fs.mkdirSync(path.join(root, dir));
 process.env.HOME = path.join(root, "home");

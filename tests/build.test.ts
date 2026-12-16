@@ -5,6 +5,7 @@ import path from "node:path";
 import { expect, test } from "vitest";
 import { runBashProcess } from "../src/core/kernel.js";
 import { version } from "../src/version.js";
+import { environmentProfile } from "../src/feishu-profile.js";
 
 test("built CLI identifies the build even outside the repository", () => {
   const build = JSON.parse(fs.readFileSync("dist/build.json", "utf8"));
@@ -16,8 +17,9 @@ test("built CLI identifies the build even outside the repository", () => {
 test("workers share an isolated root without inherited service settings", () => {
   const root = path.dirname(os.tmpdir());
   expect(os.homedir()).toBe(path.join(root, "home"));
+  expect(environmentProfile()).toBeUndefined();
   expect(process.env.ONLYLOOPS_HOME).toBe(path.join(root, "state"));
-  expect(Object.keys(process.env).filter(key => /^(ONLYLOOPS|LARK|FEISHU)_/.test(key))).toEqual(["ONLYLOOPS_HOME"]);
+  expect(Object.keys(process.env).filter(key => /^(ONLYLOOPS|LARK|LARKSUITE|FEISHU)_/.test(key))).toEqual(["ONLYLOOPS_HOME"]);
 });
 
 test("login shell restores the parent Node after startup changes PATH", async () => {
