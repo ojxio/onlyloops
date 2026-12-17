@@ -32,10 +32,9 @@ export function sideEffects(paths: string[], serviceDirs: string[] = []) {
   const before = resources();
   // A worker timer can expire during a test, hiding a leaked timer in a count delta.
   const timers = new Map<number, NodeJS.Timeout>();
-  let checking = false;
   const hook = createHook({
     init(id, kind, _trigger, resource) {
-      if (!checking && kind === "Timeout") timers.set(id, resource as NodeJS.Timeout);
+      if (kind === "Timeout") timers.set(id, resource as NodeJS.Timeout);
     },
     destroy(id) { timers.delete(id); },
   }).enable();
@@ -52,10 +51,10 @@ export function sideEffects(paths: string[], serviceDirs: string[] = []) {
   return {
     protect(file: string) { files.set(file, stamp(file)); },
     async check() {
-      checking = true;
       try {
         // Allow close callbacks and Vitest’s 100 ms progress timer to drain.
-        for (let i = 0; i < 20 && (alive().length || extra().length); i++) await delay(10);
+        // Keep tracking new timers without counting our own wait as a leak.
+        for (let i = 0; i < 20 && (alive().length || extra().length); i++) await delay(10, undefined, { ref: false });
         const leaks = extra();
         for (const timer of timers.values()) if (timer.hasRef()) clearTimeout(timer);
         for (const child of alive()) {

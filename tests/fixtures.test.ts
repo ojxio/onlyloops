@@ -39,6 +39,19 @@ it("detects a write through a symlink, a timer and an unreferenced child", async
   }
 });
 
+it("detects an interval created while teardown drains timers", async () => {
+  const guard = sideEffects([]);
+  let interval: NodeJS.Timeout | undefined;
+  const start = setTimeout(() => { interval = setInterval(() => {}, 2000); }, 25);
+  try {
+    await expect(guard.check()).rejects.toThrow("Timeout");
+    expect(interval).toBeDefined();
+  } finally {
+    clearTimeout(start);
+    clearInterval(interval);
+  }
+});
+
 it("spots in-place edits to another service without flagging unrelated units", async () => {
   const { cwd } = workspace();
   const unit = path.join(cwd, "onlyloops-feishu-other.service");
