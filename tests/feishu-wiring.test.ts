@@ -1,3 +1,4 @@
+import { fakeFeishu } from "./fixtures/feishu.js";
 import { currentText } from "./feishu-input.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -456,34 +457,21 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
       // 1. LarkCliEventSource handles empty string form_value: "" without throwing SyntaxError
       const callbacks: unknown[] = [];
       const errors: unknown[] = [];
-      const cardChild = Object.assign(new EventEmitter(), {
-        stdout: new PassThrough(),
-        stderr: new PassThrough(),
-        stdin: new PassThrough(),
-        kill: vi.fn(),
-      });
-      const msgChild = Object.assign(new EventEmitter(), {
-        stdout: new PassThrough(),
-        stderr: new PassThrough(),
-        stdin: new PassThrough(),
-        kill: vi.fn(),
-      });
+      const fake = fakeFeishu();
       const source = new LarkCliEventSource({
         profile: "onlyloops",
-        spawn: (_cmd, args) => (args[2] === "card.action.trigger" ? cardChild : msgChild) as never,
+        spawn: fake.spawn,
         authorize: () => true,
         onError: (e) => errors.push(e),
       });
       source.start({ handleMessage: () => {}, handleCardCallback: (p) => callbacks.push(p) });
-      cardChild.stdout.write(
-        JSON.stringify({
-          chat_id: "oc_1",
-          event_id: "ev_empty_form",
-          operator_id: "ou_owner",
-          action_value: JSON.stringify({ kind: "wire_dismiss", chatId: "oc_1" }),
-          form_value: "",
-        }) + "\n",
-      );
+      fake.card({
+        chat_id: "oc_1",
+        event_id: "ev_empty_form",
+        operator_id: "ou_owner",
+        action_value: JSON.stringify({ kind: "wire_dismiss", chatId: "oc_1" }),
+        form_value: "",
+      });
       source.stop();
       expect(errors).toHaveLength(0);
       expect(callbacks).toHaveLength(1);

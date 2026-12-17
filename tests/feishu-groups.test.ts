@@ -1,3 +1,4 @@
+import { fakeFeishu } from "./fixtures/feishu.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
@@ -68,17 +69,16 @@ it("posts one event per unique target without creating any bindings", () => {
 });
 
 it("selects named groups across pages with no repeated discovery or IDs in prompts", async () => {
-  const bot = { sendCard: vi.fn(), listBotChats: vi.fn()
-    .mockResolvedValueOnce({ items: [{ chat_id: "oc_a", name: "Alpha" }], has_more: true, page_token: "next" })
-    .mockResolvedValue({ items: [{ chat_id: "oc_b", name: "Beta" }] }) };
+  const { bot } = fakeFeishu([[{ chat_id: "oc_a", name: "Alpha" }], [{ chat_id: "oc_b", name: "Beta" }]]);
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const answers = ["", "1", "n", "1", "y"];
   expect(await chooseGroups(bot, async () => answers.shift()!)).toEqual(["oc_a", "oc_b"]);
   expect(bot.listBotChats).toHaveBeenCalledTimes(2);
   expect(JSON.stringify(log.mock.calls)).not.toContain("oc_");
-  expect(await resolveGroups(bot, ["Beta"], "search")).toEqual(["oc_b"]);
-  bot.listBotChats.mockResolvedValue({ items: [{ chat_id: "oc_b", name: "Beta" }, { chat_id: "oc_c", name: "Beta" }] });
-  await expect(resolveGroups(bot, ["Beta"], "search")).rejects.toMatchObject({ code: "feishu_chat_not_found" });
+  const single = fakeFeishu([[{ chat_id: "oc_b", name: "Beta" }]]);
+  expect(await resolveGroups(single.bot, ["Beta"], "search")).toEqual(["oc_b"]);
+  const duplicate = fakeFeishu([[{ chat_id: "oc_b", name: "Beta" }, { chat_id: "oc_c", name: "Beta" }]]);
+  await expect(resolveGroups(duplicate.bot, ["Beta"], "search")).rejects.toMatchObject({ code: "feishu_chat_not_found" });
 });
 
 it("accepts only a matching owner submission and persists the group settings", async () => {
@@ -87,7 +87,7 @@ it("accepts only a matching owner submission and persists the group settings", a
   const args = startArgs(options);
   expect(args).toEqual(["--owner=ou_me"]);
   const { wiring, authorize } = chatPolicy(parseFeishuArgs(["start", ...args]), store);
-  const bot = { sendCard: vi.fn(async () => "om_card"), listBotChats: vi.fn() };
+  const { bot } = fakeFeishu();
   vi.spyOn(console, "log").mockImplementation(() => {});
   await sendSetupCards(bot, ["oc_a"], false);
   const card = bot.sendCard.mock.calls[0]![1] as any;
