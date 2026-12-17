@@ -215,3 +215,26 @@ it("never posts to the group if private delivery fails or is unsupported", async
     mentioned: true, messageId: "om_1", text: "/wire" })).rejects.toThrow("ephemeral");
   expect(bot.sendCard).not.toHaveBeenCalled();
 });
+
+it.each([
+  { publicSetup: true },
+  { publicSetup: true, initialSetup: false },
+  { publicSetup: false, initialSetup: true },
+  { publicSetup: true, initialSetup: true },
+])("keeps setup forms restricted through the package export with %j", async flags => {
+  const { renderFeishuWiringCard, parseFeishuCardCallback } = await import("onlyloops");
+  const card = renderFeishuWiringCard({
+    ...flags, chatId: "oc_a", mode: "offer", profiles: ["private-role"], workspacePresets: ["/private/preset"],
+    binding: { cwd: "/private/test", profile: "private-role", collaborators: [], requireMention: true, sandboxMode: "off" },
+  });
+  const raw = JSON.stringify(card);
+  for (const secret of ["/private/test", "/private/preset", "private-role"]) expect(raw).not.toContain(secret);
+  if (flags.publicSetup) expect(raw).not.toContain("only visible to you");
+  const fields = card.body.elements.find(el => el.tag === "form")!.elements;
+  expect(fields).not.toContainEqual(expect.objectContaining({ name: "cwd" }));
+  expect(fields).not.toContainEqual(expect.objectContaining({ name: "profile" }));
+  const value = fields.find(el => el.tag === "button")!.behaviors[0].value;
+  expect(value).toMatchObject({ kind: "wire_submit", publicSetup: true });
+  expect(parseFeishuCardCallback({ action: { value } })).toBeNull();
+  expect(parseFeishuCardCallback({ context: { open_chat_id: "oc_a" }, action: { value } })).toMatchObject({ publicSetup: true });
+});

@@ -16,6 +16,7 @@ const EN_MESSAGES = {
   cotUnavailable: "Native CoT messages are disabled or unavailable on this host.",
   cotStatus: (enabled: boolean) =>
     `Native CoT messages are **${enabled ? "on" : "off"}** for this chat. Use \`/cot on\` or \`/cot off\` to change subsequent turns.`,
+  wiringPublicTitle: "Group setup (owner confirmation required)",
   wiringSetupTitle: "Group setup (only visible to you)",
   wiringModelLabel: "Model",
   wiringModelPlaceholder: "Default model",
@@ -72,6 +73,7 @@ const ZH_CN_MESSAGES: IMMessages = {
   cotUnavailable: "当前服务已禁用或不支持原生 CoT 消息。",
   cotStatus: (enabled: boolean) =>
     `当前聊天的原生 CoT 消息已**${enabled ? "开启" : "关闭"}**。发送 \`/cot on\` 或 \`/cot off\` 切换，下一轮生效。`,
+  wiringPublicTitle: "群配置（需所有者确认）",
   wiringSetupTitle: "群配置（仅你可见）",
   wiringModelLabel: "模型",
   wiringModelPlaceholder: "默认模型",

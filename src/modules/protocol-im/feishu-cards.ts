@@ -542,6 +542,8 @@ export function renderFeishuPersonalSendCard(draft: PersonalSendCardState): Feis
 
 export interface FeishuWiringCardOptions {
   initialSetup?: boolean;
+  /** @deprecated Use initialSetup with ephemeral delivery. Retains the restricted public form. */
+  publicSetup?: boolean;
   chatId: string;
   mode: "offer" | "settings";
   binding: Pick<ChatBinding, "cwd" | "profile" | "requireMention" | "collaborators" | "sandboxMode" | "memoEnabled" | "model">;
@@ -587,21 +589,23 @@ export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCar
 
 function wiringForm(opts: FeishuWiringCardOptions, msg: IMMessages): FeishuCard {
   const isOffer = opts.mode === "offer";
+  const initialSetup = opts.initialSetup || opts.publicSetup;
+  const setupTitle = opts.publicSetup ? msg.wiringPublicTitle : msg.wiringSetupTitle;
   const b = new CardBuilder({
-    title: opts.initialSetup ? msg.wiringSetupTitle : isOffer ? msg.wiringOfferTitle : msg.wiringSettingsTitle,
+    title: initialSetup ? setupTitle : isOffer ? msg.wiringOfferTitle : msg.wiringSettingsTitle,
     color: isOffer ? "orange" : "blue",
     widthMode: "default",
   });
 
   const introLines = [
-    ...(opts.initialSetup ? [] : [msg.wiringChatId(opts.chatId)]),
+    ...(initialSetup ? [] : [msg.wiringChatId(opts.chatId)]),
     isOffer
       ? opts.hasPendingMessage
         ? msg.wiringOfferIntroPending
         : msg.wiringOfferIntro
       : msg.wiringSettingsIntro,
   ];
-  if (opts.workspacePresets?.length) {
+  if (!initialSetup && opts.workspacePresets?.length) {
     introLines.push(msg.wiringWorkspacePresets(opts.workspacePresets.slice(0, 6).map((p) => `\`${clip(p, 120)}\``).join(" · ")));
   }
   b.add(0, md(introLines.join("\n"), "notation"));
@@ -632,7 +636,7 @@ function wiringForm(opts: FeishuWiringCardOptions, msg: IMMessages): FeishuCard 
     },
   ];
   const formElements: FormFieldEl[] = [
-    ...(opts.initialSetup ? [] : workspace),
+    ...(initialSetup ? [] : workspace),
     md(msg.wiringModelLabel, "notation"),
     { tag: "input", name: "model", width: "fill", default_value: opts.binding.model ?? "", placeholder: plain(msg.wiringModelPlaceholder) },
     md(msg.wiringTriggerModeLabel, "notation"),
@@ -695,7 +699,7 @@ function wiringForm(opts: FeishuWiringCardOptions, msg: IMMessages): FeishuCard 
           value: {
             kind: isOffer ? "wire_submit" : "wire_save",
             // Keep the original callback flag for existing listeners and their stricter setup checks.
-            ...(opts.initialSetup && { publicSetup: true }),
+            ...(initialSetup && { publicSetup: true }),
             chatId: opts.chatId,
             ...(opts.originMessageId ? { originMessageId: opts.originMessageId } : {}),
           },
