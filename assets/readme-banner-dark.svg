@@ -33,5 +33,5 @@
 <line class="a" style="stroke-width:3;stroke-dasharray:0.1 8" x1="634" y1="296" x2="780" y2="296"/>
 <text class="ta fs" x="808" y="284" font-size="22">stet</text>
 <line class="hr" x1="632" y1="312" x2="1116" y2="312"/>
-<text class="tg fm" x="632" y="334" font-size="14" letter-spacing="1.2">−44.5% TOKENS · TERMINAL-BENCH 2.0 · 77 × 3 RUNS</text>
+<text class="tg fm" x="632" y="334" font-size="14" letter-spacing="1.2">−46.1% TOKENS · TERMINAL-BENCH 2.0 · 67 × 3 PAIRS</text>
 </svg>

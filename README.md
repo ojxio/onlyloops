@@ -147,18 +147,23 @@ Builds and Vitest runs take an exclusive `.dist-build.lock` in the checkout. A c
 
 ## Terminal-Bench 2.0 (77 tasks × 3 rounds)
 
-OnlyLoops vs. Codex on the same base model (231 runs each):
+OnlyLoops `75a2a18` and Codex `0.177.4` used the same base model with reasoning effort set to `high`. The Codex runs were recorded earlier. The routes and test windows differed, so these results measure the two setups as tested.
 
-| Metric | OnlyLoops | Codex | Delta |
-| :--- | ---: | ---: | ---: |
-| **Total tokens** (219 valid pairs) | 112.92M | 203.34M | **−44.5%** |
-| **Model requests** (219 valid pairs) | 4,235 | 6,149 | **−31.1%** |
-| **Avg input / request** (219 valid pairs) | 26.3K | 32.9K | **−19.8%** |
-| **Pass rate** (all 231 runs) | **82.3%** (190/231) | 80.5% (186/231) | +1.7 pp *(parity or better)* |
-| **Passed all 3 rounds** | 60/77 | 58/77 | +2 tasks |
-| **Est. baseline cost** *(list rates, 219 pairs)* | **$147.77** | $183.12 | **−19.3%** |
+| Metric | OnlyLoops | Codex | Change vs. Codex |
+|---|---:|---:|---:|
+| Pass rate | **83.12%** (192/231) | 80.52% (186/231) | +2.60 pp |
+| Passed all 3 rounds | 62/77 | 58/77 | +4 tasks |
+| Cumulative agent time per round | 388.4 min | 407.5 min | −4.7% |
+| **Total tokens** | **25.71M** | 47.66M | **−46.1%** |
+| Model requests | 1,130 | 1,640 | −31.1% |
+| Average input per request | 22.4K | 28.8K | −22.3% |
+| Uncached input tokens | 1.53M | 1.78M | −14.2% |
+| Output tokens | 369.8K | 355.3K | +4.1% |
+| Estimated cost | **$36.53** | $46.65 | **−21.7%** |
 
-<sub>Method: 77-task subset of Terminal-Bench 2.0 (89 total), 3 rounds, same base model. Pass rate counts all 231 runs per agent; token and cost accounting uses the 219 valid pairs remaining after excluding a disk-anomaly window (uncached input −4.1%, output +5.6%). Cost is illustrative at standard list rates, not an invoice. No OnlyLoops run edited its own transcript in this batch (peak single-turn input ~135.5K in a 272K window), so the savings come from fewer round-trips and leaner per-turn input.</sub>
+**Scoring and time.** Each agent ran 77 of 89 tasks three times. OnlyLoops passed 64, 63 and 65 tasks. Codex passed 64, 60 and 62. Verifier timeouts count as non-passes. Time sums agent durations across all 77 tasks, excluding verification, then averages the three rounds.
+
+**Usage and cost.** The 67 tasks with complete metering across all six runs provide 201 paired observations. We excluded tasks with missing usage or disk incidents. Usage and cost are per-round means. Average input divides total input by total requests. Changes use unrounded values. Estimated rates per million tokens are $8 for uncached input, $0.40 for cached input and $40 for output. Most of the token reduction came from fewer cached input tokens, so the estimated cost fell less than total tokens.
 
 ---
 

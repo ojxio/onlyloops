@@ -47,7 +47,7 @@
 <line class="a" style="stroke-width:3.2;stroke-dasharray:0.1 9" x1="676" y1="432" x2="834" y2="432"/>
 <text class="ta fs" x="864" y="418" font-size="24">stet</text>
 <line class="hr" x1="674" y1="452" x2="1174" y2="452"/>
-<text class="tg fm" x="674" y="482" font-size="15" letter-spacing="1.2">−44.5% TOKENS · TERMINAL-BENCH 2.0 · 77 × 3 RUNS</text>
+<text class="tg fm" x="674" y="482" font-size="15" letter-spacing="1.2">−46.1% TOKENS · TERMINAL-BENCH 2.0 · 67 × 3 PAIRS</text>
 
 <!-- Footer strip -->
 <line class="hr" x1="72" y1="544" x2="1208" y2="544"/>
