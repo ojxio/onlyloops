@@ -3,7 +3,7 @@ import { renderFeishuWiringCard } from "./modules/protocol-im/feishu-cards.js";
 import { CliError } from "./ui/result.js";
 
 type Group = { chat_id: string; name: string };
-type Messenger = Pick<LarkCliMessenger, "listBotChats" | "sendCard">;
+type Messenger = Pick<LarkCliMessenger, "listBotChats" | "sendEphemeralCard">;
 const chatId = /^oc_[\w-]+$/;
 
 // Bound both response size and API work. A filtered page can be empty with another page available.
@@ -62,12 +62,14 @@ export async function chooseGroups(bot: Messenger, prompt: (question: string) =>
   }
 }
 
-export async function sendSetupCards(bot: Messenger, ids: string[], json: boolean) {
+export async function sendSetupCards(bot: Messenger, ids: string[], owner: string | undefined, json: boolean) {
+  if (!ids.length) return;
+  if (!owner) throw new Error("Private setup cards require an owner open_id");
   for (const id of ids) {
-    const card = renderFeishuWiringCard({ chatId: id, mode: "offer", publicSetup: true, profiles: [],
+    const card = renderFeishuWiringCard({ chatId: id, mode: "offer", initialSetup: true, profiles: [],
       binding: { cwd: "", collaborators: [], requireMention: true, sandboxMode: "best-effort" } });
-    const message_id = await bot.sendCard(id, card);
+    const message_id = await bot.sendEphemeralCard(id, owner, card);
     if (json) console.log(JSON.stringify({ event: "setup_card_sent", chat_id: id, message_id }));
   }
-  if (!json && ids.length) console.log(`Sent ${ids.length} setup card(s). An owner must confirm in Feishu.`);
+  if (!json) console.log(`Sent ${ids.length} private setup card(s). An owner must confirm in Feishu.`);
 }

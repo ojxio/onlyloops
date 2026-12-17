@@ -13,6 +13,7 @@ export function fakeFeishu(pages: Group[][] = []) {
     stream.write(JSON.stringify(event) + "\n");
   }
   const bot = {
+    sendEphemeralCard: vi.fn(async (_chat: string, _owner: string, _card: unknown) => "om_card"),
     sendCard: vi.fn(async (_chat: string, _card: unknown) => "om_card"),
     listBotChats: vi.fn(async (_limit: number, cursor?: string) => {
       const index = Number(cursor ?? 0);

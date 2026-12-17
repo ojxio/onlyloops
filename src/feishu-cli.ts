@@ -60,7 +60,8 @@ export function parseFeishuArgs(args: string[]) {
   if (command === "setup-card" && !values.chat && !values.help) throw new Error("Expected --chat <ID or name>");
   if (values["setup-card"] && command !== "up") throw new Error("--setup-card requires up");
   if ((values.chat ?? values["setup-card"] ?? []).length > 5) throw new Error("Select at most five groups");
-  if (values.owner && (!["start", "up"].includes(command) || !/^ou_[\w-]+$/.test(values.owner))) throw new Error("Expected --owner ou_... with up or start");
+  if (command === "setup-card" && !values.owner && !values.help) throw new Error("Private setup cards require --owner ou_...");
+  if (values.owner !== undefined && (!["start", "up", "setup-card"].includes(command) || !/^ou_[\w-]+$/.test(values.owner))) throw new Error("Expected --owner ou_... with up, start or setup-card");
   if ((values.pair || values.owner || values["setup-card"]) && (values["allow-user"] || values["allow-chat"])) throw new Error("Pairing and setup cards require owner access instead of explicit filters");
   if (values.pair && (values.owner || command !== "up")) throw new Error("Use --pair with up and no --owner");
   if (values["pair-scope"] && (!values.pair || !["dm", "all"].includes(values["pair-scope"]) ||
@@ -68,7 +69,7 @@ export function parseFeishuArgs(args: string[]) {
   if (values.lines && !/^\d+$/.test(values.lines)) throw new Error("Expected -n <non-negative line count>");
   if (command !== "logs" && (values.follow || values.lines)) throw new Error("-n and -f require logs");
   if (!["start", "up", "install", "doctor"].includes(command) && !values.help &&
-      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "json"].includes(key))) {
+      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "owner", "json"].includes(key))) {
     throw new Error("Change startup options with onlyloops feishu up");
   }
   const appId = values["app-id"];
@@ -327,7 +328,7 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   }
   if (command === "setup-card") {
     const ids = await resolveGroups(messenger, opts.chat!, search);
-    await sendSetupCards(messenger, ids, json);
+    await sendSetupCards(messenger, ids, opts.owner, json);
     if (json) emitResult("onlyloops feishu setup-card", { code: "setup_cards_sent", data: { count: ids.length } });
     return;
   }
@@ -422,7 +423,7 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       writeFileSync(lastAppFile(), opts["app-id"], { mode: 0o600 });
     }
     if (!json) console.log(status);
-    await sendSetupCards(messenger, ids, json);
+    await sendSetupCards(messenger, ids, opts.owner, json);
     if (json) emitResult("onlyloops feishu up", { code: "service_started", data: { status, cards_sent: ids.length }, next: [`onlyloops feishu status ${selector} --json`] });
     return;
   }

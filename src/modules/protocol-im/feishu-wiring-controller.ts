@@ -3,7 +3,7 @@ import { redact } from "./redact.js";
 import os from "node:os";
 import path from "node:path";
 import type { IMCallbackAction } from "./primitives.js";
-import { renderFeishuNoticeCard, renderFeishuWiringCard, type FeishuCard } from "./feishu-cards.js";
+import { localizedWiringCard, renderFeishuNoticeCard, renderFeishuWiringCard, type FeishuCard } from "./feishu-cards.js";
 import type { FeishuMessenger } from "./feishu-openapi.js";
 import {
   ChatBindingStore,
@@ -106,7 +106,7 @@ export class FeishuWiringController<
     if (this.deps.messenger.sendEphemeralCard) {
       return this.deps.messenger.sendEphemeralCard(chatId, openId, card);
     }
-    return this.deps.messenger.sendCard(chatId, card);
+    throw new Error("Private wiring cards require Feishu ephemeral messaging");
   }
 
   private async dismissCard(messageId?: string): Promise<void> {
@@ -159,7 +159,6 @@ export class FeishuWiringController<
     const command = ["/wire", "/line"].find(name => startsWithToken(rawText, name));
     if (command) {
       if (!this.isOwner(msg.senderId)) return { handled: true };
-      const t = getIMMessages(locale);
       const rawArgs = rawText.slice(command.length).trim();
       const parsed = parseWiringCommandArgs(rawArgs);
       if (parsed.unwire) {
@@ -172,7 +171,7 @@ export class FeishuWiringController<
         await this.sendCard(
           msg.chatId,
           msg.senderId!,
-          renderFeishuNoticeCard(t.wiringUnwiredNoticeBody(msg.chatId), { title: t.wiringUnwiredNoticeTitle, color: "grey" }),
+          localizedWiringCard(locale, t => renderFeishuNoticeCard(t.wiringUnwiredNoticeBody(msg.chatId), { title: t.wiringUnwiredNoticeTitle, color: "grey" })),
         );
         return { handled: true };
       }
@@ -209,7 +208,7 @@ export class FeishuWiringController<
         await this.sendCard(
           msg.chatId,
           msg.senderId!,
-          renderFeishuNoticeCard(
+          localizedWiringCard(locale, t => renderFeishuNoticeCard(
             t.wiringUpdatedNoticeBody({
               chatId: msg.chatId,
               cwd: next.cwd,
@@ -219,7 +218,7 @@ export class FeishuWiringController<
               memoEnabled: Boolean(next.memoEnabled),
             }),
             { title: t.wiringUpdatedNoticeTitle, color: "green" },
-          ),
+          )),
         );
         return { handled: true };
       }

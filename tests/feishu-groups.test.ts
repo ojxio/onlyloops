@@ -60,11 +60,17 @@ it("handles missing keyless auth and returns bounded pages under a saved identit
 
 it("posts one event per unique target without creating any bindings", () => {
   provider();
-  const rows = run(["setup-card", "--app-id", id, "--chat", "oc_a", "--chat", "oc_b", "--chat", "oc_a"]);
+  expect(run(["setup-card", "--app-id", id, "--chat", "oc_a"], 2)[0].code).toBe("usage_error");
+  expect(existsSync(path.join(home, "calls"))).toBe(false);
+  const rows = run(["setup-card", "--app-id", id, "--owner", "ou_me", "--chat", "oc_a", "--chat", "oc_b", "--chat", "oc_a"]);
   expect(rows.map(row => row.event)).toEqual(["setup_card_sent", "setup_card_sent", "result"]);
   expect(rows[2].data.count).toBe(2);
+  const requests = readFileSync(path.join(home, "calls"), "utf8").trim().split("\n").map(row => JSON.parse(row));
+  expect(requests).toMatchObject(["oc_a", "oc_b"].map(chat_id => ({
+    url: "/open-apis/ephemeral/v1/send", data: { chat_id, open_id: "ou_me", msg_type: "interactive" },
+  })));
   expect(existsSync(path.join(home, "feishu", id, "chats.json"))).toBe(false);
-  expect(run(["setup-card", "--app-id", id, "--chat", "Team Infra"], 3)[0].code).toBe("feishu_chat_not_found");
+  expect(run(["setup-card", "--app-id", id, "--owner", "ou_me", "--chat", "Team Infra"], 3)[0].code).toBe("feishu_chat_not_found");
   expect(run(["setup-card", ...Array(6).fill("--chat=oc_a")], 2)[0].code).toBe("usage_error");
 });
 
@@ -89,11 +95,13 @@ it("accepts only a matching owner submission and persists the group settings", a
   const { wiring, authorize } = chatPolicy(parseFeishuArgs(["start", ...args]), store);
   const { bot } = fakeFeishu();
   vi.spyOn(console, "log").mockImplementation(() => {});
-  await sendSetupCards(bot, ["oc_a"], false);
-  const card = bot.sendCard.mock.calls[0]![1] as any;
+  await sendSetupCards(bot, ["oc_a"], options.owner, false);
+  expect(bot.sendCard).not.toHaveBeenCalled();
+  const card = bot.sendEphemeralCard.mock.calls[0]![2] as any;
   const fields = card.body.elements.find((item: any) => item.tag === "form").elements;
   expect(fields.map((f: any) => f.name)).not.toContain("cwd");
-  expect(JSON.stringify(card)).not.toContain("only visible to you");
+  expect(card.config.summary.i18n_content).toEqual({ en_us: "Group setup (only visible to you)", zh_cn: "群配置（仅你可见）" });
+  expect(fields.find((f: any) => f.name === "model").placeholder.i18n_content).toEqual({ en_us: "Default model", zh_cn: "默认模型" });
   const value = fields.find((f: any) => f.name === "wire_submit").behaviors[0].value;
   const bridge = new FeishuSessionBridge({ gate: new ApprovalGate(), wiring, createSession() { throw new Error("unexpected session"); } });
   const submit = (actor: string, chat: string) => bridge.handleCardCallback({ operator: { open_id: actor },
@@ -115,6 +123,9 @@ it.runIf(process.platform === "linux")("pins the keyless owner, sends setup card
   writeFileSync(path.join(home, "systemctl"), '#!/bin/sh\necho "ActiveState=active"\n', { mode: 0o700 });
   const events = run(["up", "--app-id", id, "--owner", "ou_me", "--setup-card", "oc_a"]);
   expect(events.map(row => row.event)).toEqual(["service_start_requested", "setup_card_sent", "result"]);
+  expect(JSON.parse(readFileSync(path.join(home, "calls"), "utf8"))).toMatchObject({
+    url: "/open-apis/ephemeral/v1/send", data: { chat_id: "oc_a", open_id: "ou_me" },
+  });
   const service = readFileSync(path.join(home, ".config/systemd/user", `onlyloops-feishu-${id}.service`), "utf8");
   expect(service).toContain("--owner=ou_me");
   expect(service).not.toContain("--setup-card");
@@ -188,4 +199,42 @@ it.runIf(process.platform === "linux")("uses the same selector across service op
     expect(calls().trim().split("\n").at(-1)).toContain(`restart onlyloops-feishu-${value}.service`);
   }
   expect(readFileSync(path.join(home, "calls"), "utf8").trim().split("\n")).toHaveLength(1);
+});
+
+it("never posts to the group if private delivery fails or is unsupported", async () => {
+  const { bot } = fakeFeishu();
+  bot.sendEphemeralCard.mockRejectedValueOnce(new Error("delivery failed"));
+  await expect(sendSetupCards(bot, ["oc_a"], "ou_me", false)).rejects.toThrow("delivery failed");
+  const bridge = new FeishuSessionBridge({
+    gate: new ApprovalGate(),
+    messenger: { sendCard: bot.sendCard, replyCard: vi.fn(), patchCard: vi.fn() },
+    wiring: { store: new ChatBindingStore({ filePath: path.join(home, "chats.json") }), ownerIds: ["ou_me"] },
+    createSession() { throw new Error("unexpected session"); },
+  });
+  await expect(bridge.handleMessage({ chatId: "oc_a", chatType: "group", senderType: "user", senderId: "ou_me",
+    mentioned: true, messageId: "om_1", text: "/wire" })).rejects.toThrow("ephemeral");
+  expect(bot.sendCard).not.toHaveBeenCalled();
+});
+
+it.each([
+  { publicSetup: true },
+  { publicSetup: true, initialSetup: false },
+  { publicSetup: false, initialSetup: true },
+  { publicSetup: true, initialSetup: true },
+])("keeps setup forms restricted through the package export with %j", async flags => {
+  const { renderFeishuWiringCard, parseFeishuCardCallback } = await import("onlyloops");
+  const card = renderFeishuWiringCard({
+    ...flags, chatId: "oc_a", mode: "offer", profiles: ["private-role"], workspacePresets: ["/private/preset"],
+    binding: { cwd: "/private/test", profile: "private-role", collaborators: [], requireMention: true, sandboxMode: "off" },
+  });
+  const raw = JSON.stringify(card);
+  for (const secret of ["/private/test", "/private/preset", "private-role"]) expect(raw).not.toContain(secret);
+  if (flags.publicSetup) expect(raw).not.toContain("only visible to you");
+  const fields = card.body.elements.find(el => el.tag === "form")!.elements;
+  expect(fields).not.toContainEqual(expect.objectContaining({ name: "cwd" }));
+  expect(fields).not.toContainEqual(expect.objectContaining({ name: "profile" }));
+  const value = fields.find(el => el.tag === "button")!.behaviors[0].value;
+  expect(value).toMatchObject({ kind: "wire_submit", publicSetup: true });
+  expect(parseFeishuCardCallback({ action: { value } })).toBeNull();
+  expect(parseFeishuCardCallback({ context: { open_chat_id: "oc_a" }, action: { value } })).toMatchObject({ publicSetup: true });
 });
