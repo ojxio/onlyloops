@@ -342,7 +342,8 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
       const outDir = path.join(req.sessionDir, "log", "outputs");
       fs.mkdirSync(outDir, { recursive: true });
       const candidate = path.join(outDir, `${crypto.randomBytes(6).toString("hex")}.log`);
-      writeFd = fs.openSync(candidate, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | fs.constants.O_APPEND, 0o600);
+      // Git Bash can silently lose writes to an inherited append-only Windows handle.
+      writeFd = fs.openSync(candidate, process.platform === "win32" ? "wx" : "ax", 0o600);
       outPath = candidate; readFd = fs.openSync(outPath, "r");
     } catch { closeFd(writeFd); closeFd(readFd); writeFd = readFd = undefined; unlinkQuiet(outPath); outPath = undefined; spillFailed = true; }
 
