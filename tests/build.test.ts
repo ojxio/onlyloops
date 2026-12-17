@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
+import { bashCommand } from "../src/bash-command.js";
 import { runBashProcess } from "../src/core/kernel.js";
 import { version } from "../src/version.js";
 import { environmentProfile } from "../src/feishu-profile.js";
@@ -32,4 +33,24 @@ test("login shell restores the parent Node after startup changes PATH", async ()
   });
   expect(result.exitCode).toBe(0);
   expect(result.output).toContain(process.execPath);
+});
+
+test("Git Bash receives one quoted PATH entry for a Windows Node installation", () => {
+  const command = bashCommand("node -v", "D:\\Program Files\\O'Brien\\node.exe", "win32");
+  expect(command).toBe("export PATH='/d/Program Files/O'\\''Brien'${PATH:+\":$PATH\"}\nnode -v");
+  expect(bashCommand("pwd", "/opt/a\\b/node", "linux")).toContain("PATH='/opt/a\\b'");
+});
+
+test("Bash builtins write both streams to the shared log handle", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bash-output-"));
+  try {
+    const result = await runBashProcess({
+      callId: "builtin-output", cwd: dir, sessionDir: dir, env: process.env,
+      command: "printf first; printf second >&2; printf third; exit 7", timeoutSeconds: 5, maxOutputChars: 1024,
+    });
+    expect(result.exitCode).toBe(7);
+    expect(result.output).toContain("firstsecondthird");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
