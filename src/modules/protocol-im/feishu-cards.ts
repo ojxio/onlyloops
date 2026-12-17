@@ -2,11 +2,12 @@ import { finalElement, progressElement } from "./feishu-card-content.js";
 import { redact } from "./redact.js";
 import { parseStructuredAnswer, type IMCallbackAction, type IMDiffSummary, type IMPendingApproval, type IMTurnSnapshot } from "./primitives.js";
 import type { ChatBinding, ChatSandboxMode } from "./feishu-wiring.js";
-import { getIMMessages, type IMLocale } from "./i18n.js";
+import { getIMMessages, resolveIMLocale, type IMMessages, type IMLocale } from "./i18n.js";
 
 export const FEISHU_CARD_MAX_BYTES = 28_000;
-type Plain = { tag: "plain_text"; content: string };
-type MarkdownEl = { element_id?: string; tag: "markdown"; content: string; text_size?: "notation" | "normal"; margin?: string };
+type CardText = { content: string; i18n_content?: { zh_cn: string; en_us: string } };
+type Plain = CardText & { tag: "plain_text" };
+type MarkdownEl = CardText & { element_id?: string; tag: "markdown"; text_size?: "notation" | "normal"; margin?: string };
 type ButtonEl = {
   tag: "button";
   name?: string;
@@ -88,7 +89,8 @@ export interface FeishuCard {
     update_multi: true;
     width_mode?: "fill" | "default";
     wide_screen_mode?: boolean;
-    summary?: { content: string };
+    summary?: CardText;
+    locales?: string[];
   };
   header?: { template: string; title: Plain; subtitle?: Plain };
   body: {
@@ -539,7 +541,7 @@ export function renderFeishuPersonalSendCard(draft: PersonalSendCardState): Feis
 }
 
 export interface FeishuWiringCardOptions {
-  publicSetup?: boolean;
+  initialSetup?: boolean;
   chatId: string;
   mode: "offer" | "settings";
   binding: Pick<ChatBinding, "cwd" | "profile" | "requireMention" | "collaborators" | "sandboxMode" | "memoEnabled" | "model">;
@@ -550,17 +552,49 @@ export interface FeishuWiringCardOptions {
   locale?: IMLocale | string;
 }
 
+// Both renders use the same form layout. Only translate text leaves, never callback data,
+// option values, or input defaults. Keep content for clients without native localization.
+export function localizedWiringCard(locale: string | undefined, render: (msg: IMMessages) => FeishuCard): FeishuCard {
+  const en = render(getIMMessages("en"));
+  const zh = render(getIMMessages("zh-CN"));
+  const fallback = resolveIMLocale(locale) === "zh-CN" ? zh : en;
+  const card = structuredClone(fallback);
+  card.config.locales = ["en_us", "zh_cn"];
+  function translate(target: unknown, english: unknown, chinese: unknown) {
+    const node = record(target), e = record(english), z = record(chinese);
+    if (!node || !e || !z || node.tag !== e.tag || node.tag !== z.tag) return;
+    if (typeof e.content === "string" && typeof z.content === "string" && e.content !== z.content) {
+      node.i18n_content = { en_us: e.content, zh_cn: z.content };
+    }
+    for (const key of ["summary", "title", "text", "placeholder", "elements", "columns", "options"]) {
+      const children = node[key], a = e[key], b = z[key];
+      if (Array.isArray(children) && Array.isArray(a) && Array.isArray(b)) {
+        if (children.length === a.length && children.length === b.length) {
+          children.forEach((child, i) => translate(child, a[i], b[i]));
+        }
+      } else if (children) translate(children, a, b);
+    }
+  }
+  translate(card.config, en.config, zh.config);
+  translate(card.header, en.header, zh.header);
+  translate(card.body, en.body, zh.body);
+  return bytes(card) <= FEISHU_CARD_MAX_BYTES ? card : fallback;
+}
+
 export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCard {
+  return localizedWiringCard(opts.locale, msg => wiringForm(opts, msg));
+}
+
+function wiringForm(opts: FeishuWiringCardOptions, msg: IMMessages): FeishuCard {
   const isOffer = opts.mode === "offer";
-  const msg = getIMMessages(opts.locale);
   const b = new CardBuilder({
-    title: opts.publicSetup ? msg.wiringPublicTitle : isOffer ? msg.wiringOfferTitle : msg.wiringSettingsTitle,
+    title: opts.initialSetup ? msg.wiringSetupTitle : isOffer ? msg.wiringOfferTitle : msg.wiringSettingsTitle,
     color: isOffer ? "orange" : "blue",
     widthMode: "default",
   });
 
   const introLines = [
-    ...(opts.publicSetup ? [] : [msg.wiringChatId(opts.chatId)]),
+    ...(opts.initialSetup ? [] : [msg.wiringChatId(opts.chatId)]),
     isOffer
       ? opts.hasPendingMessage
         ? msg.wiringOfferIntroPending
@@ -598,9 +632,9 @@ export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCar
     },
   ];
   const formElements: FormFieldEl[] = [
-    ...(opts.publicSetup ? [] : workspace),
-    md("Model", "notation"),
-    { tag: "input", name: "model", width: "fill", default_value: opts.binding.model ?? "", placeholder: plain("Default model") },
+    ...(opts.initialSetup ? [] : workspace),
+    md(msg.wiringModelLabel, "notation"),
+    { tag: "input", name: "model", width: "fill", default_value: opts.binding.model ?? "", placeholder: plain(msg.wiringModelPlaceholder) },
     md(msg.wiringTriggerModeLabel, "notation"),
     {
       tag: "select_static",
@@ -660,7 +694,8 @@ export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCar
           type: "callback",
           value: {
             kind: isOffer ? "wire_submit" : "wire_save",
-            ...(opts.publicSetup && { publicSetup: true }),
+            // Keep the original callback flag for existing listeners and their stricter setup checks.
+            ...(opts.initialSetup && { publicSetup: true }),
             chatId: opts.chatId,
             ...(opts.originMessageId ? { originMessageId: opts.originMessageId } : {}),
           },

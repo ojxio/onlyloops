@@ -216,12 +216,12 @@ For keyless setup, provide `--app-id`, set `feishu.appId` in the user settings, 
 ```bash
 onlyloops feishu groups --app-id "$APP_ID" --query infra --limit 10 --json
 onlyloops feishu up --app-id "$APP_ID" --pair --pair-scope all --setup-card "$CHAT_ID" --json
-onlyloops feishu setup-card --app-id "$APP_ID" --chat "$CHAT_ID" --json
+onlyloops feishu setup-card --app-id "$APP_ID" --owner "$OWNER_OPEN_ID" --chat "$CHAT_ID" --json
 ```
 
 `groups` filters one page of recently active groups per call. Continue with `--cursor` while `next_cursor` is present, even when no matches appear on the current page. The total is `null` when it cannot be determined from one page. Exact names work when the first 100 groups form a complete list and the name is unique. Otherwise use a chat ID from the search results.
 
-Sending a setup card grants no access. Start the service with all-chat pairing or an explicit `--owner ou_...` to enable owner-only confirmation. The owner can set collaborators (empty grants all group members access), mention requirements, model and sandbox. Use `/wire` to edit existing bindings. `--allow-chat` and `--allow-user` are separate filters and cannot be combined with owner setup.
+Setup and `/wire` cards use Feishu temporary messages visible only to the recipient. Feishu selects Chinese or English from the client language. `up` uses the paired or explicit owner. For standalone `setup-card`, supply the same owner’s app-specific open ID. Delivery errors never fall back to a group post. Sending a setup card grants no access. Start the service with all-chat pairing or an explicit `--owner ou_...` to enable owner-only confirmation. The owner can set collaborators (empty grants all group members access), mention requirements, model and sandbox. Use `/wire` to edit existing bindings. `--allow-chat` and `--allow-user` are separate filters and cannot be combined with owner setup.
 
 To find IDs without starting a service, run `onlyloops feishu ids` with the same `--profile`. DM the code or add the bot to a group and @mention it followed by the code (requires group mention permission). The terminal shows the sender's app-specific `open_id` (`ou_...`) and that conversation's `chat_id` (`oc_...`). The app ID (`cli_...`) and bot's own open ID are separate. For unattended startup, pass both `--allow-user ou_... --allow-chat oc_...` to restrict by sender and chat. `--allow-user` alone applies across chats. `--allow-chat` alone allows everyone in that chat. Explicit flags override `chats.json` bindings.
 

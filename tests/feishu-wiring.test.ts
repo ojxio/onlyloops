@@ -146,7 +146,16 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
       profiles: ["default", "sim", "oncall"],
       locale: "zh-CN",
     });
-    expect(JSON.stringify(zhCard)).toContain("仅你可见");
+    expect(zhCard.config.summary?.content).toContain("仅你可见");
+    expect(zhCard.config.locales).toEqual(["en_us", "zh_cn"]);
+    expect(zhCard.config.summary?.i18n_content?.en_us).toContain("only visible to you");
+    const form = zhCard.body.elements.find(el => el.tag === "form");
+    expect(form?.elements.find(el => el.tag === "button")).toMatchObject({
+      text: { i18n_content: { en_us: "Wire group", zh_cn: getIMMessages("zh-CN").wiringSubmitBtn } },
+    });
+    expect(form?.elements.find(el => el.tag === "select_static" && el.name === "memo_enabled")).toMatchObject({
+      options: [{ value: "true", text: { i18n_content: { en_us: "Enabled", zh_cn: getIMMessages("zh-CN").wiringOptionEnabled } } }, { value: "false" }],
+    });
     expect(raw).toContain("onlyloops_chat_wiring");
     expect(raw).toContain("/workspace/sim");
     expect(raw).toContain("multi_select_person");

@@ -22,7 +22,7 @@ const groups: Record<string, [string, string][]> = {
   "Feishu": [
     ["feishu up --app-id cli_...", "Start a keyless bot"],
     ["feishu groups [--query NAME]", "Browse a page of recent groups"],
-    ["feishu setup-card --chat GROUP", "Send an owner-confirmed group configuration form"],
+    ["feishu setup-card --owner ou_ID --chat GROUP", "Send a private setup form to the owner"],
     ["feishu profile", "List bot profiles and the saved selection"],
     ["feishu auth", "Authorize or verify a Feishu bot profile"],
     ["feishu up", "Set up and start a background Feishu bot"],
@@ -113,8 +113,8 @@ Profile setup
 
 Groups and access
   groups [--query NAME] [--limit N] [--cursor TOKEN]  Search one recent page (1-100, default 10)
-  setup-card --chat ID_OR_NAME       Send a setup form, repeat for up to five groups
-  up --setup-card ID_OR_NAME        Post after service startup (up to five groups)
+  setup-card --owner ou_ID --chat ID_OR_NAME   Send a private setup form (up to five groups)
+  up --setup-card ID_OR_NAME        Send privately to the owner after startup (up to five groups)
   up --pair [--pair-scope dm|all]   Pair via private chat (default dm, all for setup cards)
   up --owner <ou_...>               Allow this operator to configure groups with cards or /wire
   --json                            NDJSON for up, groups, setup-card, status and doctor
