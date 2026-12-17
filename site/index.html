@@ -190,15 +190,28 @@ html[lang^="zh"] .tri h3{font-weight:500}
 }
 
 /* Setup and command examples */
-.setup{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:22px 0;margin-bottom:36px;border-block:1px solid var(--ink)}
-.setup label{font:14px var(--sans);color:var(--gray);min-width:0}
-.setup select,.setup button{font:16px var(--sans);padding:12px;border:1px solid var(--hair)}
-.setup select{display:block;width:100%;background:var(--panel);color:var(--ink);margin-top:8px}
-.setup pre{grid-column:1/-1;margin:0;font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
-.setup button{background:var(--ink);color:var(--paper);border:0;padding-inline:24px}
-.setup button:hover,.setup button.done{background:var(--accent)}
-.setup .actions{grid-column:1/-1;display:flex;gap:20px;align-items:center;font:14px var(--sans)}
-@media(max-width:600px){.setup{grid-template-columns:1fr}}
+.setup{display:grid;grid-template-columns:minmax(0,1fr);gap:22px;padding:22px 0;margin-bottom:36px;border-block:1px solid var(--ink)}
+.setup fieldset{border:0;padding:0;margin:0;min-width:0}
+.setup legend{padding:0;margin-bottom:9px;font:14px var(--sans);color:var(--gray)}
+.choices{display:flex;flex-wrap:wrap;gap:8px}
+.choices label{position:relative;cursor:pointer}
+.choices input{position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.choices input+span{display:block;border:1px solid var(--hair);padding:11px 16px;font:15px/20px var(--sans)}
+.choices label:hover input+span{border-color:var(--gray)}
+.choices input:checked+span{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.choices input:focus-visible+span{outline:2px solid var(--accent);outline-offset:3px}
+@media(forced-colors:active){.choices input:checked+span{outline:2px solid Highlight;outline-offset:-4px}}
+.prompt-panel{background:var(--panel);border:1px solid var(--hair)}
+.prompt-panel header{display:flex;align-items:center;justify-content:space-between;padding:6px 16px;border-bottom:1px solid var(--hair)}
+.prompt-panel pre{margin:0;padding:16px;font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.prompt-panel button{display:flex;align-items:center;gap:7px;font:14px var(--sans);padding:10px 0}
+.prompt-panel button:hover,.prompt-panel button.done{color:var(--accent)}
+.setup a{justify-self:start;font:14px var(--sans)}
+@media(max-width:600px){
+  .choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .choices input+span{display:grid;place-items:center;text-align:center;height:100%;padding:11px 4px;font-size:14px;overflow-wrap:anywhere}
+  #source .choices label:last-child{grid-column:1/-1}
+}
 
 .tabs{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--ink)}
 .tabs button{font-family:var(--mono);font-size:13px;padding:12px 22px 12px 0;margin-right:22px;color:var(--gray);position:relative;transition:color .2s}
@@ -225,6 +238,9 @@ footer{border-top:1px solid var(--ink);padding:26px 0 54px;margin-top:8px;font-f
   display:flex;flex-wrap:wrap;gap:8px 26px;align-items:center}
 footer .sp{flex:1}
 footer a{color:var(--ink)}
+footer a[aria-label]{display:flex;align-items:center;min-height:36px;border:0}
+.tbtn.gh svg,footer svg{width:20px;height:20px}
+footer a[href*="npmjs"] svg{width:40px}
 
 @media (max-width:1080px){
   .hero-top,.hero-bar{grid-template-columns:minmax(0,1fr);gap:28px}
@@ -249,6 +265,8 @@ footer a{color:var(--ink)}
 <body>
 <div class="wrap">
 
+<!-- GitHub mark from Simple Icons -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="github-mark" viewBox="0 0 24 24"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol></svg>
 <header class="mast">
   <a class="brand" href="#top" aria-label="OnlyLoops">
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19.6 7.2A9 9 0 1 0 21 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="21" cy="7.4" r="1.7" fill="var(--accent)"/></svg>
@@ -256,7 +274,7 @@ footer a{color:var(--ink)}
   </a>
   <nav class="tools">
     <a class="tbtn" href="./docs.html"><span class="en">Docs</span><span class="zh">文档</span></a>
-    <a class="tbtn gh" href="https://github.com/onlyloops/onlyloops" rel="noopener">GitHub</a>
+    <a class="tbtn gh" href="https://github.com/onlyloops/onlyloops" rel="noopener" aria-label="OnlyLoops on GitHub" title="github.com/onlyloops/onlyloops"><svg aria-hidden="true" fill="currentColor"><use href="#github-mark"/></svg></a>
     <button class="tbtn" id="langBtn" type="button" aria-label="Switch language"><span class="en">中文</span><span class="zh">EN</span></button>
     <button class="tbtn" id="themeBtn" type="button" aria-label="Toggle light and dark theme">
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg>
@@ -386,28 +404,36 @@ footer a{color:var(--ink)}
     <p><span class="en">Choose where to run OnlyLoops and how to connect a model. Copy the instructions into your coding assistant.</span><span class="zh">选好使用入口和模型来源，复制下方提示词，交给你的编程助手完成配置。</span></p>
   </div>
   <div class="setup">
-    <label><span class="en">Use OnlyLoops in</span><span class="zh">使用入口</span>
-      <select id="entry">
-        <option>Zed (ACP)</option>
-        <option>JetBrains (ACP)</option>
-        <option>T3 (ACP)</option>
-        <option>Orca (ACP)</option>
-        <option value="feishu" data-zh="飞书机器人">Feishu bot</option>
-        <option value="cli" data-zh="脚本 / 非交互 CLI">Headless CLI</option>
-      </select>
-    </label>
-    <label><span class="en">Model source</span><span class="zh">模型来源</span>
-      <select id="source">
-        <option value="openai" data-zh="OpenAI API 密钥">OpenAI API key</option>
-        <option value="codex" data-zh="Codex 登录">Codex login</option>
-        <option value="custom" data-zh="自定义 models.json">Custom models.json</option>
-      </select>
-    </label>
-    <pre id="prompt" aria-live="polite"></pre>
-    <div class="actions">
-      <button type="button" id="promptBtn" aria-live="polite"><span class="en">Copy prompt</span><span class="zh">复制提示词</span></button>
-      <a href="./docs.html#first-run"><span class="en">Setup guide</span><span class="zh">配置指南</span></a>
+    <fieldset id="entry">
+      <legend><span class="en">Use OnlyLoops in</span><span class="zh">使用入口</span></legend>
+      <div class="choices">
+        <label><input type="radio" name="entry" value="Zed (ACP)" checked><span>Zed</span></label>
+        <label><input type="radio" name="entry" value="JetBrains (ACP)"><span>JetBrains</span></label>
+        <label><input type="radio" name="entry" value="T3 (ACP)"><span>T3</span></label>
+        <label><input type="radio" name="entry" value="Orca (ACP)"><span>Orca</span></label>
+        <label><input type="radio" name="entry" value="feishu"><span><span class="en">Feishu bot</span><span class="zh">飞书机器人</span></span></label>
+        <label><input type="radio" name="entry" value="cli"><span><span class="en">Headless CLI</span><span class="zh">脚本 / 非交互 CLI</span></span></label>
+      </div>
+    </fieldset>
+    <fieldset id="source">
+      <legend><span class="en">Model source</span><span class="zh">模型来源</span></legend>
+      <div class="choices">
+        <label><input type="radio" name="source" value="openai" checked><span><span class="en">OpenAI API key</span><span class="zh">OpenAI API 密钥</span></span></label>
+        <label><input type="radio" name="source" value="codex"><span><span class="en">Codex login</span><span class="zh">Codex 登录</span></span></label>
+        <label><input type="radio" name="source" value="custom"><span><span class="en">Custom models.json</span><span class="zh">自定义 models.json</span></span></label>
+      </div>
+    </fieldset>
+    <div class="prompt-panel">
+      <header>
+        <span class="label"><span class="en">Setup prompt</span><span class="zh">安装配置提示词</span></span>
+        <button type="button" id="promptBtn" aria-live="polite">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="1"/><path d="M13 5V2H3v11h2"/></svg>
+          <span class="en">Copy</span><span class="zh">复制</span>
+        </button>
+      </header>
+      <pre id="prompt" aria-live="polite"></pre>
     </div>
+    <a href="./docs.html#first-run"><span class="en">Setup guide</span><span class="zh">配置指南</span></a>
   </div>
   <div class="tabs" role="tablist" id="tabs">
     <button type="button" role="tab" data-tab="acp" aria-selected="true"><span class="k">01</span><span class="en">ACP client</span><span class="zh">ACP 客户端</span></button>
@@ -424,8 +450,8 @@ footer a{color:var(--ink)}
 
 <footer>
   <a href="./docs.html"><span class="en">Docs</span><span class="zh">文档</span></a>
-  <a href="https://github.com/onlyloops/onlyloops" rel="noopener">github.com/onlyloops/onlyloops</a>
-  <a href="https://www.npmjs.com/package/onlyloops" rel="noopener">npm <code>onlyloops</code></a>
+  <a href="https://github.com/onlyloops/onlyloops" rel="noopener" aria-label="OnlyLoops on GitHub" title="github.com/onlyloops/onlyloops"><svg aria-hidden="true" fill="currentColor"><use href="#github-mark"/></svg></a>
+  <a href="https://www.npmjs.com/package/onlyloops" rel="noopener" aria-label="onlyloops on npm" title="npmjs.com/package/onlyloops"><svg aria-hidden="true" viewBox="0 0 18 7" fill="currentColor" fill-rule="evenodd"><path d="M0 0h18v6H9v1H5V6H0z M1 1v4h2V2h1v3h1V1z M6 1v5h2V5h2V1z M8 2h1v2H8z M11 1v4h2V2h1v3h1V2h1v3h1V1z"/></svg></a>
   <span><span class="en">MIT License</span><span class="zh">MIT 许可证</span></span>
   <span class="sp"></span>
   <span><span class="en">In the lineage of</span><span class="zh">承袭自</span> FreeHand · pi · Codex</span>
@@ -454,10 +480,6 @@ footer a{color:var(--ink)}
       ? '删去冗余指令后，系统提示词只剩一句：你是一个只有 bash 工具的智能体。'
       : 'A system prompt edited down to one sentence. You are an agent with one bash tool.');
     $('term').ariaLabel = lang() === 'zh' ? '命令演示' : 'Command examples';
-    document.querySelectorAll('.setup option[data-zh]').forEach(function (option) {
-      option.dataset.en ||= option.textContent;
-      option.textContent = option.dataset[lang()];
-    });
     renderPrompt();
   }
   $('themeBtn').addEventListener('click', function () {
@@ -494,7 +516,9 @@ footer a{color:var(--ink)}
   };
   var schema = '{"providers":{"custom":{"baseUrl":"<API_ROOT>","api":"openai-completions","models":[{"id":"<MODEL_ID>"}]}}}';
   function renderPrompt() {
-    var text = instructions[lang()], entry = $('entry').value, source = $('source').value;
+    var text = instructions[lang()];
+    var entry = $('entry').querySelector(':checked').value;
+    var source = $('source').querySelector(':checked').value;
     var steps = [text.start, text[source]];
     if (source === 'custom') steps.push(schema);
     steps.push(text.check, text[entry] || text.acp + entry + (lang() === 'zh' ? '。' : '.'));
