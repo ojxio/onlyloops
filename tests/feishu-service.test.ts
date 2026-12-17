@@ -1,3 +1,4 @@
+import { servicePair } from "./fixtures/workspace.js";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,7 +50,7 @@ it("rejects ambiguous filenames and unsupported systems", () => {
 });
 
 it.each(["linux", "darwin"] as const)("isolates %s profiles throughout install, update and removal", async platform => {
-  const a = servicePaths("one", platform, home), b = servicePaths("two", platform, home);
+  const { a, b, protectOther } = servicePair(platform);
   const loaded = new Set<string>();
   const run = vi.fn((_, [op, target, file]) => {
     if (op === "bootstrap") loaded.add(`${target}/${path.basename(file, ".plist")}`);
@@ -60,6 +61,7 @@ it.each(["linux", "darwin"] as const)("isolates %s profiles throughout install, 
   const act = (command: string, args: string[] = []) => manageService(a, command, args, run);
   await act("install", ["--model=old"]);
   await manageService(b, "up", ["--model=other"], run);
+  protectOther();
   writeFileSync(a.log, "ready\n");
   await act("up", ["--model=new"]);
   expect(readFileSync(a.file, "utf8")).toContain("--model=new");

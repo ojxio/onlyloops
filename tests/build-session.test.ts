@@ -12,6 +12,7 @@ test.each(["check", "vitest"])("%s rejects a competing build and fails on drift"
   }
   fs.symlinkSync(path.resolve("node_modules"), path.join(cwd, "node_modules"), "dir");
   fs.mkdirSync(path.join(cwd, "tests"));
+  fs.cpSync("tests/fixtures", path.join(cwd, "tests/fixtures"), { recursive: true });
   fs.writeFileSync(path.join(cwd, "tests/race.test.ts"), `
     import { spawnSync } from "node:child_process";
     import fs from "node:fs";

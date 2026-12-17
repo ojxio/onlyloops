@@ -1,3 +1,4 @@
+import { fakeFeishu } from "./fixtures/feishu.js";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
@@ -92,13 +93,9 @@ it("cancels the running turn and drains the final card before returning", async 
       abort() { turn.resolve({ text: "", stopReason: "cancelled" }); } }),
   });
   const signals = new EventEmitter();
-  const streams: PassThrough[] = [];
-  const done = serveFeishu(bridge, { authorize: () => true, spawn() {
-    const stdout = new PassThrough();
-    streams.push(stdout);
-    return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout, stderr: new PassThrough(), kill: vi.fn() }) as any;
-  } }, signals);
-  streams[0]!.write(JSON.stringify({ chat_id: "a", sender_id: "x", message_type: "text", content: "hello" }) + "\n");
+  const fake = fakeFeishu();
+  const done = serveFeishu(bridge, { authorize: () => true, spawn: fake.spawn }, signals);
+  fake.message({ chat_id: "a", sender_id: "x", message_type: "text", content: "hello" });
   await started.promise;
   signals.emit("SIGTERM");
   await done;
@@ -116,7 +113,7 @@ it.each([
 
 it("admits only mentions of this bot and filters self echoes and unaddressed apps", async () => {
   const signals = new EventEmitter();
-  const streams: PassThrough[] = [];
+  const fake = fakeFeishu();
   const createSession = vi.fn(() => ({ subscribe: () => () => {}, abort() {},
     async run() { return { text: "done", stopReason: "completed" as const }; },
   }));
@@ -125,14 +122,10 @@ it("admits only mentions of this bot and filters self echoes and unaddressed app
   });
   const admit = vi.spyOn(FeishuInbox.prototype, "admit");
   const run = vi.fn().mockReturnValue({ status: 0, stdout: '{"ok":true,"data":{"open_id":"self"}}' });
-  const done = serveFeishu(bridge, { botIds: checkBot("test", run), authorize: () => true, spawn() {
-    const stdout = new PassThrough();
-    streams.push(stdout);
-    return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout, stderr: new PassThrough(), kill: vi.fn() }) as any;
-  } }, signals);
+  const done = serveFeishu(bridge, { botIds: checkBot("test", run), authorize: () => true, spawn: fake.spawn }, signals);
   const send = (sender_id: string, sender_type: string, id: string) => {
-    streams[0]!.write(JSON.stringify({ chat_id: "a", chat_type: "group", sender_id, sender_type,
-      message_type: "text", content: "hello", mentions: [{ id }] }) + "\n");
+    fake.message({ chat_id: "a", chat_type: "group", sender_id, sender_type,
+      message_type: "text", content: "hello", mentions: [{ id }] });
   };
   send("human", "user", "someone-else");
   send("self", "app", "self");

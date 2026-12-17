@@ -105,3 +105,9 @@ For focused local feedback use `pnpm -s check [filter]`. Vitest rebuilds the CLI
 - **Branching & Targeting**: Always fetch and branch from the latest `origin/main`; never push directly to `main`; rebase cleanly before requesting review. Verify git author identity before committing, and never open PRs against third-party upstream repositories without explicit approval.
 - **Commits & PR Titles**: Use Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `test(scope): ...`, `docs(scope): ...`).
 - **PR Descriptions**: State *what* changed, *why*, and any behavioral or compatibility impact concisely. Keep raw command logs out of the PR body; report verification results concisely in review summaries or comments.
+
+### Shared test fixtures
+
+- Use `workspace(true)` for symlinked cwd and TMPDIR, `nodePty` for Linux terminal tests (util-linux `script` and procfs), and `fakeFeishu()` for offline message, callback and group tests. Call `servicePair(platform).protectOther()` after staging the second instance.
+- Global teardown checks direct children, referenced timers and increases in active Node resource counts. Overlapping tests share a worker baseline. Close resources in the test or `afterEach` before the guard runs.
+- Metadata checks cover real settings, models, auth, chats, host release links and OnlyLoops service files. Register additional files with `protect(path)` before exercising the operation. Use sandbox paths for all writes. These checks cannot attribute concurrent external writes or detect every transient write, detached descendant or unreferenced handle.
