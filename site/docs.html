@@ -521,8 +521,8 @@ node scripts/feishu-host/reload-cli.mjs --repo /path/to/onlyloops --cold</pre></
     <dl><dt>CLI</dt><dd><code>onlyloops daemon --port 4180</code> · <code>--socket &lt;path&gt;</code></dd></dl></div>
 
   <div class="mod" id="m-protocol-im"><h3>protocol-im <code>src/modules/protocol-im/</code></h3>
-    <p lang="en">A host-agnostic chat event adapter (<code>progress</code>, <code>tool_activity</code>, <code>approval_required</code>, <code>context_pruned</code>, <code>final</code>, <code>error</code>) and the Feishu bridge built on it: Schema 2.0 progress cards, approval cards, chat bindings, and masking of home paths and credentials before display.</p>
-    <p lang="zh-CN">宿主无关的聊天事件适配器（<code>progress</code>、<code>tool_activity</code>、<code>approval_required</code>、<code>context_pruned</code>、<code>final</code>、<code>error</code>），以及基于它的飞书桥：Schema 2.0 进度卡片、审批卡片、群绑定，并在显示前掩码家目录路径与凭证。</p>
+    <p lang="en">A host-agnostic chat event adapter (<code>progress</code>, <code>tool_activity</code>, <code>approval_required</code>, <code>context_pruned</code>, <code>final</code>, <code>error</code>) and the Feishu bridge built on it: optional native CoT messages, Schema 2.0 final replies, approval cards, chat bindings, and masking of home paths and credentials before display.</p>
+    <p lang="zh-CN">宿主无关的聊天事件适配器（<code>progress</code>、<code>tool_activity</code>、<code>approval_required</code>、<code>context_pruned</code>、<code>final</code>、<code>error</code>），以及基于它的飞书桥：可选的原生 CoT 消息、Schema 2.0 最终回复卡片、审批卡片、群绑定，并在显示前掩码家目录路径与凭证。</p>
     <dl><dt>CLI</dt><dd><code>onlyloops feishu start|doctor</code> · <code>run --im-json</code> · <code>run --feishu-json</code></dd>
         <dt>Files</dt><dd><code>~/.onlyloops/chats.json</code></dd></dl></div>
 

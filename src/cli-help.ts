@@ -146,7 +146,7 @@ Startup options for up, install and start
   --no-net                          Disable sandbox network
   --sessions-dir <dir>              Default ~/.onlyloops/sessions
   --chats-file <path>               Default ~/.onlyloops/chats.json
-  --no-native-cot                   Use progress cards instead of native CoT messages in all chats
+  --no-native-cot                   Disable native CoT messages in all chats without showing progress
   --mentions-file <path>            Persist per-chat mention names and aliases (default in memory)
   --allow-chat <oc_...>             Repeatable. Alone, allows everyone in these chats
   --allow-user <ou_...>             Repeatable. Alone, allows these senders across chats

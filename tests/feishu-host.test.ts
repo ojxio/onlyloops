@@ -184,8 +184,10 @@ describe("reloadable Feishu worker", () => {
       async createRuntime(mod: { MARKER: string }) {
         const bridge = new FeishuSessionBridge({
           gate: new ApprovalGate(), nativeCot: false, reactions: false,
-          messenger: { sendCard: async () => "card", replyCard: async () => "card",
-            async patchCard() { writing.resolve(); await sent.promise; } },
+          messenger: { async sendCard(_chat, card) {
+            if (JSON.stringify(card).includes("onlyloops_final")) { writing.resolve(); await sent.promise; }
+            return "card";
+          }, replyCard: async () => "card", async patchCard() {} },
           createSession(id) {
             sessionId = id;
             return { subscribe: () => () => {}, abort() {}, run: async () => ({ text: "done", stopReason: "completed" }) };

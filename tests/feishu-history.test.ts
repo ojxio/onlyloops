@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  ApprovalGate, FeishuOpenApiClient, renderFeishuProgressCard, renderFeishuFinalCard, createFeishuHistoryModule, createSandboxGuardModule, FeishuAnchorStore,
+  ApprovalGate, FeishuOpenApiClient, renderFeishuFinalCard, createFeishuHistoryModule, createSandboxGuardModule, FeishuAnchorStore,
   FeishuHistoryPermissionError, FeishuSessionBridge, OnlyLoopsKernel, LarkCliMessenger,
   type FeishuMessenger, type ReadFeishuHistory,
 } from "../src/index.js";
@@ -19,6 +19,9 @@ function messenger(overrides: Partial<FeishuMessenger>): FeishuMessenger {
 describe("scoped Feishu history", () => {
   const snapshot = { sessionId: "session", turnId: "turn", title: "Review", startedAt: "", updatedAt: "",
     elapsedMs: 100, turns: 1, toolCount: 0, steps: [], diffs: [], artifacts: [], contextEdits: 0 };
+  const legacyProgress = (status: string) => ({ schema: "2.0", body: { elements: [
+    { tag: "markdown", element_id: "onlyloops_progress", content: status },
+  ] } });
   const wire = (card: unknown) => ({ chat_id: "chat", message_id: "card", msg_type: "interactive", create_time: "1",
     sender: { id: "peer", sender_type: "app" }, body: { content: JSON.stringify(card) } });
 
@@ -36,15 +39,16 @@ describe("scoped Feishu history", () => {
     }
   });
 
-  it.each(["running", "waiting_approval"] as const)("reads the real %s card only after its final patch", async status => {
-    let card = renderFeishuProgressCard({ ...snapshot, status });
+  it.each(["running", "waiting_approval"] as const)("reads the legacy %s card only after its final patch", async status => {
+    let card: unknown = legacyProgress(status);
     const client = new LarkCliMessenger({ runner: async () => JSON.stringify({ data: { items: [wire(card)] } }) });
     const history = new FeishuHistory(client, new FeishuAnchorStore());
     const seen = new Set<string>();
     expect((await history.read(scope, seen)).messages).toEqual([]);
-    card = renderFeishuFinalCard({ ...snapshot, status: "done" }, "Result including\n**running** · quoted text");
+    const result = renderFeishuFinalCard({ ...snapshot, status: "done" }, "Result including\n**running** · quoted text");
     // Feishu strips rendering hints in user_card_content.
-    const footer = card.body.elements.at(-1);
+    card = result;
+    const footer = result.body.elements.at(-1);
     if (footer?.tag === "markdown") delete footer.text_size;
     const final = await history.read(scope, seen);
     expect(final.messages).toHaveLength(1);
@@ -79,7 +83,7 @@ describe("scoped Feishu history", () => {
 
   it("uses the same scoped pagination and card parsing with direct OpenAPI", async () => {
     const fetch = vi.fn().mockResolvedValueOnce(Response.json({ code: 0, tenant_access_token: "mock", expire: 7200 }))
-      .mockResolvedValueOnce(Response.json({ code: 0, data: { items: [wire(renderFeishuProgressCard({ ...snapshot, status: "running" }))],
+      .mockResolvedValueOnce(Response.json({ code: 0, data: { items: [wire(legacyProgress("running"))],
         has_more: true, page_token: "more" } }))
       .mockResolvedValueOnce(Response.json({ code: 0, data: { items: [wire(renderFeishuFinalCard({ ...snapshot, status: "done" }, "result"))] } }))
       .mockResolvedValueOnce(Response.json({ code: 230027 }, { status: 403 }));
