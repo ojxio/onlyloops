@@ -10,9 +10,8 @@ import {
   renderFeishuFinalCard,
   renderFeishuModelListCard,
   renderFeishuNoticeCard,
-  renderFeishuProgressCard,
+  renderFeishuApprovalCard,
   renderFeishuProviderOptInCard,
-  resolveFeishuCardMentions,
   sanitizeDisplayTitle,
   type FeishuCard,
   type FeishuCardMention,
@@ -25,7 +24,7 @@ import { FeishuMentionDirectory } from "./feishu-mentions.js";
 import { LarkCliMessenger, type LarkCliEventSource } from "./lark-cli.js";
 import { PersonalSendGate, type PersonalDraftRequest, type PersonalTransport } from "./personal-send.js";
 import { getIMMessages, type IMLocale } from "./i18n.js";
-import { retireProgressCard, FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, type FeishuQuotedMessage } from "./feishu-openapi.js";
+import { FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, type FeishuQuotedMessage } from "./feishu-openapi.js";
 import { FeishuAnchorStore, addBounded, isFeishuAddressedElsewhere, type FeishuInboundMention } from "./feishu-anchors.js";
 import { FeishuInbox, isElsewhere, type AdmittedMessage, type FeishuMessage } from "./feishu-inbox.js";
 import { FeishuWiringController, type FeishuWiringOptions } from "./feishu-wiring-controller.js";
@@ -69,7 +68,6 @@ export interface FeishuBridgeOptions {
   historyMode?: "on-demand" | "automatic";
   gate: ApprovalGate;
   createSession(sessionId: string, context?: FeishuSessionContext): FeishuSessionHost;
-  throttleMs?: number;
   reactions?: boolean;
   nativeCot?: boolean;
   replyInThread?: boolean;
@@ -541,35 +539,27 @@ export class FeishuSessionBridge {
     s.active = active;
     const { messenger } = this;
     const { gate } = this.options;
-    let progressCardId: string | undefined;
     let approvalCardId: string | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let writes = Promise.resolve();
     let unsubscribe: (() => void) | undefined, unsubscribeGate: (() => void) | undefined;
     let reactionSettled = false;
     const canCot = this.cotEnabled(s);
     let cot: FeishuNativeCotSession | undefined;
-    const patchProgress = () => {
-      clearTimeout(timer); timer = undefined;
-      const pending = gate.listPending(s.id)[0];
-      if (pending) tracker.setApproval(pending); else tracker.clearApproval();
-      const card = renderFeishuProgressCard(tracker.snapshot);
-      if (cot?.active) {
-        if (!pending && !approvalCardId) return writes;
-        const write = writes.then(async () => {
-          if (approvalCardId) {
-            await messenger.patchCard(approvalCardId, card);
-          } else if (pending) {
+    const refreshApproval = () => {
+      const write = writes.then(async () => {
+        const pending = gate.listPending(s.id)[0];
+        if (pending) {
+          const card = renderFeishuApprovalCard(pending);
+          if (approvalCardId) await messenger.patchCard(approvalCardId, card);
+          else {
             approvalCardId = await this.send(s, card, anchor, threadId);
             this.recordBotMessage(s, approvalCardId);
           }
-        });
-        writes = write.catch(error => this.options.onError?.(error));
-        return write;
-      }
-      if (!progressCardId) return writes;
-      const targetId = progressCardId;
-      const write = writes.then(() => messenger.patchCard(targetId, card));
+        } else if (approvalCardId) {
+          await messenger.patchCard(approvalCardId, renderFeishuNoticeCard("This request is closed.", { title: "Command approval" }));
+          approvalCardId = undefined;
+        }
+      });
       writes = write.catch(error => this.options.onError?.(error));
       return write;
     };
@@ -594,15 +584,8 @@ export class FeishuSessionBridge {
           this.recordBotMessage(s, candidate.messageId);
         }
       }
-      if (!cot?.active) {
-        progressCardId = await this.send(s, renderFeishuProgressCard(tracker.snapshot), anchor, threadId);
-        this.recordBotMessage(s, progressCardId);
-      }
-      active.refresh = () => { void patchProgress(); };
-      const adapter = createIMAdapterModule({ tracker, onIMEvent: event => {
-        if (event.kind === "approval_required") { void patchProgress(); return; }
-        if (!cot?.active) timer ??= setTimeout(patchProgress, this.options.throttleMs ?? 1000);
-      } });
+      active.refresh = () => { void refreshApproval(); };
+      const adapter = createIMAdapterModule({ tracker, onIMEvent: () => {} });
       unsubscribe = s.host.subscribe(ev => {
         let phaseChanged = false;
         if (ev.type === "tool_start") {
@@ -635,7 +618,7 @@ export class FeishuSessionBridge {
         cot?.onKernelEvent(ev);
         void adapter.onEvent?.(ev);
       });
-      unsubscribeGate = gate.subscribe(a => { if (a.sessionId === s.id) return patchProgress(); });
+      unsubscribeGate = gate.subscribe(a => { if (a.sessionId === s.id) return refreshApproval(); });
       let answer = "Stopped";
       let outcome: "done" | "aborted" | "failed" = "aborted";
       try {
@@ -663,42 +646,25 @@ export class FeishuSessionBridge {
       }
       active.executing = false;
       delete active.refresh;
-      clearTimeout(timer);
       unsubscribe?.();
       unsubscribe = undefined;
       gate.cancelSession(s.id);
-      if (approvalCardId) {
-        await patchProgress();
-      }
       await writes;
+      if (approvalCardId) {
+        refreshApproval();
+        await writes;
+      }
       if (!reactionSettled) {
         this.reactions?.withdraw(reactionMessageId);
         reactionSettled = true;
       }
       if (cot) await cot.finish(outcome);
       const mentions = await this.directory.forCard(s.chatId, this.options);
-      const { text: resolvedAnswer, resolved: hasCardMentions } = resolveFeishuCardMentions(answer, mentions);
-      const card = renderFeishuFinalCard(tracker.snapshot, resolvedAnswer);
-      if (progressCardId && !hasCardMentions) {
-        try { await messenger.patchCard(progressCardId, card); }
-        catch {
-          const outId = await messenger.replyCard(progressCardId, card, { replyInThread: Boolean(threadId || s.threadId || this.options.replyInThread) });
-          this.recordBotMessage(s, outId);
-        }
-      } else if (progressCardId && hasCardMentions) {
-        // POST populates native mentions. Keep the final answer independent of the placeholder.
-        const outId = await this.send(s, card, anchor, threadId);
-        this.recordBotMessage(s, outId);
-        if (outId !== progressCardId) {
-          await retireProgressCard(messenger, progressCardId, () => renderFeishuProgressCard(tracker.snapshot), this.options.onError);
-        }
-      } else {
-        const outId = await this.send(s, card, anchor, threadId);
-        this.recordBotMessage(s, outId);
-      }
+      const card = renderFeishuFinalCard(tracker.snapshot, answer, { mentions });
+      const outId = await this.send(s, card, anchor, threadId);
+      this.recordBotMessage(s, outId);
       await this.reactions?.flush();
     } finally {
-      clearTimeout(timer);
       unsubscribe?.();
       unsubscribeGate?.();
       gate.cancelSession(s.id);

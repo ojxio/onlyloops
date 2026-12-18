@@ -206,16 +206,3 @@ export class FeishuOpenApiClient implements FeishuMessenger {
     await this.request(`/im/v1/message_cot/complete/${encodeURIComponent(cotId)}?${qs.toString()}`, "POST", undefined, await this.accessToken());
   }
 }
-
-
-/** Cleanup is best effort and only runs after a replacement has been delivered. */
-export async function retireProgressCard(
-  messenger: FeishuMessenger, id: string, frozen: () => FeishuCard, onError?: (error: unknown) => void,
-) {
-  if (messenger.deleteMessage) {
-    try { return await messenger.deleteMessage(id); }
-    catch (error) { onError?.(error); }
-  }
-  try { await messenger.patchCard(id, frozen()); }
-  catch (error) { onError?.(error); }
-}

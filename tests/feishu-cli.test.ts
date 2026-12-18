@@ -64,7 +64,7 @@ it.each(["SIGTERM", "SIGINT"])("retains dedupe across retries and cancels backof
     children.push(child);
     return child as any;
   } }, signals);
-  const line = JSON.stringify({ chat_id: "a", sender_id: "x", message_id: "one", message_type: "text", content: "/model" }) + "\n";
+  const line = JSON.stringify({ chat_id: "a", sender_id: "x", message_id: "one", sender_type: "user", message_type: "text", content: "/model" }) + "\n";
   children[0].stdout.write(line);
   children[0].emit("close", 1);
   expect(children[1].kill).toHaveBeenCalled();
@@ -86,9 +86,9 @@ it.each(["SIGTERM", "SIGINT"])("retains dedupe across retries and cancels backof
 it("cancels the running turn and drains the final card before returning", async () => {
   const started = Promise.withResolvers<void>();
   const turn = Promise.withResolvers<{ text: string; stopReason: "cancelled" }>();
-  const patchCard = vi.fn(async () => {});
+  const sendCard = vi.fn(async () => "card");
   const bridge = new FeishuSessionBridge({ gate: new ApprovalGate(),
-    messenger: { async sendCard() { return "card"; }, async replyCard() { return "reply"; }, patchCard },
+    messenger: { sendCard, async replyCard() { return "reply"; }, async patchCard() {} },
     createSession: () => ({ subscribe: () => () => {}, run() { started.resolve(); return turn.promise; },
       abort() { turn.resolve({ text: "", stopReason: "cancelled" }); } }),
   });
@@ -99,7 +99,8 @@ it("cancels the running turn and drains the final card before returning", async 
   await started.promise;
   signals.emit("SIGTERM");
   await done;
-  expect(patchCard).toHaveBeenCalled();
+  expect(sendCard).toHaveBeenCalledOnce();
+  expect(JSON.stringify(sendCard.mock.calls)).toContain("Stopped");
 });
 
 it.each([

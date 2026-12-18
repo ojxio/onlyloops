@@ -503,8 +503,11 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       bridge = start();
       await send("group", "/cot", "b");
       expect(JSON.stringify(messenger.replyCard.mock.calls.at(-1))).toContain("**off**");
+      messenger.replyCard.mockClear();
       await send("group", "hello", "c");
-      expect(JSON.stringify(messenger.patchCard.mock.calls)).toContain("Done");
+      expect(messenger.replyCard).toHaveBeenCalledOnce();
+      expect(JSON.stringify(messenger.replyCard.mock.calls.at(-1))).toContain("Done");
+      expect(messenger.patchCard).not.toHaveBeenCalled();
       expect(messenger.createCot).not.toHaveBeenCalled();
       await send("dm", "hello", "d");
       await send("dm", "/cot off", "e");
@@ -516,17 +519,21 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       bridge = start(false);
       await send("group", "/cot on", "i");
       expect(JSON.stringify(messenger.replyCard.mock.calls.at(-1))).toContain("disabled");
+      messenger.replyCard.mockClear();
       await send("group", "hello", "j");
+      expect(messenger.replyCard).toHaveBeenCalledOnce();
+      expect(JSON.stringify(messenger.replyCard.mock.calls)).toContain("onlyloops_final");
+      expect(messenger.patchCard).not.toHaveBeenCalled();
       expect(messenger.createCot).toHaveBeenCalledTimes(2);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("falls back to progress card when createCot fails", async () => {
+  it("sends only the final card when createCot fails", async () => {
     const errors: unknown[] = [];
     const messenger = {
-      sendCard: vi.fn(async () => "om_progress"),
+      sendCard: vi.fn(async () => "om_final"),
       patchCard: vi.fn(async () => {}),
       replyCard: vi.fn(async () => "om_reply"),
       addReaction: vi.fn(async () => "rx_1"),
@@ -553,8 +560,8 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
 
     expect(errors).toHaveLength(1);
     expect(messenger.sendCard).toHaveBeenCalledTimes(1);
-    expect(messenger.patchCard).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(messenger.patchCard.mock.calls[0])).toContain("Fallback ok");
+    expect(messenger.patchCard).not.toHaveBeenCalled();
+    expect(JSON.stringify(messenger.sendCard.mock.calls[0])).toContain("Fallback ok");
     expect(messenger.addReaction).toHaveBeenCalledWith("om_u2", "OK");
   });
 
@@ -597,7 +604,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     expect(removed.map(([m]) => m)).toContain("om_2");
   });
 
-  it("withdraws Get reaction in finally when sending the initial progress card fails", async () => {
+  it("withdraws Get reaction when final delivery fails", async () => {
     const removed: Array<[string, string]> = [];
     const messenger = {
       sendCard: vi.fn(async () => { throw new Error("sendCard failed"); }),
@@ -652,8 +659,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     });
 
     const turn = bridge.handleMessage({ chatId: "oc_1", messageId: "om_u3", senderId: "ou_1", text: "clean" });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(messenger.sendCard).toHaveBeenCalledOnce());
     await bridge.handleMessage({ chatId: "oc_1", messageId: "om_stop", senderId: "ou_1", senderType: "user", text: "/stop" });
     await turn;
 
@@ -803,7 +809,7 @@ describe("Feishu single-card native @mentions", () => {
     expect(text).toContain("<at id=ou_other></at>");
   });
 
-  it("posts native mentions directly and freezes progress without withdrawal support", async () => {
+  it("posts native mentions directly without a placeholder", async () => {
     const sent: FeishuCard[] = [];
     const replied: FeishuCard[] = [];
     const patched: FeishuCard[] = [];
@@ -829,16 +835,13 @@ describe("Feishu single-card native @mentions", () => {
 
     await bridge.handleMessage({ chatId: "oc_1", messageId: "om_1", text: "notify helper" });
 
-    // Fallback mode (no createCot, no deleteMessage): final answer with native mention is POSTed
-    // directly (sendCard in non-thread chat) and the placeholder progress card is frozen in place
-    // without leaving a "Completed — see reply below." signpost card.
-    expect(sent).toHaveLength(2);
-    expect(JSON.stringify(sent[1])).toContain("<at id=ou_helper></at>");
-    expect(patched).toHaveLength(1);
-    expect(JSON.stringify(patched[0])).not.toContain("Completed — see reply below.");
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent[0])).toContain("<at id=ou_helper></at>");
+    expect(patched).toHaveLength(0);
+    expect(replied).toHaveLength(0);
   });
 
-  it.each([false, true])("posts to the original thread before cleanup (withdrawal fails: %s)", async (fails) => {
+  it("posts one final mention to the original thread", async () => {
     const sent: FeishuCard[] = [];
     const deleted: string[] = [];
     const patched: FeishuCard[] = [];
@@ -847,7 +850,7 @@ describe("Feishu single-card native @mentions", () => {
       sendCard: vi.fn(async (_chat: string, card: FeishuCard) => { sent.push(card); return `om_card_${sent.length}`; }),
       patchCard: vi.fn(async (_id: string, card: FeishuCard) => { patched.push(card); }),
       replyCard: vi.fn(async (_id: string, card: FeishuCard) => { sent.push(card); return `om_reply_${sent.length}`; }),
-      deleteMessage: vi.fn(async (id: string) => { deleted.push(id); if (fails) throw new Error("withdrawal failed"); }),
+      deleteMessage: vi.fn(async (id: string) => { deleted.push(id); }),
     };
 
     const bridge = new FeishuSessionBridge({
@@ -866,13 +869,11 @@ describe("Feishu single-card native @mentions", () => {
 
     await bridge.handleMessage({ chatId: "oc_1", messageId: "om_1", text: "notify helper" });
 
-    expect(sent).toHaveLength(2);
-    expect(JSON.stringify(sent[1])).toContain("<at id=ou_helper></at>");
-    expect(deleted).toEqual(["om_reply_1"]);
-    expect(messenger.replyCard.mock.calls.map(call => call[0])).toEqual(["om_1", "om_1"]);
-    expect(messenger.replyCard.mock.invocationCallOrder[1]).toBeLessThan(messenger.deleteMessage.mock.invocationCallOrder[0]!);
-    expect(patched).toHaveLength(fails ? 1 : 0);
-    expect(JSON.stringify(patched)).not.toContain("Completed — see reply below.");
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent[0])).toContain("<at id=ou_helper></at>");
+    expect(messenger.replyCard.mock.calls.map(call => call[0])).toEqual(["om_1"]);
+    expect(deleted).toHaveLength(0);
+    expect(patched).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,4 @@
-import { finalElement, progressElement } from "./feishu-card-content.js";
+import { finalElement } from "./feishu-card-content.js";
 import { redact } from "./redact.js";
 import { parseStructuredAnswer, type IMCallbackAction, type IMDiffSummary, type IMPendingApproval, type IMTurnSnapshot } from "./primitives.js";
 import type { ChatBinding, ChatSandboxMode } from "./feishu-wiring.js";
@@ -122,7 +122,7 @@ const CONTEXT_HEADER_PREFIXES = ["[Thread context]\n", "[Quoted message]\n", "�
 
 /**
  * Sanitize user/internal prompt text before rendering in any visible Feishu card title,
- * progress header, or summary. Strips injected quote/thread headers, raw Feishu IDs,
+ * card header, or summary. Strips injected quote/thread headers, raw Feishu IDs,
  * unresolved `@_user_N` placeholders, and flattened `<card>`/`<font>`/`<at>` tags.
  */
 export function sanitizeDisplayTitle(raw: string, max = 80, fallback = "Task"): string {
@@ -251,7 +251,6 @@ class CardBuilder {
 }
 
 const colors = { running: "blue", waiting_approval: "orange", done: "green", aborted: "grey", failed: "red" } as const;
-const statusLabels = { running: "Running", waiting_approval: "Waiting approval", done: "Done", aborted: "Aborted", failed: "Failed" } as const;
 function formatTokensShort(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
@@ -336,58 +335,6 @@ export function renderFeishuModelListCard(opts: ModelListCardOptions): FeishuCar
 export function renderFeishuApprovalCard(approval: IMPendingApproval): FeishuCard {
   const b = new CardBuilder({ title: "Command approval", color: "orange", widthMode: "default" });
   addApproval(b, approval);
-  return b.build();
-}
-
-export function renderFeishuProgressCard(s: IMTurnSnapshot): FeishuCard {
-  const color = colors[s.status];
-  const label = statusLabels[s.status];
-  const title = sanitizeDisplayTitle(s.title, 120);
-  const b = new CardBuilder({ title, color, summary: `${label}: ${title}`, widthMode: "default" });
-
-  const meta = [
-    `<font color='${color}'>**${label}**</font>`,
-    `**${formatDuration(s.elapsedMs)}**`,
-    `${s.toolCount} tools`,
-    s.contextEdits > 0 ? `${s.contextEdits} prunes` : "",
-  ].filter(Boolean).join(" · ");
-  const sub = s.model ? `\n<font color='grey'>${oneLine(s.model, 120)}</font>` : "";
-  const statusCols: ColumnEl[] = [
-    { tag: "column", width: "weighted", weight: 1, padding: "8px 12px 8px 12px", elements: [{ ...md(meta + sub, "notation"), element_id: progressElement }] },
-  ];
-  if (s.status === "running" || s.status === "waiting_approval") {
-    statusCols.push({
-      tag: "column",
-      width: "auto",
-      vertical_align: "center",
-      padding: "0px 12px 0px 0px",
-      elements: [button("Stop", { kind: "stop", sessionId: s.sessionId }, "danger", { size: "small" })],
-    });
-  }
-  b.add(0, { tag: "column_set", flex_mode: "none", background_style: `${color}-50`, columns: statusCols });
-
-  if (s.pendingApproval) addApproval(b, s.pendingApproval);
-
-  const steps = s.steps.slice(-24);
-  if (steps.length > 3) {
-    const earlier = steps.slice(0, -3).map(x => `✓ ${oneLine(x.label, 140)}${x.detail ? `  <font color='grey'>${oneLine(x.detail, 120)}</font>` : ""}`);
-    b.add(3, panel(`**Earlier steps**  <font color='grey'>${earlier.length}</font>`, earlier.join("\n"), "notation"));
-  }
-  if (steps.length > 0) {
-    const recent = steps.slice(-3).map((x) => {
-      const detail = x.detail ? `  <font color='grey'>${oneLine(x.detail, 140)}</font>` : "";
-      if (x.status === "running") return `<font color='blue'>⋯ ${oneLine(x.label, 140)}</font>${detail}`;
-      if (x.status === "error") return `<font color='red'>✗ ${oneLine(x.label, 140)}</font>${detail}`;
-      return `✓ ${oneLine(x.label, 140)}${detail}`;
-    });
-    b.add(1, md(recent.join("\n"), "notation"));
-  }
-  if (s.error) {
-    b.add(1, tintedBox("red-50", `**Error**: ${clip(s.error, 400)}`, "notation"));
-  } else if (s.latestText) {
-    b.add(2, tintedBox("grey-50", clip(s.latestText, 1200), "notation"));
-  }
-  if (s.diffs.length) addDiff(b, s.diffs.at(-1)!);
   return b.build();
 }
 

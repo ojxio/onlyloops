@@ -10,7 +10,7 @@ import {
   ApprovalGate, createIMAdapterModule, createIMApprovalGuardian, createSandboxGuardModule,
   extractDiffSummary, FEISHU_CARD_MAX_BYTES, FeishuOpenApiClient, FeishuSessionBridge,
   parseFeishuCardCallback, parseStructuredAnswer, renderFeishuApprovalCard, renderFeishuFinalCard,
-  renderFeishuProgressCard, renderFeishuProviderOptInCard, TurnSnapshotTracker,
+  renderFeishuProviderOptInCard, TurnSnapshotTracker,
   type BashRunRequest, type FeishuCard, type IMCallbackAction, type IMEvent, type KernelEvent,
   type FeishuSessionHost, type KernelContext,
 } from "../src/index.js";
@@ -70,14 +70,14 @@ describe("Feishu cards", () => {
     const s = tracker.snapshot;
     s.steps = Array.from({ length: 24 }, (_, i) => ({ id: String(i), label: huge, detail: huge, timestamp, status: "done" }));
     s.latestText = huge; s.diffs = [extractDiffSummary(diff)!];
-    const cards = [renderFeishuProgressCard(s), renderFeishuApprovalCard(s.pendingApproval!), renderFeishuFinalCard(s, `**Title**\n${huge}\nOptions: Next\nReminder: Later`), renderFeishuProviderOptInCard(Array.from({ length: 80 }, (_, i) => ({ id: String(i), name: huge, source: huge })), "s")];
+    const cards = [renderFeishuApprovalCard(s.pendingApproval!), renderFeishuFinalCard(s, `**Title**\n${huge}\nOptions: Next\nReminder: Later`), renderFeishuProviderOptInCard(Array.from({ length: 80 }, (_, i) => ({ id: String(i), name: huge, source: huge })), "s")];
     for (const card of cards) {
       expect(card.schema).toBe("2.0"); expect(card.config.update_multi).toBe(true);
       expect(Buffer.byteLength(JSON.stringify(card))).toBeLessThanOrEqual(FEISHU_CARD_MAX_BYTES);
     }
-    for (const kind of ["stop", "approve", "deny"]) expect(JSON.stringify(cards[0])).toContain(`"kind":"${kind}"`);
-    expect(JSON.stringify(cards[1])).toContain("Approve & Run"); expect(cards[2]!.config.summary?.content).toBe("Later");
-    expect(JSON.stringify(cards[2])).toContain("reply_option"); expect(JSON.stringify(cards[3])).toContain("import_provider");
+    for (const kind of ["approve", "deny"]) expect(JSON.stringify(cards[0])).toContain(`"kind":"${kind}"`);
+    expect(JSON.stringify(cards[0])).toContain("Approve & Run"); expect(cards[1]!.config.summary?.content).toBe("Later");
+    expect(JSON.stringify(cards[1])).toContain("reply_option"); expect(JSON.stringify(cards[2])).toContain("import_provider");
     const final = renderFeishuFinalCard(s, "<details><summary>More</summary>Extra</details>\n> [!WARNING]\n> Watch");
     expect(final.body.elements.map(e => e.tag)).toContain("column_set");
     expect(final.body.elements.map(e => e.tag)).toContain("collapsible_panel");
@@ -134,10 +134,10 @@ it("refreshes tenant tokens and sends, patches and replies via the configured AP
   expect(requests.at(-1)).toMatchObject({ authorization: "Bearer token-2", method: "PATCH", path: "/im/v1/messages/msg" });
 });
 
-it("patches one threaded turn, routes approvals, steers, stops and explicitly imports", async () => {
+it("keeps a threaded turn quiet until approval, routes approvals, steers, stops and explicitly imports", async () => {
   vi.useFakeTimers();
   const gate = new ApprovalGate();
-  const messenger = { sendCard: vi.fn(async () => "chat-card"), replyCard: vi.fn(async () => "card"), patchCard: vi.fn(async (_id: string, _card: FeishuCard) => {}) };
+  const messenger = { sendCard: vi.fn(async () => "chat-card"), replyCard: vi.fn(async (_anchor: string, _card: FeishuCard) => "card"), patchCard: vi.fn(async (_id: string, _card: FeishuCard) => {}) };
   const imported = vi.fn();
   const model = vi.fn(), steer = vi.fn(), abort = vi.fn();
   let sessionId = "", emit: (event: KernelEvent) => void;
@@ -160,33 +160,34 @@ it("patches one threaded turn, routes approvals, steers, stops and explicitly im
   let seq = 0;
   const message = (text: string) => bridge.handleMessage({ senderType: "user", text, chatId: "chat", threadId: "thread", messageId: seq++ ? `reply-${seq}` : "parent" });
   const run = message("first"); await tick();
-  expect(messenger.replyCard).toHaveBeenCalledWith("parent", expect.objectContaining({ schema: "2.0" }), { replyInThread: true });
+  expect(messenger.replyCard).not.toHaveBeenCalled();
   for (const delta of ["hi there password=fix", "ture-pass"]) emit!({ type: "text_delta", sessionId, turn: 1, delta });
   await vi.advanceTimersByTimeAsync(1000); expect(messenger.patchCard).not.toHaveBeenCalled();
   emit!({ type: "turn_end", sessionId, turn: 1, stopReason: "tool_calls", text: "hi there password=fixture-pass",
     providerId: "p", model: "m", usage: { inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1 } });
-  await vi.advanceTimersByTimeAsync(999); expect(messenger.patchCard).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1); expect(messenger.patchCard).toHaveBeenCalledTimes(1);
-  expect(JSON.stringify(messenger.patchCard.mock.calls[0])).toContain("hi there password=[redacted]");
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(messenger.patchCard).not.toHaveBeenCalled();
+  expect(messenger.replyCard).not.toHaveBeenCalled();
+  expect(messenger.sendCard).not.toHaveBeenCalled();
   await message("extra"); expect(currentText(steer.mock.calls[0]?.[0])).toBe("extra");
   await message("/model second"); expect(model).not.toHaveBeenCalled();
   ready.resolve(); await tick();
   const [pending] = gate.listPending();
-  expect(JSON.stringify(messenger.patchCard.mock.calls.at(-1))).toContain(pending!.requestId);
+  expect(JSON.stringify(messenger.replyCard.mock.calls.at(-1))).toContain(pending!.requestId);
   const callback = (action: IMCallbackAction) => bridge.handleCardCallback(actionPayload(action));
   expect((await callback({ kind: "approve", sessionId, requestId: pending!.requestId })).toast.type).toBe("info");
   await run; expect(decisions).toEqual([true]);
-  const end = messenger.patchCard.mock.calls.at(-1)!;
-  expect(end[0]).toBe("card"); expect(end[1].config.summary?.content).toBe("Answer");
+  const end = messenger.replyCard.mock.calls.at(-1)!;
+  expect(end[0]).toBe("parent"); expect(end[1].config.summary?.content).toBe("Answer");
   expect(JSON.stringify(end[1].body.elements[0])).toContain("**Answer**");
   expect(end[1].config.width_mode).toBe("fill");
-  await vi.advanceTimersByTimeAsync(2000); expect(messenger.patchCard.mock.calls.at(-1)).toEqual(end);
+  await vi.advanceTimersByTimeAsync(2000); expect(messenger.replyCard.mock.calls.at(-1)).toEqual(end);
   await callback({ kind: "reply_option", sessionId, label: "Again" }); await tick();
   expect(prompts).toEqual(["first", "Again"]);
   expect(model).toHaveBeenCalledWith("second");
   await message("/stop"); await tick();
   expect(abort).toHaveBeenCalledOnce(); expect(decisions).toEqual([true, false]);
-  expect(JSON.stringify(messenger.patchCard.mock.calls.at(-1))).toContain("aborted");
+  expect(JSON.stringify(messenger.replyCard.mock.calls.at(-1))).toContain("aborted");
   await message("/providers"); expect(imported).not.toHaveBeenCalled();
   const enable = { kind: "import_provider", sessionId, providerId: "local" } as const;
   expect((await callback(enable)).toast.type).toBe("info"); expect(imported).toHaveBeenCalledOnce();
@@ -204,7 +205,7 @@ it("drains queued messages in order after a delivery failure and reuses the sess
   const second = bridge.handleMessage({ chatId: "chat", text: "two" });
   firstDelivery.reject(new Error("Send failed"));
   await expect(first).rejects.toThrow("Send failed"); await second;
-  expect(run.mock.calls.map(([input]) => currentText(input))).toEqual(["two"]);
+  expect(run.mock.calls.map(([input]) => currentText(input))).toEqual(["one", "two"]);
   expect(factory).toHaveBeenCalledTimes(1);
   await new FeishuSessionBridge(options).handleMessage({ chatId: "chat", text: "three" });
   expect(factory.mock.calls[0]).toEqual(factory.mock.calls[1]);
@@ -409,7 +410,7 @@ it("replies to each queued thread message and binds its approval to its sender",
     expect((await bridge.handleCardCallback(actionPayload(action, id))).toast.type).toBe("info");
   }
   await Promise.all(turns);
-  expect(messenger.replyCard.mock.calls.map(([anchor]) => anchor)).toEqual(ids);
+  expect(messenger.replyCard.mock.calls.map(([anchor]) => anchor)).toEqual(ids.flatMap(id => [id, id]));
 });
 
 it("fits the serialized byte ceiling across the exact clipping boundary", () => {
@@ -534,11 +535,11 @@ it("tracks meter-xray context watermark and renders it in the final card footer"
 });
 
 it("reports a deferred model failure and cleans up before the next turn", async () => {
-  const patchCard = vi.fn(async () => {});
+  const replyCard = vi.fn(async () => "reply");
   const unsubscribe = vi.fn();
   const run = vi.fn(async () => ({ text: "ok", stopReason: "completed" }));
   const bridge = new FeishuSessionBridge({ gate: new ApprovalGate(), replyInThread: true,
-    messenger: { sendCard: async () => "sent", replyCard: async () => "reply", patchCard },
+    messenger: { sendCard: async () => "sent", replyCard, async patchCard() {} },
     createSession: () => ({ abort() {}, subscribe: () => unsubscribe, run,
       setRequestedModel(model) { if (model === "bad" && unsubscribe.mock.calls.length) throw new Error("unsupported choice"); },
     }),
@@ -547,7 +548,7 @@ it("reports a deferred model failure and cleans up before the next turn", async 
   await send("choice", "/model bad");
   await send("first", "hello");
   await send("second", "hello");
-  expect(JSON.stringify(patchCard.mock.calls.at(-1))).toContain("unsupported choice");
+  expect(JSON.stringify(replyCard.mock.calls.at(-1))).toContain("unsupported choice");
   expect(unsubscribe).toHaveBeenCalledTimes(2);
   await send("switch", "/model good");
   await send("third", "hello");
