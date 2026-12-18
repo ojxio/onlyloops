@@ -86,15 +86,23 @@ async function loadDriver(file: string, digest: string, signal?: AbortSignal): P
 }
 
 const signInFailures = {
-  provider: "Agent Plan authorization failed before sign-in was ready. Check your local account and installed provider version.",
-  browser: "Agent Plan browser authorization failed. Retry onlyloops login agent-plan and complete sign-in in your browser.",
-  account: "Agent Plan account authorization failed. Check your local login and retry onlyloops login agent-plan.",
-  models: "Agent Plan model discovery failed. Check network access and account permissions.",
-};
+  load: ["provider", "Cannot load the Agent Plan provider. Check its version and dependencies."],
+  provider: ["provider", "Agent Plan authorization failed before sign-in was ready. Check your local account and installed provider version."],
+  browser: ["browser", "Agent Plan browser authorization failed. Retry onlyloops login agent-plan and complete sign-in in your browser."],
+  account: ["account", "Agent Plan account authorization failed. Check your local login and retry onlyloops login agent-plan."],
+  models: ["models", "Agent Plan model discovery failed. Check network access and account permissions."],
+  empty: ["models", "No usable Agent Plan models were returned for this account."],
+} as const;
+
+type SignInStage = (typeof signInFailures)[keyof typeof signInFailures][0];
 
 export class AgentPlanSignInFailure extends Error {
-  constructor(readonly stage: keyof typeof signInFailures) {
-    super(signInFailures[stage]);
+  readonly stage: SignInStage;
+
+  constructor(reason: keyof typeof signInFailures) {
+    const [stage, message] = signInFailures[reason];
+    super(message);
+    this.stage = stage;
   }
 }
 
@@ -140,12 +148,14 @@ export async function authorizeAgentPlan(file: string, options: SignInOptions = 
 
 async function linkAccount(file: string, signal: AbortSignal, options: SignInOptions, deadline: number): Promise<AgentPlanLink> {
   const digest = driverDigest(file);
-  const driver = await loadDriver(file, digest, signal);
+  const driver = await loadDriver(file, digest, signal).catch(() => {
+    throw new AgentPlanSignInFailure("load");
+  });
   signal.throwIfAborted();
   const method = driver.auth.methods.find(item => item.type === "oauth");
   if (!method) throw new UnsupportedSignIn("Agent Plan provider does not support local sign-in.");
   let flow: AuthorizationFlow | undefined;
-  let stage: keyof typeof signInFailures = "provider";
+  let stage: SignInStage = "provider";
   const cancel = () => {
     if (flow) cancelFlow(flow);
     flow = undefined;
@@ -188,7 +198,7 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
     contextWindow: row?.limit?.context, maxOutputTokens: row?.limit?.output, reasoning: row?.capabilities?.reasoning,
   }));
   const link = normalizeAgentPlanLink({ digest, models, authorizationId: randomUUID() });
-  if (!link) throw new Error("No usable Agent Plan models were returned for this account.");
+  if (!link) throw new AgentPlanSignInFailure("empty");
   return link;
 }
 

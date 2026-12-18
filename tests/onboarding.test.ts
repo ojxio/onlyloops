@@ -256,6 +256,7 @@ function installAgentPlan(ids: string[] = ["test"]) {
     const record = value => fs.appendFileSync(path.join(process.env.HOME, "events"), value + "\\n");
     record("load");
     export async function AgentPlanPlugin() {
+      if (process.env.FAIL_FACTORY) throw new Error("fixture-key");
       return {
         auth: {
           methods: [{ type: "oauth", async authorize() {
@@ -660,6 +661,27 @@ it("discovers a Codex login without linking it until explicit consent", () => {
   expect(fs.readFileSync(auth, "utf8")).toBe(contents);
   expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).not.toContain("fixture-key");
   expect(machine(["init"], 0)[0].code).toBe("ready");
+});
+
+it("reports provider startup and unusable catalogs without replacing a working login", () => {
+  const args = ["login", "agent-plan", "--yes", "--no-browser"];
+  installAgentPlan();
+  expect(machine(args, 0)[0].code).toBe("agent_plan_linked");
+  const auth = path.join(home, "auth.json");
+  const saved = fs.readFileSync(auth, "utf8");
+  expect(machine(args, 1, { FAIL_FACTORY: "1" })).toEqual([expect.objectContaining({
+    code: "agent_plan_signin_failed",
+    causes: [{ status: "provider", message: "Cannot load the Agent Plan provider. Check its version and dependencies." }],
+  })]);
+  expect(fs.readFileSync(auth, "utf8")).toBe(saved);
+  for (const ids of [[], ["invalid/id"]]) {
+    installAgentPlan(ids);
+    expect(machine(args, 1)).toEqual([expect.objectContaining({
+      code: "agent_plan_signin_failed",
+      causes: [{ status: "models", message: "No usable Agent Plan models were returned for this account." }],
+    })]);
+    expect(fs.readFileSync(auth, "utf8")).toBe(saved);
+  }
 });
 
 it("keeps provider loading behind consent and streams browser events with stdin closed", () => {
