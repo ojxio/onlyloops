@@ -4,7 +4,7 @@ import type { ParsedArgs } from "./cli-args.js";
 import { parseAgentPlanSource } from "./provider-install.js";
 import { hasCodexLogin, linkCodex, linkDirectPlan, linkGateway, findAgentPlan } from "./init-providers.js";
 import { AuthStorage, resolveModelsConfigPath } from "./modules/discovery-router/index.js";
-import { agentPlanFile, AgentPlanTimeout, UnsupportedSignIn } from "./modules/discovery-router/agent-plan.js";
+import { agentPlanFile, AgentPlanSignInFailure, AgentPlanTimeout, UnsupportedSignIn } from "./modules/discovery-router/agent-plan.js";
 import { loginCommand } from "./modules/discovery-router/cli.js";
 import { hasUsableProvider, inspectRuntime, loginAgentPlan, onboard } from "./onboarding.js";
 import { CliError, emitResult, reportFailure } from "./ui/result.js";
@@ -95,6 +95,9 @@ async function loginWithoutPrompts(args: ParsedArgs) {
   } catch (err) {
     if (err instanceof AgentPlanTimeout) fail("agent_plan_signin_timeout", 3, "Sign-in timed out.", retry);
     if (err instanceof UnsupportedSignIn) fail("agent_plan_browser_unsupported", 4, "Check the installed provider version.", plan);
+    if (err instanceof AgentPlanSignInFailure) {
+      throw new CliError("agent_plan_signin_failed", 1, [{ message: err.message, status: err.stage }], [plan]);
+    }
     fail("agent_plan_signin_failed", 1, "Check your provider installation and account access.", plan);
   }
 }

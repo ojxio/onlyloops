@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./cli-runtime.js";
 import { feishuCommand } from "./feishu-cli.js";
 import { upgradeCommand, startUpdateReminder } from "./cli-upgrade.js";
 import { buildVersion } from "./version.js";

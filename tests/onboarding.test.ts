@@ -284,6 +284,7 @@ function installAgentPlan(ids: string[] = ["test"]) {
         },
         provider: { id: "agent-plan", async models(_, {auth}) {
           if (auth.key !== "local") throw new Error("missing login");
+          if (process.env.FAIL_MODELS) throw new Error("fixture-key");
           return ${JSON.stringify(ids)}.map(id => ({id, limit: {context: 9999}, headers: {key: "fixture-key"}}));
         }},
       };
@@ -623,6 +624,21 @@ function machine(args: string[], exit: number, extra: NodeJS.ProcessEnv = {}) {
   return rows;
 }
 
+it.each([false, true])("rejects unsupported Node before installing a provider (json=%s)", json => {
+  const preload = 'Object.defineProperty(process.versions,"node",{value:"18.20.4"});Object.defineProperty(process,"version",{value:"v18.20.4"})';
+  const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`,
+    cli, "login", "agent-plan", "--yes", ...(json ? ["--json"] : [])], {
+    cwd: home, env: { ...env(), ONLYLOOPS_AGENT_PLAN_SOURCE: "invalid" }, encoding: "utf8", timeout: 4000,
+  });
+  expect(result.status).toBe(4);
+  if (json) expect(JSON.parse(result.stdout)).toMatchObject({ event: "result", code: "unsupported_node_version", exit_code: 4 });
+  const message = json ? JSON.parse(result.stdout).causes[0].message : result.stderr;
+  expect(message).toContain("Node.js 22");
+  expect(message).toContain("v18.20.4");
+  expect(message).toContain(JSON.stringify(process.execPath));
+  expect(fs.readdirSync(home)).toEqual([]);
+});
+
 it("discovers a Codex login without linking it until explicit consent", () => {
   const args = ["login", "openai-codex", "--reuse"];
   expect(machine([...args, "--yes"], 4)[0].code).toBe("codex_login_not_found");
@@ -663,7 +679,12 @@ it("keeps provider loading behind consent and streams browser events with stdin 
   expect(events[2].code).toBe("agent_plan_linked");
   expect(machine(args, 0)[0].data.signin).toBe("reused_login");
   expect(machine([...login, "--method", "gateway", "--yes"], 6)[0].code).toBe("agent_plan_credential_exists");
-  expect(machine(args, 1, { SIGN_IN_URL: url, FAIL_CALLBACK: "1" }).map(e => e.event)).toEqual(["signin_ready", "result"]);
+  const failed = machine(args, 1, { SIGN_IN_URL: url, FAIL_CALLBACK: "1" });
+  expect(failed.map(e => e.event)).toEqual(["signin_ready", "result"]);
+  expect(failed[1]).toMatchObject({ code: "agent_plan_signin_failed", causes: [{ status: "browser" }] });
+  expect(machine(args, 1, { FAIL_AUTH: "1" })[0].causes[0].status).toBe("provider");
+  expect(machine(args, 1, { FAIL_CALLBACK: "1" })[0].causes[0].status).toBe("account");
+  expect(machine(args, 1, { FAIL_MODELS: "1" })[0].causes[0].status).toBe("models");
 });
 
 it.skipIf(process.platform === "win32")("reports bounded launcher outcomes and the remaining authorization budget", () => {

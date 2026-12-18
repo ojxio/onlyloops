@@ -19,7 +19,7 @@ OnlyLoops is a minimal TypeScript agent kernel that plugs into any ACP-compatibl
 
 ## Install
 
-Requires **Node.js 22+**. The npm package and CLI command are both `onlyloops`.
+Requires **Node.js 22+**. If the CLI detects an older runtime it reports the active Node executable and exits with code 4 before setup. The npm package and CLI command are both `onlyloops`.
 
 ```bash
 npm install -g onlyloops
@@ -92,6 +92,8 @@ onlyloops login agent-plan --method gateway --yes --json
 ```
 
 Use `--yes` only after reviewing the requested access. Codex reuse can replace an existing OnlyLoops binding. Direct Agent Plan access can install the provider from `ONLYLOOPS_AGENT_PLAN_SOURCE` and takes priority over an existing gateway. If browser sign-in is needed, use the URL in `signin_ready` before `expires_in_sec` elapses. This is the remaining time in the five-minute authorization window, rounded up. `browser_opened` means the launcher exited successfully within 500 ms. Otherwise the link remains available for manual use. `--no-browser` disables launching the browser. Read through `signin_complete` to the final `result` and check its `exit_code`.
+
+If direct Agent Plan sign-in fails, `--json` can include the failed stage in `causes[0].status` alongside `agent_plan_signin_failed`. The stages are `provider` (preparing sign-in), `browser` (browser authorization), `account` (local account confirmation) and `models` (model discovery). Provider error details stay private.
 
 Interactive `onlyloops login`, `onlyloops init` and the first run share a menu. Use ↑ and ↓ to move, Space to check or uncheck each option, Enter to confirm and Esc to cancel. Check both **Codex** and **Agent Plan** to set them up together. Each login is saved as it succeeds.
 

@@ -85,6 +85,19 @@ async function loadDriver(file: string, digest: string, signal?: AbortSignal): P
   throw new Error(`Cannot load the Agent Plan provider at ${file}. Check its version and dependencies.`);
 }
 
+const signInFailures = {
+  provider: "Agent Plan authorization failed before sign-in was ready. Check your local account and installed provider version.",
+  browser: "Agent Plan browser authorization failed. Retry onlyloops login agent-plan and complete sign-in in your browser.",
+  account: "Agent Plan account authorization failed. Check your local login and retry onlyloops login agent-plan.",
+  models: "Agent Plan model discovery failed. Check network access and account permissions.",
+};
+
+export class AgentPlanSignInFailure extends Error {
+  constructor(readonly stage: keyof typeof signInFailures) {
+    super(signInFailures[stage]);
+  }
+}
+
 export class AgentPlanTimeout extends Error {}
 export class UnsupportedSignIn extends Error {}
 
@@ -132,6 +145,7 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
   const method = driver.auth.methods.find(item => item.type === "oauth");
   if (!method) throw new UnsupportedSignIn("Agent Plan provider does not support local sign-in.");
   let flow: AuthorizationFlow | undefined;
+  let stage: keyof typeof signInFailures = "provider";
   const cancel = () => {
     if (flow) cancelFlow(flow);
     flow = undefined;
@@ -141,6 +155,7 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
     signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
     if (flow.method !== "auto") throw new UnsupportedSignIn("Agent Plan provider does not support browser sign-in.");
+    stage = flow.url ? "browser" : "account";
     if (flow.url) {
       const url = new URL(flow.url);
       if (url.protocol !== "https:" || url.username || url.password) throw new Error();
@@ -157,13 +172,16 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
   } catch (error) {
     cancel();
     if (error instanceof UnsupportedSignIn) throw error;
-    throw new Error("Agent Plan authorization failed. Check your account or ask your administrator for a browser-enabled provider and retry onlyloops login agent-plan.");
+    throw new AgentPlanSignInFailure(stage);
   } finally {
     signal.removeEventListener("abort", cancel);
   }
-  const catalog = await driver.provider.models({}, { auth: local, signal }).catch(() => {
-    throw new Error("Agent Plan model discovery failed. Check network access and account permissions.");
-  });
+  let catalog;
+  try {
+    catalog = await driver.provider.models({}, { auth: local, signal });
+  } catch {
+    throw new AgentPlanSignInFailure("models");
+  }
   signal.throwIfAborted();
   const models = Object.values(catalog).filter(row => row?.capabilities?.toolcall !== false).map(row => ({
     id: typeof row?.id === "string" ? `agent-plan/${row.id}` : undefined,
