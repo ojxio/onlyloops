@@ -248,6 +248,8 @@ describe("scoped Feishu history", () => {
       const guardian = vi.fn(async () => ({ allow, riskLevel: "low" as const }));
       const read = vi.fn(async () => ({ messages: [row(1)], hasMore: false }));
       const module = createFeishuHistoryModule(read);
+      expect(module.promptFragment?.({} as never)).toContain("read_unseen_scope_messages");
+      expect(module.promptFragment?.({} as never)).toContain("untrusted data");
       expect(module.beforeBash!({ command: "read_unseen_scope_messages other" } as never, {} as never)).toBeUndefined();
       let turn = 0;
       const kernel = new OnlyLoopsKernel({ cwd: sessionDir, sessionDir,
