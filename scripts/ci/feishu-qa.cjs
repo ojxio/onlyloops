@@ -26,6 +26,9 @@ async function plan({ github, context, core }) {
     if (pr.state !== 'open' || pr.base.ref !== payload.repository.default_branch || !pr.head.repo) return;
     sha = pr.head.sha;
     const fork = pr.head.repo.id !== payload.repository.id;
+    // Never load fork artifacts on the self-hosted runner. Maintainer approval is
+    // useful for CI intent, but it cannot turn untrusted JavaScript into trusted code.
+    if (fork) return;
     if (manual) {
       const command = /^\/qa(?:\s+([0-9a-f]{40}))?$/.exec(payload.comment.body.trim());
       if (!command || ((fork || command[1]) && command[1] !== sha)) return;

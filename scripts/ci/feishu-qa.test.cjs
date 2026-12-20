@@ -34,19 +34,19 @@ test('path selection includes the smoke dependencies, their tests, build inputs 
     assert.equal((await resolvePlan({ file })).run, 'false', file);
   }
 });
-test('synchronize supersedes an approved fork SHA without authorizing its replacement', async () => {
+test('never authorizes fork artifacts for the self-hosted smoke runner', async () => {
   const head = 'c'.repeat(40);
-  assert.equal((await resolvePlan({ fork: true, body: `/qa ${sha}` })).run, 'true');
-  assert.deepEqual(await resolvePlan({ fork: true, head, file: 'src/core/kernel.ts' }), { run: 'false', pr: '7', trusted, sha: head });
-  assert.deepEqual(await resolvePlan({ fork: true, head, body: `/qa ${sha}` }), {});
+  assert.deepEqual(await resolvePlan({ fork: true, body: `/qa ${sha}` }), {});
+  assert.deepEqual(await resolvePlan({ fork: true, head, file: 'src/core/kernel.ts' }), {});
+  assert.deepEqual(await resolvePlan({ fork: true, head, body: `/qa ${head}` }), {});
   assert.deepEqual(await resolvePlan({ head, eventSha: sha }), {});
 });
-test('fork authorization requires write access and an exact current SHA', async () => {
-  assert.equal((await resolvePlan({ fork: true, file: 'src/core/kernel.ts' })).run, 'false');
-  for (const body of ['/qa', `/qa ${trusted}`, `/qa ${sha} extra`]) assert.deepEqual(await resolvePlan({ fork: true, body }), {});
-  assert.deepEqual(await resolvePlan({ fork: true, body: `/qa ${sha}`, permission: 'read' }), {});
+test('same-repository authorization requires an exact current SHA', async () => {
+  assert.equal((await resolvePlan({ file: 'src/core/kernel.ts' })).run, 'true');
+  for (const body of [`/qa ${trusted}`, `/qa ${sha} extra`]) assert.deepEqual(await resolvePlan({ body }), {});
+  assert.deepEqual(await resolvePlan({ body: `/qa ${sha}`, permission: 'read' }), {});
   const expected = { run: 'true', pr: '7', trusted, sha };
-  assert.deepEqual(await resolvePlan({ fork: true, body: `/qa ${sha}` }), expected);
+  assert.deepEqual(await resolvePlan({ body: `/qa ${sha}` }), expected);
   assert.deepEqual(await resolvePlan({ body: '/qa' }), expected);
 });
 test('daily run uses the default branch snapshot', async () => {
