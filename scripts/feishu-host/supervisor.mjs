@@ -57,6 +57,15 @@ export function startSupervisor(options = {}) {
   let pendingColdSwap = false;
   let candidateVersion;
   let workerReady = false;
+  const pidFile = path.join(hostHome, "supervisor.pid");
+  fs.mkdirSync(hostHome, { recursive: true });
+  fs.writeFileSync(pidFile, `${process.pid}\n`, { mode: 0o600 });
+  let pidFileRemoved = false;
+  const removePidFile = () => {
+    if (pidFileRemoved) return;
+    pidFileRemoved = true;
+    try { if (fs.readFileSync(pidFile, "utf8").trim() === String(process.pid)) fs.unlinkSync(pidFile); } catch { /* already gone */ }
+  };
 
   const clearTimers = () => {
     clearTimeout(readyTimer); readyTimer = undefined;
@@ -281,6 +290,7 @@ export function startSupervisor(options = {}) {
     stop() {
       if (stopped) return;
       stopped = true;
+      removePidFile();
       clearInterval(pollTimer);
       clearTimers();
       if (child) {
@@ -297,4 +307,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   process.on("SIGHUP", () => sup.triggerColdSwap());
   process.once("SIGTERM", () => sup.stop());
   process.once("SIGINT", () => sup.stop());
+  process.once("exit", () => sup.stop());
 }

@@ -126,7 +126,8 @@ Commands
   profile use -                     Return to the previous profile
   auth                              Authorize or verify a bot without starting a service
   up, install                       Check and start a per-profile user service
-  status                            Show state, PID, log path and recent output
+  status                            Show supervisor release, PID and previous release when hosted
+  reload                            Request a non-blocking turn-boundary hot reload
   logs [-f] [-n <lines>]            Show last 50 lines or follow the log
   restart, stop, uninstall          Manage the service (uninstall keeps logs)
   start, doctor                     Run in foreground or check bot access

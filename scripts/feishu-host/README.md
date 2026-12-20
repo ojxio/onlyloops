@@ -114,3 +114,7 @@ A pending cold upgrade waits for the source worker to become ready before switch
 Custom messengers must bound each `replyCard` and `sendCard` call with a transport timeout and release pending I/O on failure. The built-in CLI transport enforces a 30-second subprocess timeout. Delivery is sequential, so an unbounded custom call would block later cards.
 
 The worker moves each result to `upgrade-outbox/<requestId>.json` before delivery. The worker attempts delivery up to three times over a 30-minute lifetime measured from completion. It reuses the request UUID on retry. Ambiguous errors stay on the original thread. Only a structured Feishu recall error (`feishuReason: "message_recalled"`, API code 230011) allows delivery to the originating chat. Plain diagnostics never change routing. Delivery is best effort across crashes and subject to the platform's deduplication window. A failed build before staging is reported directly to the CLI caller.
+
+### Discover and request a host reload
+
+A supervisor writes its PID beside the `current` and `previous` release links. The Feishu CLI uses those files to report the active release and to forward `onlyloops feishu reload` to `reload-cli.mjs`. The reload request returns immediately and is applied at a turn boundary. A process without a live supervisor PID is reported as a non-supervisor-managed deployment.
