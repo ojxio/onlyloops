@@ -9,7 +9,13 @@ const turns = new AsyncLocalStorage();
 export const withUpgradeContext = (context, run) => turns.run(context, run);
 export const upgradeContextModule = {
   name: "upgrade-context",
-  beforeBash({ env }) {
+  beforeBash({ command = "", env }) {
+    const tokens = command.trim().split(/\s+/);
+    const actionIndex = tokens[1] === "--user" ? 2 : 1;
+    if (tokens[0] === "systemctl" && ["restart", "stop"].includes(tokens[actionIndex]) &&
+        tokens[actionIndex + 1] === "onlyloops-host.service") {
+      return { allow: false, reason: "Do not control onlyloops-host.service from a turn. Use `onlyloops feishu reload` or node scripts/feishu-host/reload-cli.mjs --hot so the turn can finish." };
+    }
     const turn = turns.getStore();
     if (!turn) return;
     return { request: { env: {

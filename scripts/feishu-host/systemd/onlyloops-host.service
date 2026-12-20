@@ -11,6 +11,7 @@ Environment=ONLYLOOPS_WORKER_SCRIPT=%h/onlyloops/scripts/feishu-host/worker.mjs
 ExecStart=/usr/bin/env node %h/onlyloops/scripts/feishu-host/supervisor.mjs
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
+TimeoutStopSec=30
 RestartSec=3
 
 [Install]

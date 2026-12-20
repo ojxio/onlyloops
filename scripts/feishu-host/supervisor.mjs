@@ -3,9 +3,10 @@ import { spawn as defaultSpawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   assertValidVersionId,
+  atomicWriteJson,
   clearReloadSignal,
   commitCurrent,
   defaultHostHome,
@@ -14,6 +15,19 @@ import {
 } from "./release.mjs";
 
 export const HOST_READY_MARKER = "[host] ready";
+
+export function readPidStartTime(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const closeParen = stat.lastIndexOf(")");
+    if (closeParen < 0) return undefined;
+    const fields = stat.slice(closeParen + 2).trim().split(/\s+/);
+    // Field 22 in /proc/<pid>/stat is index 19 after comm (field 2).
+    return fields[19] && /^\d+$/.test(fields[19]) ? fields[19] : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Thin process supervisor for a Feishu OnlyLoops host.
@@ -57,6 +71,41 @@ export function startSupervisor(options = {}) {
   let pendingColdSwap = false;
   let candidateVersion;
   let workerReady = false;
+  const pidFile = path.join(hostHome, "supervisor.pid");
+  const stateFile = path.join(hostHome, "supervisor.json");
+  fs.mkdirSync(hostHome, { recursive: true });
+  const realHostHome = fs.realpathSync(hostHome);
+  const hostDir = fs.realpathSync(options.hostDir ?? path.dirname(fileURLToPath(import.meta.url)));
+  const inferredRepoDir =
+    path.basename(hostDir) === "feishu-host" && path.basename(path.dirname(hostDir)) === "scripts"
+      ? path.dirname(path.dirname(hostDir))
+      : undefined;
+  const repoDir = options.repoDir ? fs.realpathSync(options.repoDir) : inferredRepoDir;
+  const pidStartTime = readPidStartTime(process.pid);
+  fs.writeFileSync(pidFile, `${process.pid}\n`, { mode: 0o600 });
+  atomicWriteJson(stateFile, {
+    schemaVersion: 1,
+    pid: process.pid,
+    ...(pidStartTime ? { pidStartTime } : {}),
+    hostHome: realHostHome,
+    hostDir,
+    ...(repoDir ? { repoDir } : {}),
+    startedAt: new Date().toISOString(),
+  });
+  let pidFileRemoved = false;
+  const removePidFile = () => {
+    if (pidFileRemoved) return;
+    pidFileRemoved = true;
+    try {
+      if (fs.readFileSync(pidFile, "utf8").trim() === String(process.pid)) fs.unlinkSync(pidFile);
+    } catch { /* already gone */ }
+    try {
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      if (state?.pid === process.pid && (!pidStartTime || !state.pidStartTime || state.pidStartTime === pidStartTime)) {
+        fs.unlinkSync(stateFile);
+      }
+    } catch { /* already gone or replaced */ }
+  };
 
   const clearTimers = () => {
     clearTimeout(readyTimer); readyTimer = undefined;
@@ -281,6 +330,7 @@ export function startSupervisor(options = {}) {
     stop() {
       if (stopped) return;
       stopped = true;
+      removePidFile();
       clearInterval(pollTimer);
       clearTimers();
       if (child) {
@@ -297,4 +347,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   process.on("SIGHUP", () => sup.triggerColdSwap());
   process.once("SIGTERM", () => sup.stop());
   process.once("SIGINT", () => sup.stop());
+  process.once("exit", () => sup.stop());
 }

@@ -11,6 +11,7 @@ import { lstatSync, existsSync, readFileSync, mkdirSync, writeFileSync } from "n
 import { createInterface } from "node:readline/promises";
 import { hasMultipleServices, manageService, servicePaths, showLogs } from "./feishu-service.js";
 import path from "node:path";
+import { formatHostStatus, inspectHostDeployment, requestHostReload } from "./feishu-host.js";
 import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
@@ -45,7 +46,7 @@ export function parseFeishuArgs(args: string[]) {
     if ([value].flat().some(v => typeof v === "string" && !v.trim())) throw new Error(`Empty --${key}`);
   }
   const [command = "", action, target] = positionals;
-  const commands = ["groups", "setup-card", "profile", "auth", "ids", "start", "doctor", "up", "install", "status", "logs", "restart", "stop", "uninstall"];
+  const commands = ["groups", "setup-card", "profile", "auth", "ids", "start", "doctor", "up", "install", "status", "reload", "logs", "restart", "stop", "uninstall"];
   if (command === "profile" && !values.help) {
     const valid = positionals.length === 1 || (action === "list" && positionals.length === 2) ||
       (action === "use" && positionals.length === 3 && target?.trim());
@@ -53,7 +54,7 @@ export function parseFeishuArgs(args: string[]) {
   } else if (!values.help && (positionals.length !== 1 || !commands.includes(command))) {
     throw new Error(`Usage: onlyloops feishu ${commands.join("|")} [options]`);
   }
-  if (values.json && !["up", "groups", "setup-card", "doctor", "status"].includes(command)) throw new Error("Unsupported --json command");
+  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload"].includes(command)) throw new Error("Unsupported --json command");
   if ((values.query || values.limit || values.cursor) && command !== "groups") throw new Error("Search options require groups");
   if (values.limit && (!/^\d+$/.test(values.limit) || +values.limit < 1 || +values.limit > 100)) throw new Error("Expected --limit 1..100");
   if (values.chat && command !== "setup-card") throw new Error("--chat requires setup-card");
@@ -249,6 +250,29 @@ async function offerFeishuProvider(target: string) {
 async function dispatchFeishu(opts: Options, args: string[]) {
   if (opts.help && opts.command === "profile") return console.log(profileHelp);
   if (opts.help) { printSubcommandHelp("feishu"); return; }
+  if (opts.command === "reload") {
+    const outcome = requestHostReload();
+    if (outcome.status === "unmanaged") {
+      if (opts.json) return emitResult("onlyloops feishu reload", { exit: 1, code: "feishu_not_supervisor_managed", data: { managed: false } });
+      console.log(outcome.message);
+      return;
+    }
+    if (opts.json) return emitResult("onlyloops feishu reload", { code: "reload_requested", data: outcome.deployment });
+    console.log(`Reload requested for ${outcome.deployment.current}.`);
+    return;
+  }
+  if (opts.command === "status") {
+    const inspection = inspectHostDeployment();
+    if (inspection.kind !== "none") {
+      if (opts.json) {
+        return emitResult("onlyloops feishu status", inspection.kind === "active"
+          ? { code: "supervisor_status", data: inspection.deployment }
+          : { exit: 1, code: "supervisor_status_invalid", data: inspection });
+      }
+      console.log(formatHostStatus(inspection));
+      return;
+    }
+  }
   const { command } = opts;
   const interactive = !opts.json && Boolean(process.stdin.isTTY && process.stderr.isTTY);
   const serviceCommand = ["status", "restart", "logs", "stop", "uninstall"].includes(command);

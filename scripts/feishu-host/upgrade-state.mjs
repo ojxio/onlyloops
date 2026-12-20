@@ -43,6 +43,16 @@ export function beginUpgrade(home, fields) {
   return job;
 }
 
+export function abortUpgrade(home, job) {
+  if (!job) return;
+  try {
+    const active = readUpgrade(home);
+    if (active?.requestId === job.requestId) fs.unlinkSync(pending(home));
+  } catch {
+    // ignore cleanup failure if already removed or quarantined
+  }
+}
+
 // Each phase has one owner. The worker owns hot, the supervisor owns cold and rollback.
 export function transition(home, job, changes) {
   const active = readUpgrade(home);

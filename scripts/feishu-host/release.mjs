@@ -40,23 +40,61 @@ export function readSymlinkTarget(linkPath) {
   }
 }
 
-export function resolveCurrentRelease(hostHome) {
-  const link = currentLinkPath(hostHome);
-  const target = readSymlinkTarget(link);
-  if (!target) return undefined;
-  const dir = path.resolve(path.dirname(link), target);
+function isInsideDir(parent, child) {
+  const rel = path.relative(parent, child);
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+export function resolveReleaseLink(hostHome, linkPath) {
+  let stat;
+  try {
+    stat = fs.lstatSync(linkPath);
+  } catch {
+    return undefined;
+  }
+  if (!stat.isSymbolicLink()) return undefined;
+  const target = readSymlinkTarget(linkPath);
+  if (!target || target.includes("\0")) return undefined;
+  let realReleases;
+  let realDir;
+  let realEntry;
+  try {
+    realReleases = fs.realpathSync(releasesDir(hostHome));
+    realDir = fs.realpathSync(linkPath);
+    if (path.dirname(realDir) !== realReleases) return undefined;
+    const versionId = path.basename(realDir);
+    if (!SAFE_VERSION_RE.test(versionId)) return undefined;
+    const entryPath = path.join(realDir, "dist", "index.js");
+    realEntry = fs.realpathSync(entryPath);
+    if (!isInsideDir(realDir, realEntry) || !fs.statSync(realEntry).isFile()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const dir = path.join(releasesDir(hostHome), path.basename(realDir));
   const entry = path.join(dir, "dist", "index.js");
-  if (!fs.existsSync(entry)) return undefined;
+  return { id: path.basename(realDir), dir, realDir, entry, target };
+}
+
+export function resolveCurrentRelease(hostHome) {
+  const resolved = resolveReleaseLink(hostHome, currentLinkPath(hostHome));
+  if (!resolved) return undefined;
   let meta = {};
   try {
-    meta = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
+    const metaPath = path.join(resolved.realDir, "meta.json");
+    if (fs.existsSync(metaPath) && isInsideDir(resolved.realDir, fs.realpathSync(metaPath))) {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) meta = parsed;
+    }
   } catch {
     // meta.json is optional
   }
+  const metaId = typeof meta.id === "string" && SAFE_VERSION_RE.test(meta.id) && meta.id === resolved.id
+    ? meta.id
+    : resolved.id;
   return {
-    id: meta.id || path.basename(dir),
-    dir,
-    entry,
+    id: metaId,
+    dir: resolved.dir,
+    entry: resolved.entry,
     meta,
   };
 }
@@ -187,7 +225,8 @@ export function commitCurrent(hostHome, versionId, { updatePrevious = true } = {
   }
 
   const relTarget = path.join("releases", versionId);
-  const oldCurrent = readSymlinkTarget(currentLinkPath(hostHome));
+  const oldResolved = resolveReleaseLink(hostHome, currentLinkPath(hostHome));
+  const oldCurrent = oldResolved ? path.join("releases", oldResolved.id) : undefined;
   if (updatePrevious && oldCurrent && oldCurrent !== relTarget) {
     atomicSymlink(oldCurrent, previousLinkPath(hostHome));
   }
@@ -196,16 +235,13 @@ export function commitCurrent(hostHome, versionId, { updatePrevious = true } = {
 }
 
 export function rollbackCurrent(hostHome) {
-  const prevTarget = readSymlinkTarget(previousLinkPath(hostHome));
-  if (!prevTarget) return undefined;
-  const prevDir = path.resolve(hostHome, prevTarget);
-  const entry = path.join(prevDir, "dist", "index.js");
-  if (!fs.existsSync(entry)) return undefined;
-  atomicSymlink(prevTarget, currentLinkPath(hostHome));
+  const resolved = resolveReleaseLink(hostHome, previousLinkPath(hostHome));
+  if (!resolved) return undefined;
+  atomicSymlink(path.join("releases", resolved.id), currentLinkPath(hostHome));
   return {
-    id: path.basename(prevDir),
-    dir: prevDir,
-    entry,
+    id: resolved.id,
+    dir: resolved.dir,
+    entry: resolved.entry,
   };
 }
 
