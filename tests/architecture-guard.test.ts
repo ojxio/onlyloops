@@ -64,6 +64,7 @@ describe("architecture guard: closed-to-change microkernel", () => {
     const wordCount = prompt.trim().split(/\s+/).length;
     expect(wordCount).toBeLessThan(220);
     expect(prompt).toContain("/tmp/s/transcript.json");
+    expect(prompt).toContain("input_image transcript part");
 
     const tools = buildBashToolSpecs({ workdir: "/tmp/work" });
     expect(tools).toHaveLength(1);

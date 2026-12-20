@@ -23,6 +23,7 @@ import {
   type TranscriptItem,
 } from "../src/index.js";
 import { recentTurns } from "../src/modules/session-mesh/history.js";
+import { serializeResponsesMessageContent, transcriptToAnthropicMessages, transcriptToChatMessages } from "../src/providers/wire-format.js";
 
 // Valid 1x1 transparent PNG
 const TINY_PNG_BASE64 =
@@ -104,6 +105,30 @@ describe("HttpModelTransport multimodal serialization across all 3 APIs", () => 
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
     return { baseUrl: `http://127.0.0.1:${addr.port}`, captured };
   }
+
+  it("normalizes nested image_url objects written in transcript.json", () => {
+    const nested: TranscriptItem[] = [{
+      type: "message",
+      role: "user",
+      content: [
+        { type: "input_text", text: "inspect" },
+        { type: "input_image", image_url: { url: TINY_PNG_DATA_URL, detail: "low" } },
+      ],
+    }];
+
+    expect(serializeResponsesMessageContent("user", nested[0]!.content as Array<{ type: string; text?: string; image_url?: string | { url: string; detail?: "auto" | "low" | "high" }; detail?: "auto" | "low" | "high" }>)).toEqual([
+      { type: "input_text", text: "inspect" },
+      { type: "input_image", image_url: TINY_PNG_DATA_URL, detail: "low" },
+    ]);
+    expect(transcriptToChatMessages("sys", nested)[1]!.content).toEqual([
+      { type: "text", text: "inspect" },
+      { type: "image_url", image_url: { url: TINY_PNG_DATA_URL, detail: "low" } },
+    ]);
+    expect(transcriptToAnthropicMessages(nested)[0]!.content).toEqual([
+      { type: "text", text: "inspect" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: TINY_PNG_BASE64 } },
+    ]);
+  });
 
   it("serializes multimodal content for openai-responses, openai-chat, and anthropic-messages", async () => {
     const { baseUrl, captured } = await startCaptureServer((url) => {

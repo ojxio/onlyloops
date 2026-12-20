@@ -38,14 +38,14 @@ export interface ReasoningTranscriptItem {
   content?: unknown;
 }
 
+export type ImageDetail = "auto" | "low" | "high"; export type ImageUrlValue = string | { url: string; detail?: ImageDetail }; export type TranscriptContentPart = { type: string; text?: string; image_url?: ImageUrlValue; detail?: ImageDetail };
 export type MessageContentPart =
   | { type: "input_text" | "text"; text: string }
-  | { type: "input_image"; image_url: string; detail?: "auto" | "low" | "high" };
-
+  | { type: "input_image"; image_url: string; detail?: ImageDetail };
 export type UserPromptInput = string | MessageContentPart[];
 
 export type TranscriptItem =
-  | { type: "message"; role: "user" | "assistant" | "developer"; content: string | Array<{ type: string; text?: string; image_url?: string; detail?: "auto" | "low" | "high" }> }
+  | { type: "message"; role: "user" | "assistant" | "developer"; content: string | TranscriptContentPart[] }
   | { type: "function_call"; call_id: string; name: string; arguments: string }
   | { type: "function_call_output"; call_id: string; output: string }
   | ReasoningTranscriptItem;
