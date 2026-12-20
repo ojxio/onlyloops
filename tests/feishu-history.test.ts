@@ -208,7 +208,7 @@ describe("scoped Feishu history", () => {
     items.splice(1, 2, row(1), row(2));
     await bridge.handleMessage({ ...msg, messageId: "second" });
     expect(prompts[0]).not.toContain("message 0");
-    expect(envelope(prompts[1]).history).toMatchObject([{ text: "message 0" }, { text: "message 1" }, { text: "message 2" }]);
+    expect(envelope(prompts[1]).history).toMatchObject({ fetched: true, scope: "thread", messages: [{ text: "message 0" }, { text: "message 1" }, { text: "message 2" }] });
     expect(currentText(prompts[1])).toBe("go");
   });
 
@@ -247,7 +247,9 @@ describe("scoped Feishu history", () => {
     try {
       const guardian = vi.fn(async () => ({ allow, riskLevel: "low" as const }));
       const read = vi.fn(async () => ({ messages: [row(1)], hasMore: false }));
-      const module = createFeishuHistoryModule(read);
+      const module = createFeishuHistoryModule(read, { chatId: "chat" });
+      expect(module.promptFragment?.()).toContain("read_unseen_scope_messages --chat chat");
+      expect(module.promptFragment?.()).toContain("Do not fetch history on every turn");
       expect(module.beforeBash!({ command: "read_unseen_scope_messages other" } as never, {} as never)).toBeUndefined();
       let turn = 0;
       const kernel = new OnlyLoopsKernel({ cwd: sessionDir, sessionDir,

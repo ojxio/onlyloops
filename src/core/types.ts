@@ -179,7 +179,7 @@ export interface BeforeBashDecision {
 /** Host capabilities attach to the kernel through these lifecycle hooks. */
 export interface OnlyLoopsModule {
   readonly name: string;
-  promptFragment?: (ctx: KernelContext) => string | undefined;
+  promptFragment?: () => string | undefined;
   onSessionClose?: () => Promise<void> | void;
   onSessionStart?: (ctx: KernelContext, emit: (ev: KernelEvent) => void) => Promise<void> | void;
   onUserMessage?: (text: string, ctx: KernelContext) => Promise<void> | void;

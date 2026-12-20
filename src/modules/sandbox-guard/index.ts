@@ -17,6 +17,8 @@ export interface SandboxGuardOptions {
   knownSecrets?: string[] | (() => string[]);
   enableStaticGuard?: boolean;
   guardian?: CommandGuardian;
+  cwd?: string;
+  sessionDir?: string;
 }
 
 export function createSandboxGuardModule(
@@ -29,12 +31,12 @@ export function createSandboxGuardModule(
 
   return {
     name: "sandbox-guard",
-    promptFragment(ctx) {
-      if (sandboxMode === "workspace-write") {
-        return `Sandbox: workspace-write (writes restricted to ${ctx.cwd} and ${ctx.sessionDir}).`;
+    promptFragment() {
+      if (sandboxMode === "workspace-write" && options.cwd && options.sessionDir) {
+        return `Sandbox: workspace-write (writes restricted to ${options.cwd} and ${options.sessionDir}).`;
       }
-      if (sandboxMode === "read-only") {
-        return `Sandbox: read-only (workspace writes disabled; only ${ctx.sessionDir} is writable for transcript.json).`;
+      if (sandboxMode === "read-only" && options.sessionDir) {
+        return `Sandbox: read-only (workspace writes disabled; only ${options.sessionDir} is writable for transcript.json).`;
       }
       return undefined;
     },

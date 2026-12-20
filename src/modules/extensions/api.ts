@@ -24,7 +24,7 @@ export interface ExtensionHookEventMap {
   ) => Promise<void> | void;
   user_message: (event: { text: string }, ctx: KernelContext) => Promise<void> | void;
   input: (event: { text: string }, ctx: KernelContext) => Promise<void> | void;
-  prompt_fragment: (ctx: KernelContext) => string | undefined | void;
+  prompt_fragment: () => string | undefined | void;
   resolve_target: (
     ctx: KernelContext & { promptPreview: string; failedProviderIds: Set<string> },
   ) => Promise<RouteTarget | undefined | void> | RouteTarget | undefined | void;
@@ -142,14 +142,13 @@ export function createExtensionApiBuilder(
 
     if (handlers.prompt_fragment.length > 0) {
       hasHook = true;
-      mod.promptFragment = (ctx) => {
-        const parts: string[] = [];
-        for (const fn of handlers.prompt_fragment) {
-          const out = fn(ctx);
-          if (typeof out === "string" && out.trim()) parts.push(out.trim());
-        }
-        return parts.length > 0 ? parts.join("\n\n") : undefined;
-      };
+      const parts: string[] = [];
+      for (const fn of handlers.prompt_fragment) {
+        const out = fn();
+        if (typeof out === "string" && out.trim()) parts.push(out.trim());
+      }
+      const promptFragment = parts.length > 0 ? parts.join("\n\n") : undefined;
+      mod.promptFragment = () => promptFragment;
     }
 
     if (handlers.session_start.length > 0) {
@@ -287,11 +286,12 @@ export function composeExtensionModules(
   if (!first) return second ? { ...second, name } : undefined;
   if (!second) return { ...first, name };
   const mods = [first, second];
+  const promptParts = mods.map((m) => m.promptFragment?.()?.trim()).filter((v): v is string => Boolean(v));
+  const promptFragment = promptParts.length > 0 ? promptParts.join("\n\n") : undefined;
   return {
     name,
-    promptFragment(ctx) {
-      const parts = mods.map((m) => m.promptFragment?.(ctx)?.trim()).filter((v): v is string => Boolean(v));
-      return parts.length > 0 ? parts.join("\n\n") : undefined;
+    promptFragment() {
+      return promptFragment;
     },
     async onSessionStart(ctx, emit) {
       for (const m of mods) await m.onSessionStart?.(ctx, emit);

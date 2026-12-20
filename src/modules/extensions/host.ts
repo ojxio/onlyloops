@@ -36,6 +36,8 @@ export function createExtensionHostModule(
       .map((ext) => ({ ext, mod: ext.module }));
 
   let reportedLoadGen = 0;
+  let promptFragmentLoaded = false;
+  let promptFragmentCache: string | undefined;
 
   const reportLoadErrors = (diagnostics: ExtensionDiagnostic[]): void => {
     const gen = registry.getLoadGeneration();
@@ -72,18 +74,22 @@ export function createExtensionHostModule(
 
   return {
     name: "extensions-host",
-    promptFragment(ctx: KernelContext): string | undefined {
-      const fragments: string[] = [];
-      for (const { ext, mod } of activeEntries()) {
-        if (!mod.promptFragment) continue;
-        try {
-          const frag = mod.promptFragment(ctx);
-          if (frag && frag.trim()) fragments.push(frag.trim());
-        } catch (error) {
-          reportError(ext, "promptFragment", error);
+    promptFragment(): string | undefined {
+      if (!promptFragmentLoaded) {
+        const fragments: string[] = [];
+        for (const { ext, mod } of activeEntries()) {
+          if (!mod.promptFragment) continue;
+          try {
+            const frag = mod.promptFragment();
+            if (frag && frag.trim()) fragments.push(frag.trim());
+          } catch (error) {
+            reportError(ext, "promptFragment", error);
+          }
         }
+        promptFragmentCache = fragments.length > 0 ? fragments.join("\n\n") : undefined;
+        promptFragmentLoaded = true;
       }
-      return fragments.length > 0 ? fragments.join("\n\n") : undefined;
+      return promptFragmentCache;
     },
     async onSessionStart(ctx: KernelContext, emit: (ev: KernelEvent) => void): Promise<void> {
       if (options.autoLoad) {

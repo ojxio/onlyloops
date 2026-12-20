@@ -54,7 +54,7 @@ describe("user-instructions module (~/.onlyloops/AGENTS.md)", () => {
 
     // Missing file
     expect(loadUserInstructions({ onlyloopsHome: dir })).toBeUndefined();
-    expect(createUserInstructionsModule({ onlyloopsHome: dir }).promptFragment?.({} as never)).toBeUndefined();
+    expect(createUserInstructionsModule({ onlyloopsHome: dir }).promptFragment?.()).toBeUndefined();
 
     // Whitespace-only file
     const agentsPath = path.join(dir, "AGENTS.md");
@@ -90,7 +90,7 @@ describe("user-instructions module (~/.onlyloops/AGENTS.md)", () => {
     expect(loaded!.truncated).toBe(false);
 
     const mod = createUserInstructionsModule({ onlyloopsHome: flHome });
-    const frag = mod.promptFragment?.({} as never);
+    const frag = mod.promptFragment?.();
     expect(frag).toBe(`<user_instructions path="${linkPath}">\n# Personal Rules\nAlways keep diffs small.\n</user_instructions>`);
   });
 
@@ -100,12 +100,12 @@ describe("user-instructions module (~/.onlyloops/AGENTS.md)", () => {
     fs.writeFileSync(agentsPath, "Initial instruction v1\n", "utf-8");
 
     const mod = createUserInstructionsModule({ onlyloopsHome: dir });
-    const first = mod.promptFragment?.({} as never);
+    const first = mod.promptFragment?.();
     expect(first).toContain("Initial instruction v1");
 
     // Mutate file mid-session
     fs.writeFileSync(agentsPath, "Updated instruction v2\n", "utf-8");
-    const second = mod.promptFragment?.({} as never);
+    const second = mod.promptFragment?.();
     expect(second).toBe(first);
     expect(second).not.toContain("v2");
   });
@@ -235,7 +235,7 @@ describe("user-instructions module (~/.onlyloops/AGENTS.md)", () => {
     ]);
 
     const mod = createUserInstructionsModule({ onlyloopsHome: flHome, cwd: sub });
-    const frag = mod.promptFragment?.({} as never) ?? "";
+    const frag = mod.promptFragment?.() ?? "";
     expect(frag.indexOf("GLOBAL_RULE")).toBeLessThan(frag.indexOf("REPO_ROOT_RULE"));
     expect(frag.indexOf("REPO_ROOT_RULE")).toBeLessThan(frag.indexOf("SUBDIR_RULE"));
     expect(frag).not.toContain("OUTSIDE_GIT_ROOT");

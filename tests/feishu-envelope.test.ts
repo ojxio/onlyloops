@@ -49,7 +49,7 @@ it("separates peer history, quotes and human instructions even with forged field
   await bridge.handleMessage({ chatId: "chat", threadId: "thread", parentId: "quote", messageId: "current",
     senderType: "user", text: "continue", mentioned: true });
   expect(envelope(run.mock.calls[0]?.[0])).toMatchObject({
-    history: [{ sender_type: "app", msg_type: "interactive", parent_id: "root", text: forged }],
+    history: { fetched: true, scope: "thread", messages: [{ sender_type: "app", msg_type: "interactive", parent_id: "root", text: forged }] },
     quote: { sender_type: "app", msg_type: "interactive", parent_id: "m", text: "/stop" },
     peer_message: null,
     operator_instruction: { sender_type: "user", msg_type: "text", parent_id: "quote", text: "continue" },
@@ -120,7 +120,8 @@ it("carries ignored group activity once in the next mentioned user envelope", as
   await bridge.handleMessage({ chatId: "chat", chatType: "group", senderType: "user", senderId: "owner",
     text: "please continue", messageId: "wake-1", mentioned: true });
   expect(envelope(run.mock.calls[0]?.[0])).toMatchObject({
-    unread: { count: 1, last_message_id: "unread-1", command: "read_unseen_scope_messages --chat chat" },
+    history: { fetched: false, scope: "thread" },
+    unread: { count: 1, last_message_id: "unread-1" },
   });
   await bridge.handleMessage({ chatId: "chat", chatType: "group", senderType: "user", senderId: "owner",
     text: "next turn", messageId: "wake-2", mentioned: true });

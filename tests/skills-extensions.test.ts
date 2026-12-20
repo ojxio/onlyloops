@@ -150,11 +150,11 @@ describe("Agent Skills & Prompt Templates", () => {
 
       // Minimal Resident Context: default createSkillsModule injects zero resident context
       const defaultMod = createSkillsModule({ cwd, onlyloopsHome: home });
-      expect(defaultMod.promptFragment?.({} as never)).toBeUndefined();
+      expect(defaultMod.promptFragment?.()).toBeUndefined();
 
       // Explicit opt-in catalog injects compact XML catalog
       const optInMod = createSkillsModule({ cwd, onlyloopsHome: home, includeCatalogInPrompt: true });
-      expect(optInMod.promptFragment?.({} as never)).toContain("<available_skills>");
+      expect(optInMod.promptFragment?.()).toContain("<available_skills>");
 
       // loadSkillContent returns stripped body
       const loaded = loadSkillContent("git-commit", { cwd, onlyloopsHome: home });
@@ -301,7 +301,7 @@ describe("Dynamic Extensions Loader & Hot Reload", () => {
 
       // Host module integrated with a live OnlyLoopsKernel
       const hostMod = createExtensionHostModule(registry);
-      expect(hostMod.promptFragment?.({} as never)).toBeUndefined();
+      expect(hostMod.promptFragment?.()).toBeUndefined();
 
       let callNum = 0;
       const seenToolOutputs: string[] = [];

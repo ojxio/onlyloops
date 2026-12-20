@@ -33,10 +33,10 @@ export function createMcpBridgeModule(
   options: McpBridgeModuleOptions = {},
 ): OnlyLoopsModule {
   const cli = options.cliCommand ?? "onlyloops";
+  const names = manager.getServerNames();
   return {
     name: "mcp-bridge",
     promptFragment() {
-      const names = manager.getServerNames();
       if (names.length === 0) return undefined;
       return [
         `MCP servers available: ${names.join(", ")}.`,

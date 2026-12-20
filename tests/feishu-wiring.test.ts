@@ -91,7 +91,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
         turn: 0,
         signal: new AbortController().signal,
       };
-      const frag = mod.promptFragment?.(ctx) ?? "";
+      const frag = mod.promptFragment?.() ?? "";
       expect(frag).toContain("Simulator role");
       expect(frag).toContain(path.join(memosDir, "oc_a.md"));
 

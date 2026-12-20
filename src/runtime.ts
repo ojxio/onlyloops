@@ -69,6 +69,8 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const discoveryRouter = createDiscoveryRouterModule({ providers });
   const sandboxGuard = createSandboxGuardModule({
     sandboxMode: params.sandboxMode,
+    cwd: params.cwd,
+    sessionDir: params.sessionDir,
     guardian: params.guardian,
     allowNetwork: params.allowNetwork,
     envPolicy: { inherit: "all", excludeDefaultSecrets: true, set: params.extraEnv },

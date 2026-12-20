@@ -16,7 +16,7 @@ function setup(kind = "image", chatId = "chat") {
   const prompts: unknown[] = [];
   function parts(input: string) {
     const { history, quote, operator_instruction } = envelope(input);
-    return { history: history.map((m: { text: string }) => m.text), quote: quote?.text, text: operator_instruction.text };
+    return { history: history.fetched ? history.messages.map((m: { text: string }) => m.text) : [], quote: quote?.text, text: operator_instruction.text };
   }
   const parent = parseFeishuInboundEvent({
     message_id: "parent", chat_id: chatId, sender: { id: "author" }, msg_type: kind,

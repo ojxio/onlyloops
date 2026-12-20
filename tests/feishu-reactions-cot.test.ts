@@ -1150,7 +1150,7 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
     await bridge.handleMessage({ chatId: "oc_1", threadId: "omt_9", messageId: "om_t3", mentioned: true, text: "next question" });
 
     expect(prompts.map(currentText)).toEqual(["did you see it?", "next question"]);
-    expect(prompts.map(envelope).map(m => m.history)).toMatchObject([[{ text: "clarification: agent profile" }], []]);
+    expect(prompts.map(envelope).map(m => m.history)).toMatchObject([{ fetched: true, scope: "thread", messages: [{ text: "clarification: agent profile" }] }, { fetched: true, scope: "thread", messages: [] }]);
 
     // Degrades cleanly when listThreadMessages fails (e.g. 230027 missing group_msg)
     listThreadMessages.mockRejectedValueOnce(new Error("230027 access denied"));
@@ -1303,9 +1303,9 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
       const specialMod = createFeishuChatProfileModule({ chatId: "oc_special", profilesDir });
       const defaultMod = createFeishuChatProfileModule({ chatId: "oc_other", profilesDir });
       const ctx = { sessionId: "s", cwd: tmpDir, sessionDir: tmpDir, transcriptPath: path.join(tmpDir, "t.json"), turn: 0, signal: new AbortController().signal };
-      expect(specialMod.promptFragment?.(ctx)).toContain("Special group mission & red lines");
-      expect(specialMod.promptFragment?.(ctx)).toContain("Feishu card output format:");
-      expect(defaultMod.promptFragment?.(ctx)).toContain("Default role");
+      expect(specialMod.promptFragment?.()).toContain("Special group mission & red lines");
+      expect(specialMod.promptFragment?.()).toContain("Feishu card output format:");
+      expect(defaultMod.promptFragment?.()).toContain("Default role");
 
       // downloadResource passes relative --output basename with cwd=dirname (lark-cli rejects absolute --output)
       const runnerCalls: Array<{ args: string[]; cwd?: string }> = [];

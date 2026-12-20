@@ -12,7 +12,6 @@ import type {
   BashRunRequest, BashRunResult, BashToolCall, OnlyLoopsModule, KernelContext,
   KernelEvent, ModelTransport, ModelTurnResponse, ReasoningEffort, RouteTarget, UserPromptInput,
 } from "./types.js";
-
 export interface OnlyLoopsKernelOptions {
   cwd: string; sessionDir: string; sessionId?: string; transport: ModelTransport; modules?: OnlyLoopsModule[];
   defaultTarget?: RouteTarget; requestedModel?: string; requestedProviderId?: string; reasoningEffort?: ReasoningEffort;
@@ -34,7 +33,7 @@ export class OnlyLoopsKernel {
   private readonly maxOutputChars: number; private readonly toolExecution: "parallel" | "sequential"; private readonly maxParallelTools: number;
   private readonly listeners = new Set<(event: KernelEvent) => void>();
   private readonly steeringQueue: UserPromptInput[] = []; private readonly followUpQueue: UserPromptInput[] = [];
-  private turn = 0; private started = false; private activeAbort?: AbortController; private activeSteer?: AbortController;
+  private turn = 0; private started = false; private extraFragments?: string[]; private activeAbort?: AbortController; private activeSteer?: AbortController;
 
   constructor(options: OnlyLoopsKernelOptions) {
     this.cwd = path.resolve(options.cwd); this.sessionDir = path.resolve(options.sessionDir);
@@ -108,7 +107,8 @@ export class OnlyLoopsKernel {
           for (const mod of this.modules) await mod.onUserMessage?.(promptTextSummary(steered), this.ctx());
         }
 
-        const extraFragments = this.modules.map((m) => m.promptFragment?.(this.ctx())).filter((v): v is string => Boolean(v));
+        this.extraFragments ??= this.modules.map((m) => m.promptFragment?.()).filter((v): v is string => Boolean(v));
+        const extraFragments = this.extraFragments;
         const systemPrompt = buildSystemPrompt({ transcriptPath: this.transcript.transcriptPath, extraFragments });
         const result = await this.callModelWithFailover(systemPrompt, tools, userText.slice(0, 200), ac.signal);
         if (!result || ac.signal.aborted) return { sessionId: this.sessionId, sessionDir: this.sessionDir, text: lastText, turns: this.turn, stopReason: "cancelled" };

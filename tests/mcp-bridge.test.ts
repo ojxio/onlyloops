@@ -596,13 +596,13 @@ describe("mcp-bridge loopback, CLI, progressive disclosure, Daemon, and ACP inte
 
     // Progressive disclosure prompt fragment
     const mod = createMcpBridgeModule(manager, { cliCommand: "onlyloops" });
-    const fragment = mod.promptFragment?.({ sessionId: "s1", sessionDir: dir, cwd: dir, turn: 1 });
+    const fragment = mod.promptFragment?.();
     expect(fragment).toContain("MCP servers available: local");
     expect(fragment).toContain("onlyloops mcp tools <server>");
     expect(fragment).toContain("onlyloops mcp call <server> <tool>");
 
     const emptyMod = createMcpBridgeModule(new McpBridgeManager([]));
-    expect(emptyMod.promptFragment?.({ sessionId: "s1", sessionDir: dir, cwd: dir, turn: 1 })).toBeUndefined();
+    expect(emptyMod.promptFragment?.()).toBeUndefined();
 
     // Test mcpCommand against loopback RPC
     const logs: string[] = [];
