@@ -7,12 +7,11 @@ import { consoleSteps, discoverIds, showIds } from "./feishu-pairing.js";
 import { environmentProfile, currentProfile, manageProfiles } from "./feishu-profile.js";
 import { getBotDetails, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
 export { checkBot } from "./feishu-auth.js";
-import { lstatSync, existsSync, readFileSync, mkdirSync, writeFileSync, readlinkSync } from "node:fs";
+import { lstatSync, existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { hasMultipleServices, manageService, servicePaths, showLogs } from "./feishu-service.js";
 import path from "node:path";
-import os from "node:os";
-import { spawn } from "node:child_process";
+import { formatHostStatus, inspectHostDeployment, requestHostReload } from "./feishu-host.js";
 import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
@@ -55,7 +54,7 @@ export function parseFeishuArgs(args: string[]) {
   } else if (!values.help && (positionals.length !== 1 || !commands.includes(command))) {
     throw new Error(`Usage: onlyloops feishu ${commands.join("|")} [options]`);
   }
-  if (values.json && !["up", "groups", "setup-card", "doctor", "status"].includes(command)) throw new Error("Unsupported --json command");
+  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload"].includes(command)) throw new Error("Unsupported --json command");
   if ((values.query || values.limit || values.cursor) && command !== "groups") throw new Error("Search options require groups");
   if (values.limit && (!/^\d+$/.test(values.limit) || +values.limit < 1 || +values.limit > 100)) throw new Error("Expected --limit 1..100");
   if (values.chat && command !== "setup-card") throw new Error("--chat requires setup-card");
@@ -216,54 +215,6 @@ function profileRetry(opts: Options) {
   return ["onlyloops feishu up --profile default", ...runtimeArgs(opts).map(shellArg)].join(" ");
 }
 
-type HostDeployment = { hostHome: string; pid: number; current: string; previous?: string; repoDir?: string };
-
-function hostDeployment(): HostDeployment | undefined {
-  const hostHome = process.env.ONLYLOOPS_HOST_HOME || path.join(os.homedir(), ".onlyloops", "host");
-  let currentTarget: string;
-  let pid: number;
-  try {
-    currentTarget = readlinkSync(path.join(hostHome, "current"));
-    pid = Number.parseInt(readFileSync(path.join(hostHome, "supervisor.pid"), "utf8").trim(), 10);
-    if (!Number.isInteger(pid) || pid < 1) return;
-    process.kill(pid, 0);
-  } catch { return; }
-  const currentDir = path.resolve(hostHome, currentTarget);
-  let current = path.basename(currentDir);
-  let previous: string | undefined;
-  let repoDir: string | undefined;
-  try {
-    const meta = JSON.parse(readFileSync(path.join(currentDir, "meta.json"), "utf8")) as { id?: unknown; repoDir?: unknown };
-    if (typeof meta.id === "string") current = meta.id;
-    if (typeof meta.repoDir === "string") repoDir = meta.repoDir;
-  } catch { /* The symlink still identifies the active release. */ }
-  try { previous = path.basename(path.resolve(hostHome, readlinkSync(path.join(hostHome, "previous")))); } catch { /* no previous release */ }
-  return { hostHome, pid, current, ...(previous ? { previous } : {}), ...(repoDir ? { repoDir } : {}) };
-}
-
-function hostStatus(deployment: HostDeployment) {
-  return `Supervisor: active\nPID: ${deployment.pid}\nRelease: ${deployment.current}\nPrevious: ${deployment.previous ?? "-"}\nHost home: ${deployment.hostHome}`;
-}
-
-function requestHostReload() {
-  const deployment = hostDeployment();
-  if (!deployment) {
-    console.log("Current deployment is not supervisor-managed.");
-    return;
-  }
-  const repoDir = deployment.repoDir || process.cwd();
-  const script = path.join(repoDir, "scripts", "feishu-host", "reload-cli.mjs");
-  if (!existsSync(script)) {
-    console.log("Current supervisor deployment has no reload-cli.mjs.");
-    return;
-  }
-  const child = spawn(process.execPath, [script, "--repo", repoDir, "--host-home", deployment.hostHome, "--hot"], {
-    detached: true, stdio: "ignore",
-  });
-  child.unref();
-  console.log(`Reload requested for ${deployment.current}.`);
-}
-
 export async function feishuCommand(args: string[]) {
   const json = args.includes("--json");
   let opts: Options;
@@ -297,17 +248,31 @@ async function offerFeishuProvider(target: string) {
 }
 
 async function dispatchFeishu(opts: Options, args: string[]) {
-  if (opts.command === "reload") return requestHostReload();
+  if (opts.help && opts.command === "profile") return console.log(profileHelp);
+  if (opts.help) { printSubcommandHelp("feishu"); return; }
+  if (opts.command === "reload") {
+    const outcome = requestHostReload();
+    if (outcome.status === "unmanaged") {
+      if (opts.json) return emitResult("onlyloops feishu reload", { exit: 1, code: "feishu_not_supervisor_managed", data: { managed: false } });
+      console.log(outcome.message);
+      return;
+    }
+    if (opts.json) return emitResult("onlyloops feishu reload", { code: "reload_requested", data: outcome.deployment });
+    console.log(`Reload requested for ${outcome.deployment.current}.`);
+    return;
+  }
   if (opts.command === "status") {
-    const deployment = hostDeployment();
-    if (deployment) {
-      if (opts.json) return emitResult("onlyloops feishu status", { code: "supervisor_status", data: deployment });
-      console.log(hostStatus(deployment));
+    const inspection = inspectHostDeployment();
+    if (inspection.kind !== "none") {
+      if (opts.json) {
+        return emitResult("onlyloops feishu status", inspection.kind === "active"
+          ? { code: "supervisor_status", data: inspection.deployment }
+          : { exit: 1, code: "supervisor_status_invalid", data: inspection });
+      }
+      console.log(formatHostStatus(inspection));
       return;
     }
   }
-  if (opts.help && opts.command === "profile") return console.log(profileHelp);
-  if (opts.help) { printSubcommandHelp("feishu"); return; }
   const { command } = opts;
   const interactive = !opts.json && Boolean(process.stdin.isTTY && process.stderr.isTTY);
   const serviceCommand = ["status", "restart", "logs", "stop", "uninstall"].includes(command);

@@ -1,11 +1,41 @@
 #!/usr/bin/env node
-import { assertIdle, beginUpgrade, resultPath } from "./upgrade-state.mjs";
+import { abortUpgrade, assertIdle, beginUpgrade, resultPath } from "./upgrade-state.mjs";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { atomicWriteJson, commitCurrent, defaultHostHome, requestReload, resolveCurrentRelease, stageRelease } from "./release.mjs";
+import {
+  atomicWriteJson,
+  commitCurrent,
+  currentLinkPath,
+  defaultHostHome,
+  previousLinkPath,
+  requestReload,
+  resolveCurrentRelease,
+  resolveReleaseLink,
+  stageRelease,
+} from "./release.mjs";
 
-export function runReloadCli(argv = process.argv.slice(2)) {
+function assertValidExistingLinks(hostHome) {
+  const currentLink = currentLinkPath(hostHome);
+  if (fs.lstatSync(currentLink, { throwIfNoEntry: false }) && !resolveReleaseLink(hostHome, currentLink)) {
+    throw new Error("Malformed current release symlink; repair or re-initialize with --init");
+  }
+  const previousLink = previousLinkPath(hostHome);
+  if (fs.lstatSync(previousLink, { throwIfNoEntry: false }) && !resolveReleaseLink(hostHome, previousLink)) {
+    throw new Error("Malformed previous release symlink; repair or remove it before reloading");
+  }
+}
+
+export function runReloadCli(argv = process.argv.slice(2), deps = {}) {
+  const stage = deps.stageRelease ?? stageRelease;
+  const commit = deps.commitCurrent ?? commitCurrent;
+  const begin = deps.beginUpgrade ?? beginUpgrade;
+  const abort = deps.abortUpgrade ?? abortUpgrade;
+  const signalReload = deps.requestReload ?? requestReload;
+  const resolveCurrent = deps.resolveCurrentRelease ?? resolveCurrentRelease;
+  const checkIdle = deps.assertIdle ?? assertIdle;
+
   let repoDir = process.cwd();
   let hostHome = defaultHostHome();
   let mode = "hot";
@@ -50,28 +80,39 @@ Options:
     ? process.env.ONLYLOOPS_REPLY_TO_MESSAGE_ID : undefined);
   if (chatId && !/^oc_[\w-]+$/.test(chatId)) throw new Error("Invalid notification chat");
   if (replyTo && (!chatId || !/^om_[\w-]+$/.test(replyTo))) throw new Error("Invalid reply target or missing chat");
-  assertIdle(hostHome);
-  const staged = stageRelease({ repoDir, hostHome, versionId, skipBuild });
-  assertIdle(hostHome);
-  const current = resolveCurrentRelease(hostHome);
+
+  if (!initOnly) assertValidExistingLinks(hostHome);
+  checkIdle(hostHome);
+  const staged = stage({ repoDir, hostHome, versionId, skipBuild });
+  checkIdle(hostHome);
+  const current = resolveCurrent(hostHome);
   const hasCurrent = Boolean(current);
   if (initOnly || !hasCurrent) {
-    commitCurrent(hostHome, staged.id);
+    commit(hostHome, staged.id);
   }
-  const job = !initOnly && current && chatId ? beginUpgrade(hostHome, {
+  const job = !initOnly && current && chatId ? begin(hostHome, {
     mode, version: staged.id, fromVersion: current.id, chatId, replyTo,
   }) : undefined;
-  if (job && announceStart) {
-    const requestId = randomUUID();
-    atomicWriteJson(resultPath(hostHome, requestId), {
-      ...job, requestId, upgradeId: job.requestId, status: "started", finishedAt: job.createdAt, attempts: 0,
-    });
+  let startNoticePath;
+  try {
+    if (job && announceStart) {
+      const requestId = randomUUID();
+      startNoticePath = resultPath(hostHome, requestId);
+      atomicWriteJson(startNoticePath, {
+        ...job, requestId, upgradeId: job.requestId, status: "started", finishedAt: job.createdAt, attempts: 0,
+      });
+    }
+    const signal = initOnly
+      ? undefined
+      : signalReload(hostHome, { version: staged.id, entry: staged.entry, mode, requestId: job?.requestId });
+    return { staged, signal, initialized: initOnly || !hasCurrent };
+  } catch (error) {
+    if (startNoticePath) {
+      try { fs.unlinkSync(startNoticePath); } catch { /* ignore */ }
+    }
+    if (job) abort(hostHome, job);
+    throw error;
   }
-  const signal = initOnly
-    ? undefined
-    : requestReload(hostHome, { version: staged.id, entry: staged.entry, mode, requestId: job?.requestId });
-
-  return { staged, signal, initialized: initOnly || !hasCurrent };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

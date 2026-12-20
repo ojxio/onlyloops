@@ -117,4 +117,4 @@ The worker moves each result to `upgrade-outbox/<requestId>.json` before deliver
 
 ### Discover and request a host reload
 
-A supervisor writes its PID beside the `current` and `previous` release links. The Feishu CLI uses those files to report the active release and to forward `onlyloops feishu reload` to `reload-cli.mjs`. The reload request returns immediately and is applied at a turn boundary. A process without a live supervisor PID is reported as a non-supervisor-managed deployment.
+A supervisor writes `supervisor.pid` and `supervisor.json` (PID, process start time, host directory, and repository boundary) beside the `current` and `previous` release links, and cleans them up on exit. `onlyloops feishu status` verifies the supervisor process and release symlinks before reporting the active release, and `onlyloops feishu reload` validates that the release symlinks, repository path, and `reload-cli.mjs` all stay within the supervisor deployment boundary before forwarding a non-blocking turn-boundary reload.
