@@ -1,4 +1,4 @@
-import type { MessageContentPart, UserPromptInput } from "../../core/types.js";
+import type { MessageContentPart, TranscriptContentPart, UserPromptInput } from "../../core/types.js";
 import { createBase64ImagePart, loadImageAsContentPart, parseDataUrl } from "../multimodal/index.js";
 
 export function extractPromptInput(prompt: unknown, cwd: string): UserPromptInput {
@@ -64,15 +64,20 @@ export function extractPromptInput(prompt: unknown, cwd: string): UserPromptInpu
 }
 
 export function toAcpContentBlocks(
-  content: string | Array<{ type: string; text?: string; image_url?: string }>,
+  content: string | TranscriptContentPart[],
 ): Array<Record<string, unknown>> {
   if (typeof content === "string") return [{ type: "text", text: content }];
   const blocks: Array<Record<string, unknown>> = [];
   for (const part of content) {
-    if (typeof part.image_url === "string" && part.image_url) {
-      const parsed = parseDataUrl(part.image_url);
+    const imageUrl = typeof part.image_url === "string"
+      ? part.image_url
+      : part.image_url && typeof part.image_url === "object"
+        ? part.image_url.url
+        : undefined;
+    if (imageUrl) {
+      const parsed = parseDataUrl(imageUrl);
       if (parsed) blocks.push({ type: "image", data: parsed.data, mimeType: parsed.mediaType });
-      else blocks.push({ type: "image", uri: part.image_url });
+      else blocks.push({ type: "image", uri: imageUrl });
     } else if (typeof part.text === "string") {
       blocks.push({ type: "text", text: part.text });
     }

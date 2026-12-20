@@ -4,6 +4,7 @@ import type {
   ProviderConfig,
   ReasoningTranscriptItem,
   TranscriptItem,
+  ImageUrlValue,
 } from "../core/types.js";
 import { version } from "../version.js";
 
@@ -230,20 +231,26 @@ function parseDataUrlParts(url: string): { mediaType: string; data: string } | u
   return mediaType && data ? { mediaType, data } : undefined;
 }
 
+function normalizedImagePart(part: { image_url?: ImageUrlValue; detail?: "auto" | "low" | "high" }): { url: string; detail?: "auto" | "low" | "high" } | undefined {
+  if (typeof part.image_url === "string" && part.image_url) return { url: part.image_url, ...(part.detail ? { detail: part.detail } : {}) };
+  if (part.image_url && typeof part.image_url === "object" && typeof part.image_url.url === "string" && part.image_url.url) {
+    const detail = part.image_url.detail ?? part.detail;
+    return { url: part.image_url.url, ...(detail ? { detail } : {}) };
+  }
+  return undefined;
+}
+
 export function serializeResponsesMessageContent(
   role: "user" | "assistant" | "developer",
-  content: string | Array<{ type: string; text?: string; image_url?: string; detail?: "auto" | "low" | "high" }>,
+  content: string | Array<{ type: string; text?: string; image_url?: ImageUrlValue; detail?: "auto" | "low" | "high" }>,
 ): string | Array<Record<string, unknown>> {
   if (typeof content === "string") return content;
   const textType = role === "assistant" ? "output_text" : "input_text";
   const parts: Array<Record<string, unknown>> = [];
   for (const part of content) {
-    if (typeof part.image_url === "string" && part.image_url) {
-      parts.push({
-        type: "input_image",
-        image_url: part.image_url,
-        ...(part.detail ? { detail: part.detail } : {}),
-      });
+    const image = normalizedImagePart(part);
+    if (image) {
+      parts.push({ type: "input_image", image_url: image.url, ...(image.detail ? { detail: image.detail } : {}) });
     } else if (typeof part.text === "string") {
       parts.push({ type: textType, text: part.text });
     }
@@ -258,13 +265,14 @@ export function transcriptToChatMessages(systemPrompt: string, items: Transcript
       const role = item.role === "developer" ? "system" : item.role;
       if (typeof item.content === "string") {
         messages.push({ role, content: item.content });
-      } else if (item.content.some((p) => typeof p.image_url === "string" && p.image_url)) {
+      } else if (item.content.some((p) => Boolean(normalizedImagePart(p)))) {
         const parts: Array<Record<string, unknown>> = [];
         for (const p of item.content) {
-          if (typeof p.image_url === "string" && p.image_url) {
+          const image = normalizedImagePart(p);
+          if (image) {
             parts.push({
               type: "image_url",
-              image_url: { url: p.image_url, ...(p.detail ? { detail: p.detail } : {}) },
+              image_url: { url: image.url, ...(image.detail ? { detail: image.detail } : {}) },
             });
           } else if (typeof p.text === "string" && p.text) {
             parts.push({ type: "text", text: p.text });
@@ -324,17 +332,18 @@ export function transcriptToAnthropicMessages(
         if (item.content) pushBlock(role, { type: "text", text: item.content });
       } else {
         for (const p of item.content) {
-          if (typeof p.image_url === "string" && p.image_url) {
-            const parsed = parseDataUrlParts(p.image_url);
+          const image = normalizedImagePart(p);
+          if (image) {
+            const parsed = parseDataUrlParts(image.url);
             if (parsed) {
               pushBlock(role, {
                 type: "image",
                 source: { type: "base64", media_type: parsed.mediaType, data: parsed.data },
               });
-            } else if (/^https?:\/\//i.test(p.image_url)) {
+            } else if (/^https?:\/\//i.test(image.url)) {
               pushBlock(role, {
                 type: "image",
-                source: { type: "url", url: p.image_url },
+                source: { type: "url", url: image.url },
               });
             }
           } else if (typeof p.text === "string" && p.text) {
