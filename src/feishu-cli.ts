@@ -444,7 +444,7 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       }
       return assembleKernel({ ...resolveSessionDir(root, id), providers,
         ...(context?.readUnseenScopeMessages ? {
-          extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages)],
+          extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })],
           extraEnv: { ONLYLOOPS_FEISHU_HISTORY_COMMAND: FEISHU_HISTORY_COMMAND },
         } : {}),
         cwd: path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd()), model: binding?.model ?? model,

@@ -150,7 +150,7 @@ export class FeishuHistory {
 }
 
 /** Keep the single Bash tool and run the scoped read only after command approval. */
-export function createFeishuHistoryModule(read: ReadFeishuHistory): OnlyLoopsModule {
+export function createFeishuHistoryModule(read: ReadFeishuHistory, options: { chatId?: string } = {}): OnlyLoopsModule {
   async function runBuiltin(req: BashRunRequest): Promise<BashRunResult> {
     const start = Date.now();
     const timeout = AbortSignal.timeout(Math.max(1, Math.min(30_000, Math.floor(req.timeoutSeconds * 1000))));
@@ -170,7 +170,20 @@ export function createFeishuHistoryModule(read: ReadFeishuHistory): OnlyLoopsMod
   return {
     name: "feishu-history",
     beforeBash(req) {
-      if (req.command === FEISHU_HISTORY_COMMAND) return { request: { runBuiltin } };
+      const parts = req.command.trim().split(/\s+/);
+      if (parts[0] !== FEISHU_HISTORY_COMMAND) return;
+      const chatIndex = parts.indexOf("--chat");
+      const requestedChat = chatIndex >= 0 ? parts[chatIndex + 1] : undefined;
+      if (parts.length > 1 && chatIndex < 0) return;
+      const invalid = parts.length > 1 && (parts.length !== chatIndex + 2 || !requestedChat ||
+        (options.chatId !== undefined && requestedChat !== options.chatId));
+      if (invalid) {
+        return { request: { runBuiltin: async (run) => ({
+          output: options.chatId ? `History command only accepts the current chat: ${options.chatId}` : "Expected --chat <current chat>",
+          exitCode: 2, truncated: false, aborted: false, timedOut: false, durationMs: 0, backend: "feishu",
+        }) } };
+      }
+      return { request: { runBuiltin } };
     },
   };
 }

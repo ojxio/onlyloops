@@ -109,3 +109,20 @@ it.each(["command", "callback"])("only an authorized human %s stops a live turn 
     await active;
   }
 });
+
+it("carries ignored group activity once in the next mentioned user envelope", async () => {
+  const run = vi.fn(async () => ({ text: "ok", stopReason: "completed" as const }));
+  const bridge = new FeishuSessionBridge({ gate: new ApprovalGate(), messenger, createSession: () => ({
+    subscribe: () => () => {}, abort() {}, run,
+  }) });
+  expect(await bridge.handleMessage({ chatId: "chat", chatType: "group", senderType: "user", senderId: "peer",
+    text: "background update", messageId: "unread-1", mentioned: false })).toMatchObject({ status: "ignored", reason: "unmentioned_group" });
+  await bridge.handleMessage({ chatId: "chat", chatType: "group", senderType: "user", senderId: "owner",
+    text: "please continue", messageId: "wake-1", mentioned: true });
+  expect(envelope(run.mock.calls[0]?.[0])).toMatchObject({
+    unread: { count: 1, last_message_id: "unread-1", command: "read_unseen_scope_messages --chat chat" },
+  });
+  await bridge.handleMessage({ chatId: "chat", chatType: "group", senderType: "user", senderId: "owner",
+    text: "next turn", messageId: "wake-2", mentioned: true });
+  expect(envelope(run.mock.calls[1]?.[0])).not.toHaveProperty("unread");
+});
