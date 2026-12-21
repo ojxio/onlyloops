@@ -27,7 +27,7 @@ export interface ToolSpec {
 export interface BashToolCall {
   id: string;
   name: "bash";
-  arguments: { command: string; description?: string; timeout_s?: number; yield_s?: number };
+  arguments: { command: string; description?: string; yield_s?: number };
   rawArguments?: string;
 }
 

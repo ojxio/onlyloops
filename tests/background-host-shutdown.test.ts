@@ -10,14 +10,14 @@ import { expect, it, vi } from "vitest";
 
 const cases = [
   ["acp", "SIGTERM"], ["acp", "SIGINT"], ["acp", "EOF"],
-  ["daemon", "SIGTERM"], ["daemon", "SIGINT"], ["acp", "deadline"],
+  ["daemon", "SIGTERM"], ["daemon", "SIGINT"],
 ] as const;
 
 it.concurrent.each(cases)("persists the automatic job outcome after %s end_turn on %s", async (host, action) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ol-host-close-"));
   const sessions = path.join(cwd, "sessions");
   const marker = path.join(cwd, "marker");
-  const args = { command: "echo ready; (sleep 14; echo late >marker; echo done) & wait", description: "Run slow job", timeout_s: 12 };
+  const args = { command: "echo ready; (sleep 14; echo late >marker; echo done) & wait", description: "Run slow job" };
   let calls = 0;
   const model = http.createServer((req, res) => {
     req.resume();
@@ -84,14 +84,11 @@ it.concurrent.each(cases)("persists the automatic job outcome after %s end_turn 
     const job = status();
     pgid = job.pgid;
     expect(job.status).toBe("running");
-    if (action === "deadline") {
-      await vi.waitFor(() => expect(status().timedOut).toBe(true), { timeout: 4000 });
-      child.kill("SIGTERM");
-    } else if (action === "EOF") child.stdin.end();
+    if (action === "EOF") child.stdin.end();
     else child.kill(action);
     expect(await exited).toEqual([0, null]);
     expect(status()).toMatchObject({ status: "exited", signal: "SIGKILL", finishedAt: expect.any(String),
-      aborted: action !== "deadline", timedOut: action === "deadline" });
+      aborted: true, timedOut: false });
     pgid = undefined;
     await delay(Math.max(0, Date.parse(job.startedAt) + 15_000 - Date.now()));
     expect(fs.existsSync(marker)).toBe(false);

@@ -230,7 +230,7 @@ export class OnlyLoopsKernel {
     let req: BashRunRequest = {
       callId: tc.id, command, description: tc.arguments.description, cwd: this.cwd, sessionDir: this.sessionDir,
       yieldSeconds: tc.arguments.yield_s,
-      timeoutSeconds: tc.arguments.timeout_s ?? this.defaultTimeoutSeconds, maxOutputChars: this.maxOutputChars,
+      timeoutSeconds: this.defaultTimeoutSeconds, maxOutputChars: this.maxOutputChars,
       env: { ...process.env, ONLYLOOPS_SESSION: this.sessionDir }, signal, detachSignal,
       onChunk: (chunk) => this.emit({ type: "tool_delta", sessionId: this.sessionId, turn: this.turn, callId: tc.id, chunk }),
     };
@@ -386,7 +386,8 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
     pollTimer?.unref?.();
     const killGroup = () => { if (!child.pid) return; try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* ignore */ } } };
     const timeoutMs = Math.min(2_147_483_647, Math.max(1, req.timeoutSeconds) * 1000);
-    const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimeout = () => { if (!timer && !settled) timer = setTimeout(() => { timedOut = true; killGroup(); }, Math.max(1, timeoutMs - (Date.now() - start))); };
     const onAbort = () => { aborted = true; killGroup(); };
     const releaseProcess = () => { clearTimeout(timer); req.signal?.removeEventListener("abort", onAbort); };
     const cleanupListeners = () => { clearTimeout(foregroundTimer); if (pollTimer) clearInterval(pollTimer); if (exitDrainTimer) clearTimeout(exitDrainTimer); req.detachSignal?.removeEventListener("abort", onDetach); };
@@ -404,13 +405,13 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
     const detach = (automatic: boolean) => {
       if (settled || timedOut || aborted) return;
       if (automatic && readFd !== undefined) {
-        try { drainFile(fs.fstatSync(readFd).size, 1024 * 1024, true); } catch { return; }
-        if (settled || spillFailed || aborted) return;
+        try { drainFile(fs.fstatSync(readFd).size, 1024 * 1024, true); } catch { armTimeout(); return; }
+        if (settled || spillFailed || aborted) { if (!settled && !aborted) armTimeout(); return; }
       }
       const jobId = `job_${crypto.randomBytes(4).toString("hex")}`, pid = child.pid, pgid = pid;
       const register = () => recordDetachedJob(req, jobId, child, outPath, readPos, start, backend, () => ({ timedOut, aborted }), automatic);
       let statusPath = automatic ? register() : undefined;
-      if (automatic && !statusPath) return;
+      if (automatic && !statusPath) { armTimeout(); return; }
       settled = true; cleanupListeners();
       if (automatic) child.once("exit", releaseProcess);
       else { releaseProcess(); child.unref(); }
@@ -432,8 +433,9 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
       });
     };
     const wait = req.foregroundMs;
-    const foregroundTimer = readFd !== undefined && wait !== undefined && wait >= 0 && wait < timeoutMs
-      ? setTimeout(() => detach(true), wait) : undefined;
+    const autoWait = readFd !== undefined && wait !== undefined && wait >= 0 ? Math.min(2_147_483_647, wait) : undefined;
+    if (autoWait === undefined) armTimeout();
+    const foregroundTimer = autoWait !== undefined ? setTimeout(() => detach(true), autoWait) : undefined;
     req.signal?.addEventListener("abort", onAbort, { once: true });
     req.detachSignal?.addEventListener("abort", onDetach, { once: true });
     if (readFd === undefined) {
