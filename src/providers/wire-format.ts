@@ -47,7 +47,6 @@ export function parseBashToolCall(id: string, rawArgs: string): BashToolCall {
         command: typeof parsed.command === "string" ? parsed.command : "",
         description: typeof parsed.description === "string" ? parsed.description : undefined,
         yield_s: typeof parsed.yield_s === "number" ? parsed.yield_s : undefined,
-        timeout_s: typeof parsed.timeout_s === "number" ? parsed.timeout_s : undefined,
       },
       rawArguments: rawArgs,
     };

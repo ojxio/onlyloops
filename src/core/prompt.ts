@@ -37,7 +37,6 @@ export function buildBashToolSpecs(options?: {
     }
   }
   const workdir = options?.workdir ?? process.cwd();
-  const timeout = options?.defaultTimeoutSeconds ?? 120;
 
   return [
     {
@@ -45,17 +44,13 @@ export function buildBashToolSpecs(options?: {
       name: "bash",
       description:
         `Run a bash command (bash -lc) as ${user} in ${workdir}. Returns combined stdout+stderr and exit code; ` +
-        `the process group is killed after timeout_s seconds (default ${timeout}s). Poll returned job IDs before dependent work.`,
+        `commands still running after yield_s (default 60s) continue in the background and return a job ID. Poll or kill returned job IDs before dependent work.`,
       parameters: {
         type: "object",
         properties: {
           command: { type: "string" },
-          description: {
-            type: "string",
-            description: "Concise active-voice description of what this command does (5-12 words).",
-          },
-          yield_s: { type: "integer", minimum: 0, description: "Seconds before automatic backgrounding (default 10). For long polls, exceed the poll duration. Use timeout_s to wait until exit or timeout." },
-          timeout_s: { type: "integer", description: "Seconds before killing the process group." },
+          description: { type: "string", description: "Concise active-voice description of what this command does (5-12 words)." },
+          yield_s: { type: "integer", minimum: 0, description: "Seconds before automatic backgrounding (default 60). For long polls, exceed the poll duration." },
         },
         required: ["command", "description"],
         additionalProperties: false,
