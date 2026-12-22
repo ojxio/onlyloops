@@ -46,7 +46,7 @@ describe("IM primitives", () => {
     expect(s.steps).toHaveLength(24);
     expect(s.steps[0]).toMatchObject({ id: "6", status: "done" });
     expect(s.toolCount).toBe(30);
-    expect(s.diffs).toHaveLength(6);
+    expect(s.diffs).toHaveLength(1);
     expect(s.artifacts).toHaveLength(8);
     expect(snapshot).toHaveBeenCalledTimes(events.length);
     tracker.setApproval(approval); expect(tracker.snapshot.status).toBe("waiting_approval");
@@ -82,6 +82,119 @@ describe("Feishu cards", () => {
     expect(final.body.elements.map(e => e.tag)).toContain("column_set");
     expect(final.body.elements.map(e => e.tag)).toContain("collapsible_panel");
   });
+  it("deduplicates identical diffs while retaining changed snapshots", () => {
+    const tracker = new TurnSnapshotTracker("s");
+    const first = extractDiffSummary(diff, "git diff")!;
+    const changed = extractDiffSummary(`${diff}\n+changed`, "git diff")!;
+    for (const item of [first, first, changed, changed]) {
+      tracker.consume({ kind: "diff_summary", sessionId: "s", timestamp, title: "Changes", body: "", needsAttention: false, metadata: { diff: item } });
+    }
+    expect(tracker.snapshot.diffs).toEqual([first, changed]);
+  });
+
+  it("renders retained distinct snapshots in one collapsible diff panel", () => {
+    const tracker = new TurnSnapshotTracker("s");
+    const first = extractDiffSummary(`${diff}\n+first`, "git diff first")!;
+    const second = extractDiffSummary(`${diff}\n+second`, "git diff second")!;
+    for (const item of [first, first, second]) {
+      tracker.consume({ kind: "diff_summary", sessionId: "s", timestamp, title: "Changes", body: "", needsAttention: false, metadata: { diff: item } });
+    }
+
+    const card = renderFeishuFinalCard(tracker.snapshot, "done");
+    const panels = card.body.elements.filter(element => element.tag === "collapsible_panel");
+    expect(panels).toHaveLength(1);
+    const json = JSON.stringify(card);
+    expect(json).toContain("Snapshot 1/2");
+    expect(json).toContain("Snapshot 2/2");
+    expect(json).toContain("+first");
+    expect(json).toContain("+second");
+  });
+
+  it.each(["failed", "aborted"] as const)("omits diff and artifact panels for %s terminal cards", status => {
+    const tracker = new TurnSnapshotTracker("s");
+    const first = extractDiffSummary(`${diff}\n+first`, "git diff first")!;
+    const second = extractDiffSummary(`${diff}\n+second`, "git diff second")!;
+    for (const item of [first, second]) {
+      tracker.consume({ kind: "diff_summary", sessionId: "s", timestamp, title: "Changes", body: "", needsAttention: false, metadata: { diff: item } });
+    }
+    tracker.consume({
+      kind: "artifact", sessionId: "s", timestamp, title: "Output", body: "", needsAttention: false,
+      metadata: { artifact: { label: "Internal implementation snapshot", path: "/tmp/internal-snapshot.diff", kind: "diff" } },
+    });
+    tracker.finish(status, "529 overloaded token=fixture-secret");
+
+    const json = JSON.stringify(renderFeishuFinalCard(tracker.snapshot, tracker.snapshot.latestText));
+    expect(json).toContain(status);
+    expect(json).toContain("529 overloaded");
+    expect(json).toContain("[redacted]");
+    expect(json).not.toContain("collapsible_panel");
+    expect(json).not.toContain("Snapshot 1/2");
+    expect(json).not.toContain("+first");
+    expect(json).not.toContain("Internal implementation snapshot");
+    expect(json).not.toContain("internal-snapshot.diff");
+  });
+
+  it("escapes Markdown and HTML-sensitive filenames in the diff summary", () => {
+    const tracker = new TurnSnapshotTracker("s");
+    tracker.consume({
+      kind: "diff_summary", sessionId: "s", timestamp, title: "Changes", body: "", needsAttention: false,
+      metadata: { diff: extractDiffSummary("diff --git a/unsafe`[<name>.md b/unsafe`[<name>.md\n@@ -1 +1 @@\n-old\n+new") },
+    });
+    const json = JSON.stringify(renderFeishuFinalCard(tracker.snapshot, "done"));
+    expect(json).toContain("unsafe\\\\`\\\\[&lt;name&gt;.md");
+    expect(json).not.toContain("unsafe`[<name>.md");
+  });
+
+  it("escapes Markdown-sensitive diff commands", () => {
+    const tracker = new TurnSnapshotTracker("s");
+    tracker.consume({
+      kind: "diff_summary", sessionId: "s", timestamp,
+      title: "Changes", body: "", needsAttention: false,
+      metadata: { diff: extractDiffSummary("diff --git a/file b/file\n@@ -1 +1 @@\n-old\n+new", "git diff --name-only `unsafe` [literal]") },
+    });
+    const json = JSON.stringify(renderFeishuFinalCard(tracker.snapshot, "done"));
+    expect(json).toContain("git diff --name-only \\\\`unsafe\\\\` \\\\[literal\\\\]");
+    expect(json).not.toContain("git diff --name-only `unsafe` [literal]");
+  });
+  it("adds safe basic syntax colors to diff lines", () => {
+    const tracker = new TurnSnapshotTracker("s");
+    tracker.consume({
+      kind: "diff_summary", sessionId: "s", timestamp,
+      title: "Changes", body: "", needsAttention: false,
+      metadata: { diff: extractDiffSummary("diff --git a/file b/file\nindex 1..2 100644\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old <tag>\n+new & value") },
+    });
+    const card = renderFeishuFinalCard(tracker.snapshot, "done");
+    const json = JSON.stringify(card);
+    expect(json).toContain("<font color='red'>-old &lt;tag&gt;</font>");
+    expect(json).toContain("<font color='green'>+new &amp; value</font>");
+    expect(json).toContain("<font color='blue'>@@ -1 +1 @@</font>");
+    expect(json).toContain("<font color='grey'>--- a/file</font>");
+    expect(json).not.toContain("```diff");
+  });
+
+  it.each([
+    "-text with `backticks` and ```nested fence``` [literal]",
+    "+unclosed fence ``` with [markdown](url) and *stars*",
+    "> quoted text",
+    "# heading text",
+    "1. ordered item",
+    "- unordered item",
+    "| table | cell |",
+  ])("renders Markdown-sensitive diff text as escaped lines: %s", snippet => {
+    const tracker = new TurnSnapshotTracker("s");
+    tracker.consume({ kind: "diff_summary", sessionId: "s", timestamp, title: "Changes", body: "", needsAttention: false,
+      metadata: { diff: extractDiffSummary(`diff --git a/file b/file\n@@ -1 +1 @@\n${snippet}`) } });
+    const json = JSON.stringify(renderFeishuFinalCard(tracker.snapshot, "done"));
+    expect(json).not.toContain("```diff");
+    if (snippet.includes("`")) expect(json).toContain("\\`");
+    if (snippet.includes("[")) expect(json).toContain("\\[");
+    if (snippet.startsWith(">")) expect(json).toContain("&gt;");
+    if (snippet.startsWith("#")) expect(json).toContain("\\#");
+    if (/^\d+\. /.test(snippet)) expect(json).toContain("\\.");
+    if (/^[-+] /.test(snippet)) expect(json).toContain("\\-");
+    if (snippet.includes("|")) expect(json).toContain("\\|");
+  });
+
   it("parses both callback envelopes and rejects malformed actions", () => {
     const actions: IMCallbackAction[] = [{ kind: "stop", sessionId: "s" }, { kind: "approve", sessionId: "s", requestId: "r" }, { kind: "deny", sessionId: "s", requestId: "r" }, { kind: "pick_model", sessionId: "s", model: "m" }, { kind: "reply_option", sessionId: "s", label: "L", value: "v" }, { kind: "import_provider", providerId: "p" }];
     for (const action of actions) {

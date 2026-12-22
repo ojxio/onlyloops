@@ -224,15 +224,21 @@ export async function pollDetachedJob(
 
   let slice = readLogSlice(job.logPath, offset, maxBytes, job.status === "running");
 
-  if (waitMs > 0 && job.status === "running" && slice.bytesRead === 0) {
-    const deadline = Date.now() + waitMs;
+  // A dead child can be observed before its exit listener atomically updates
+  // the job record. Keep --wait open until the lifecycle writer records a code
+  // or signal, otherwise callers can receive a false exited/null result.
+  const awaitingExitRecord = !job.alive && job.exitCode === null && !job.signal;
+  const exitRecordWaitMs = Math.min(waitMs, 2_000);
+  if (waitMs > 0 && ((job.status === "running" && slice.bytesRead === 0) || awaitingExitRecord)) {
+    const deadline = Date.now() + (awaitingExitRecord ? exitRecordWaitMs : waitMs);
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, Math.min(100, Math.max(10, deadline - Date.now()))));
       const refreshed = readDetachedJob(sessionDir, jobId);
       if (!refreshed) break;
       job = refreshed;
       slice = readLogSlice(job.logPath, offset, maxBytes, job.status === "running");
-      if (slice.bytesRead > 0 || job.status !== "running") break;
+      const recordedExit = job.exitCode !== null || Boolean(job.signal);
+      if (recordedExit || (job.status === "running" && job.alive && slice.bytesRead > 0)) break;
     }
   }
 

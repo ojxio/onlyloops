@@ -26,6 +26,14 @@ async function plan({ github, context, core }) {
     if (pr.state !== 'open' || pr.base.ref !== payload.repository.default_branch || !pr.head.repo) return;
     sha = pr.head.sha;
     const fork = pr.head.repo.id !== payload.repository.id;
+    // Keep fork events in the PR concurrency group so a new head cancels an older
+    // run, while execute=false prevents any fork artifact from reaching the runner.
+    if (fork) {
+      for (const [key, value] of Object.entries({ trusted, sha, pr: number, run: false, execute: false })) {
+        core.setOutput(key, String(value));
+      }
+      return;
+    }
     if (manual) {
       const command = /^\/qa(?:\s+([0-9a-f]{40}))?$/.exec(payload.comment.body.trim());
       if (!command || ((fork || command[1]) && command[1] !== sha)) return;
@@ -47,7 +55,7 @@ async function plan({ github, context, core }) {
       if (!run && payload.action !== 'synchronize') return;
     }
   }
-  for (const [key, value] of Object.entries({ trusted, sha, pr: number, run })) core.setOutput(key, String(value));
+  for (const [key, value] of Object.entries({ trusted, sha, pr: number, run, execute: true })) core.setOutput(key, String(value));
 }
 
 // Reconstruct public prose from the trusted driver's finite report vocabulary.

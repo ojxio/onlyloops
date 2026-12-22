@@ -34,25 +34,25 @@ test('path selection includes the smoke dependencies, their tests, build inputs 
     assert.equal((await resolvePlan({ file })).run, 'false', file);
   }
 });
-test('synchronize supersedes an approved fork SHA without authorizing its replacement', async () => {
+test('never authorizes fork artifacts for the self-hosted smoke runner', async () => {
   const head = 'c'.repeat(40);
-  assert.equal((await resolvePlan({ fork: true, body: `/qa ${sha}` })).run, 'true');
-  assert.deepEqual(await resolvePlan({ fork: true, head, file: 'src/core/kernel.ts' }), { run: 'false', pr: '7', trusted, sha: head });
-  assert.deepEqual(await resolvePlan({ fork: true, head, body: `/qa ${sha}` }), {});
+  assert.deepEqual(await resolvePlan({ fork: true, body: `/qa ${sha}` }), { trusted, sha, pr: '7', run: 'false', execute: 'false' });
+  assert.deepEqual(await resolvePlan({ fork: true, head, file: 'src/core/kernel.ts' }), { trusted, sha: head, pr: '7', run: 'false', execute: 'false' });
+  assert.deepEqual(await resolvePlan({ fork: true, head, body: `/qa ${head}` }), { trusted, sha: head, pr: '7', run: 'false', execute: 'false' });
   assert.deepEqual(await resolvePlan({ head, eventSha: sha }), {});
 });
-test('fork authorization requires write access and an exact current SHA', async () => {
-  assert.equal((await resolvePlan({ fork: true, file: 'src/core/kernel.ts' })).run, 'false');
-  for (const body of ['/qa', `/qa ${trusted}`, `/qa ${sha} extra`]) assert.deepEqual(await resolvePlan({ fork: true, body }), {});
-  assert.deepEqual(await resolvePlan({ fork: true, body: `/qa ${sha}`, permission: 'read' }), {});
-  const expected = { run: 'true', pr: '7', trusted, sha };
-  assert.deepEqual(await resolvePlan({ fork: true, body: `/qa ${sha}` }), expected);
+test('same-repository authorization requires an exact current SHA', async () => {
+  assert.equal((await resolvePlan({ file: 'src/core/kernel.ts' })).run, 'true');
+  for (const body of [`/qa ${trusted}`, `/qa ${sha} extra`]) assert.deepEqual(await resolvePlan({ body }), {});
+  assert.deepEqual(await resolvePlan({ body: `/qa ${sha}`, permission: 'read' }), {});
+  const expected = { run: 'true', execute: 'true', pr: '7', trusted, sha };
+  assert.deepEqual(await resolvePlan({ body: `/qa ${sha}` }), expected);
   assert.deepEqual(await resolvePlan({ body: '/qa' }), expected);
 });
 test('daily run uses the default branch snapshot', async () => {
   const outputs = {};
   await plan({ context: { eventName: 'schedule', sha: trusted }, core: { setOutput(k, v) { outputs[k] = v; } } });
-  assert.deepEqual(outputs, { run: 'true', pr: '', trusted, sha: trusted });
+  assert.deepEqual(outputs, { run: 'true', execute: 'true', pr: '', trusted, sha: trusted });
 });
 test('publishes observations and failed steps once per PR, with independent per-SHA states', async () => {
   const plain = 'Plain message: Exactly one final card from the QA bot echoed the fresh marker.';

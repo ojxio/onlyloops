@@ -2,7 +2,7 @@
 
 Contributors use the PR status, its workflow link and the bot's single updated comment. They do not need a Feishu account or access to the QA room. Offline `onlyloops-gate` still runs for every PR.
 
-When enabled, relevant same-repository changes run automatically; see `scripts/ci/feishu-qa.cjs` for the path list. A collaborator with write access can comment `/qa` to cover indirect changes or retry an infrastructure failure. Forks run offline CI by default; review the candidate, then comment `/qa <full-head-sha>` to approve that revision. Approval does not carry to another commit. One runner serializes access to the room. Superseded runs for the same PR are cancelled, and the daily check exercises the default branch.
+When enabled, relevant same-repository changes run automatically; see `scripts/ci/feishu-qa.cjs` for the path list. A collaborator with write access can comment `/qa` to cover indirect changes or retry an infrastructure failure. Forks run offline CI only. The smoke workflow never loads fork JavaScript on the self-hosted runner, even after a maintainer comment, because the runner boundary cannot trust an imported fork bundle. Approval does not carry to another commit. One runner serializes access to the room. Superseded runs for the same PR are cancelled, and the daily check exercises the default branch.
 
 The consumer build runs on GitHub. The QA host loads the candidate's compiled library and wires its real Feishu event source, bridge and messenger to a deterministic model fixture. The driver uses a dedicated test account. It waits for the subscriptions and observes the following through real messages:
 

@@ -22,8 +22,8 @@ export interface FeishuChatProfileOptions {
 const FEISHU_CARD_FORMAT_HINT = [
   "Feishu card output format:",
   "- Final answer only: start line 1 with `**short title**` (<= 16 chars, matching the user's language).",
-  "- Put decision options on their own line as `选项：A | B` (or `Options: A | B`, up to 4 short labels).",
-  "- Fold long details in `<details><summary>Summary</summary>...</details>`.",
+  "- Only when the user must choose among concrete alternatives, put decision options on their own line as `选项：A | B` (or `Options: A | B`, up to 4 short labels). Pure reports, answers, and confirmations need no options.",
+  "- Only fold details in `<details><summary>Summary</summary>...</details>` when they are long enough to affect readability. Keep short lists expanded.",
   "- Final answer only: optional last line `提醒：<note>` (or `Reminder: <note>`, <= 30 chars) for mobile preview.",
 ].join("\n");
 

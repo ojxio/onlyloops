@@ -28,7 +28,6 @@ import { FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, ty
 import { FeishuAnchorStore, addBounded, isFeishuAddressedElsewhere, type FeishuInboundMention } from "./feishu-anchors.js";
 import { FeishuInbox, isElsewhere, type AdmittedMessage, type FeishuMessage } from "./feishu-inbox.js";
 import { FeishuWiringController, type FeishuWiringOptions } from "./feishu-wiring-controller.js";
-
 export {
   FeishuOpenApiClient,
   isFeishuAddressedElsewhere,
@@ -574,7 +573,7 @@ export class FeishuSessionBridge {
     let approvalCardId: string | undefined;
     let writes = Promise.resolve();
     let unsubscribe: (() => void) | undefined, unsubscribeGate: (() => void) | undefined;
-    let reactionSettled = false;
+    let reactionSettled = false, terminalDelivered = false;
     const canCot = this.cotEnabled(s);
     let cot: FeishuNativeCotSession | undefined;
     const refreshApproval = () => {
@@ -690,12 +689,46 @@ export class FeishuSessionBridge {
         this.reactions?.withdraw(reactionMessageId);
         reactionSettled = true;
       }
-      if (cot) await cot.finish(outcome);
-      const mentions = await this.directory.forCard(s.chatId, this.options);
-      const card = renderFeishuFinalCard(tracker.snapshot, answer, { mentions });
-      const outId = await this.send(s, card, anchor, threadId);
-      this.recordBotMessage(s, outId);
-      await this.reactions?.flush();
+      const reportTerminalError = (error: unknown) => {
+        try { this.options.onError?.(error); } catch { /* reporting must not block terminal recovery */ }
+      };
+      const sendTerminalFallback = async () => {
+        if (terminalDelivered) return;
+        const fallbackSnapshot = tracker.snapshot;
+        fallbackSnapshot.diffs = [];
+        fallbackSnapshot.artifacts = [];
+        fallbackSnapshot.latestText = "";
+        const fallback = renderFeishuFinalCard(fallbackSnapshot, "");
+        const fallbackId = await this.send(s, fallback, anchor, threadId);
+        terminalDelivered = true;
+        this.recordBotMessage(s, fallbackId);
+      };
+      try {
+        await cot?.finish(outcome);
+      } catch (error) {
+        reportTerminalError(error);
+      }
+      try {
+        await this.reactions?.flush();
+        const mentions = await this.directory.forCard(s.chatId, this.options);
+        const card = renderFeishuFinalCard(tracker.snapshot, answer, { mentions });
+        const outId = await this.send(s, card, anchor, threadId);
+        terminalDelivered = true;
+        this.recordBotMessage(s, outId);
+        await this.reactions?.flush();
+      } catch (error) {
+        reportTerminalError(error);
+        try {
+          await sendTerminalFallback();
+        } catch (fallbackError) {
+          reportTerminalError(fallbackError);
+          throw fallbackError;
+        }
+        // Keep the original delivery error observable after recovery. The queue
+        // can continue draining independently, but callers still need the
+        // failure that caused this turn to degrade to a fallback card.
+        throw error;
+      }
     } finally {
       unsubscribe?.();
       unsubscribeGate?.();
