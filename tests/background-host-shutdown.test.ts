@@ -17,7 +17,7 @@ it.concurrent.each(cases)("persists the automatic job outcome after %s end_turn 
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ol-host-close-"));
   const sessions = path.join(cwd, "sessions");
   const marker = path.join(cwd, "marker");
-  const args = { command: "echo ready; (sleep 14; echo late >marker; echo done) & wait", description: "Run slow job" };
+  const args = { command: "echo ready; (sleep 14; echo late >marker; echo done) & wait", description: "Run slow job", yield_s: 1 };
   let calls = 0;
   const model = http.createServer((req, res) => {
     req.resume();

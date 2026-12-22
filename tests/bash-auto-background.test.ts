@@ -28,11 +28,17 @@ const provider: ProviderConfig = {
 };
 
 describe("automatic Bash background jobs", () => {
-  it("omits timeout_s from the bash tool schema", () => {
+  it("omits timeout_s from the bash tool schema and defaults automatic backgrounding to 60s", async () => {
     const [tool] = buildBashToolSpecs({ workdir: "/tmp/work" });
-    const props = (tool?.parameters as { properties: Record<string, unknown> }).properties;
+    const props = (tool?.parameters as { properties: Record<string, { description?: string }> }).properties;
     expect(props).toHaveProperty("yield_s");
+    expect(props.yield_s?.description).toContain("default 60");
     expect(props).not.toHaveProperty("timeout_s");
+    const req = request("true");
+    const decision = await createDetachedJobsModule().beforeBash?.(req, {
+      sessionId: "test", sessionDir: req.cwd, transcriptPath: "", cwd: req.cwd, turn: 1,
+    });
+    expect(decision?.request?.foregroundMs).toBe(60_000);
   });
 
   it("keeps short commands synchronous without creating a job", async () => {
