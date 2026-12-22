@@ -191,7 +191,21 @@ export class TurnSnapshotTracker {
         } else if (m.status === "done" || m.status === "error") step.status = m.status;
         break;
       }
-      case "diff_summary": if (m.diff) s.diffs = [...s.diffs, structuredClone(m.diff as IMDiffSummary)].slice(-6); break;
+      case "diff_summary": {
+        if (m.diff) {
+          const diff = structuredClone(m.diff as IMDiffSummary);
+          const duplicate = s.diffs.some(existing =>
+            existing.command === diff.command &&
+            existing.insertions === diff.insertions &&
+            existing.deletions === diff.deletions &&
+            existing.snippet === diff.snippet &&
+            existing.files.length === diff.files.length &&
+            existing.files.every((file, index) => file === diff.files[index]),
+          );
+          if (!duplicate) s.diffs = [...s.diffs, diff].slice(-6);
+        }
+        break;
+      }
       case "artifact": if (m.artifact) s.artifacts = [...s.artifacts, structuredClone(m.artifact as IMArtifactRef)].slice(-8); break;
       case "approval_required": if (m.approval) this.setApproval(m.approval as IMPendingApproval); break;
       case "final": this.finish("done", event.body, event.timestamp); break;

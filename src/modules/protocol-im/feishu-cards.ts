@@ -280,9 +280,44 @@ function addApproval(b: CardBuilder, a: IMPendingApproval) {
     ],
   });
 }
-function addDiff(b: CardBuilder, diff: IMDiffSummary) {
-  const title = `**Diff**  <font color='grey'>+${diff.insertions} −${diff.deletions}</font>`;
-  b.add(4, panel(title, `${clip(diff.files.slice(0, 20).join(", "), 500)}\n\n\`\`\`diff\n${clip(diff.snippet, 2500)}\n\`\`\``));
+function escapeDiffLine(line: string): string {
+  // Diff snippets are arbitrary tool output. Escape Markdown delimiters before
+  // adding Feishu's markup so backticks and fence-like text stay plain text.
+  return line
+    .replace(/[\\`*_~\[\]()#|]/g, "\\$&")
+    .replace(/^(\s*)(\d+)\.(\s)/, "$1$2\\.$3")
+    .replace(/^(\s*)([-+])(\s)/, "$1\\$2$3")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function colorDiffLine(line: string): string {
+  const escaped = escapeDiffLine(line);
+  let color: "green" | "red" | "blue" | "grey" | undefined;
+  if (line.startsWith("+") && !line.startsWith("+++")) color = "green";
+  else if (line.startsWith("-") && !line.startsWith("---")) color = "red";
+  else if (line.startsWith("@@")) color = "blue";
+  else if (line.startsWith("diff ") || line.startsWith("index ") || line.startsWith("---") || line.startsWith("+++") || line.startsWith("\\")) color = "grey";
+  return color ? `<font color='${color}'>${escaped}</font>` : escaped;
+}
+
+function highlightDiff(snippet: string): string {
+  return clip(snippet, 2500).split("\n").map(colorDiffLine).join("\n");
+}
+
+function addDiffs(b: CardBuilder, diffs: IMDiffSummary[]) {
+  const totals = diffs.reduce((result, diff) => ({
+    insertions: result.insertions + diff.insertions,
+    deletions: result.deletions + diff.deletions,
+  }), { insertions: 0, deletions: 0 });
+  const title = `**Diffs**  <font color='grey'>${diffs.length} snapshots · +${totals.insertions} −${totals.deletions}</font>`;
+  const content = diffs.map((diff, index) => [
+    `**Snapshot ${index + 1}/${diffs.length}**${diff.command ? ` · ${escapeDiffLine(oneLine(diff.command, 180))}` : ""}`,
+    clip(diff.files.slice(0, 20).map(escapeDiffLine).join(", "), 500),
+    highlightDiff(diff.snippet),
+  ].join("\n\n")).join("\n\n");
+  b.add(1, panel(title, content));
 }
 
 export function renderFeishuNoticeCard(text: string, opts?: { title?: string; color?: string }): FeishuCard {
@@ -430,7 +465,7 @@ export function renderFeishuFinalCard(
       })),
     });
   }
-  for (const diff of s.diffs.slice(-6)) addDiff(b, diff);
+  if (s.diffs.length) addDiffs(b, s.diffs.slice(-6));
   if (s.artifacts.length) {
     b.add(1, panel(`**Artifacts**  <font color='grey'>${s.artifacts.slice(-8).length}</font>`, s.artifacts.slice(-8).map(a => `${clip(a.label, 100)} · \`${clip(a.path, 400)}\``).join("\n"), "notation"));
   }
