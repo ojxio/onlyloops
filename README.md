@@ -120,7 +120,7 @@ To reuse an already signed-in gateway, type `gateway` at the access prompt when 
 **From a GitHub Release:**
 
 ```bash
-tag=v0.2.2
+tag=v0.2.3
 archive="onlyloops-${tag#v}.tgz"
 gh release download "$tag" --repo onlyloops/onlyloops --pattern "$archive"
 npm install -g "./$archive"
