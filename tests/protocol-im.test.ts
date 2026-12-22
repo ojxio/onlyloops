@@ -110,6 +110,30 @@ describe("Feishu cards", () => {
     expect(json).toContain("+second");
   });
 
+  it.each(["failed", "aborted"] as const)("omits diff and artifact panels for %s terminal cards", status => {
+    const tracker = new TurnSnapshotTracker("s");
+    const first = extractDiffSummary(`${diff}\n+first`, "git diff first")!;
+    const second = extractDiffSummary(`${diff}\n+second`, "git diff second")!;
+    for (const item of [first, second]) {
+      tracker.consume({ kind: "diff_summary", sessionId: "s", timestamp, title: "Changes", body: "", needsAttention: false, metadata: { diff: item } });
+    }
+    tracker.consume({
+      kind: "artifact", sessionId: "s", timestamp, title: "Output", body: "", needsAttention: false,
+      metadata: { artifact: { label: "Internal implementation snapshot", path: "/tmp/internal-snapshot.diff", kind: "diff" } },
+    });
+    tracker.finish(status, "529 overloaded token=fixture-secret");
+
+    const json = JSON.stringify(renderFeishuFinalCard(tracker.snapshot, tracker.snapshot.latestText));
+    expect(json).toContain(status);
+    expect(json).toContain("529 overloaded");
+    expect(json).toContain("[redacted]");
+    expect(json).not.toContain("collapsible_panel");
+    expect(json).not.toContain("Snapshot 1/2");
+    expect(json).not.toContain("+first");
+    expect(json).not.toContain("Internal implementation snapshot");
+    expect(json).not.toContain("internal-snapshot.diff");
+  });
+
   it("escapes Markdown and HTML-sensitive filenames in the diff summary", () => {
     const tracker = new TurnSnapshotTracker("s");
     tracker.consume({

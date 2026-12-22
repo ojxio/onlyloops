@@ -302,8 +302,8 @@ function colorDiffLine(line: string): string {
   return color ? `<font color='${color}'>${escaped}</font>` : escaped;
 }
 
-function highlightDiff(snippet: string): string {
-  return clip(snippet, 2500).split("\n").map(colorDiffLine).join("\n");
+function highlightDiff(snippet: string, limit = 2500): string {
+  return clip(snippet, limit).split("\n").map(colorDiffLine).join("\n");
 }
 
 function addDiffs(b: CardBuilder, diffs: IMDiffSummary[]) {
@@ -312,12 +312,16 @@ function addDiffs(b: CardBuilder, diffs: IMDiffSummary[]) {
     deletions: result.deletions + diff.deletions,
   }), { insertions: 0, deletions: 0 });
   const title = `**Diffs**  <font color='grey'>${diffs.length} snapshots · +${totals.insertions} −${totals.deletions}</font>`;
+  // Keep the aggregate panel bounded so it cannot consume the answer budget.
+  // CardBuilder may drop this low-priority section, but a bounded payload also
+  // keeps it useful when several snapshots are retained.
+  const snippetLimit = Math.max(80, Math.floor(1800 / diffs.length));
   const content = diffs.map((diff, index) => [
     `**Snapshot ${index + 1}/${diffs.length}**${diff.command ? ` · ${escapeDiffLine(oneLine(diff.command, 180))}` : ""}`,
-    clip(diff.files.slice(0, 20).map(escapeDiffLine).join(", "), 500),
-    highlightDiff(diff.snippet),
+    escapeDiffLine(clip(diff.files.slice(0, 20).join(", "), 500)),
+    highlightDiff(diff.snippet, snippetLimit),
   ].join("\n\n")).join("\n\n");
-  b.add(1, panel(title, content));
+  b.add(4, panel(title, content));
 }
 
 export function renderFeishuNoticeCard(text: string, opts?: { title?: string; color?: string }): FeishuCard {
@@ -465,8 +469,9 @@ export function renderFeishuFinalCard(
       })),
     });
   }
-  if (s.diffs.length) addDiffs(b, s.diffs.slice(-6));
-  if (s.artifacts.length) {
+  const includeTerminalDetails = s.status !== "failed" && s.status !== "aborted";
+  if (includeTerminalDetails && s.diffs.length) addDiffs(b, s.diffs.slice(-6));
+  if (includeTerminalDetails && s.artifacts.length) {
     b.add(1, panel(`**Artifacts**  <font color='grey'>${s.artifacts.slice(-8).length}</font>`, s.artifacts.slice(-8).map(a => `${clip(a.label, 100)} · \`${clip(a.path, 400)}\``).join("\n"), "notation"));
   }
   const footer = [
