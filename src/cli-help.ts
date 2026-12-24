@@ -66,7 +66,7 @@ const options = `Options:
       --cwd <dir>                   Working directory (default: process.cwd())
       --mcp-config <path>           Path to MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
       --mcp-oauth-tokens <path>     Path to MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
-      --json                        Stream kernel events for tasks or structured output for commands
+      --json                        Emit lifecycle kernel events for tasks (excluding *_delta) or structured output for commands
       --feishu-json                 Emit one final Feishu Schema 2.0 card for a headless run
       --im-json                     Emit chat-bridge formatted JSON events on stdout
 

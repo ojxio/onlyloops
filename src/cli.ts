@@ -504,7 +504,9 @@ async function main(): Promise<void> {
       kernel.subscribe((ev) => {
         if (tracker) return;
         if (jsonMode) {
-          console.log(JSON.stringify(ev));
+          if (ev.type !== "text_delta" && ev.type !== "reasoning_delta" && ev.type !== "tool_delta") {
+            console.log(JSON.stringify(ev));
+          }
           return;
         }
         if (imJsonMode) return;
