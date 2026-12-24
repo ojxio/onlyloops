@@ -424,14 +424,28 @@ export function getSearchStatus(sessionsRoot: string): SearchStatus {
   if (!sqlite) {
     return { db_path: dbPath, exists: Boolean(stat?.isFile()), backend: "jsonl-fallback", sessions: listSessionDiskStates(root).length, entries: 0, active_entries: 0, db_bytes: stat?.size ?? 0 };
   }
-  const backend: SearchBackend = canWriteSqlitePath(dbPath) ? "sqlite-fts5" : "sqlite-fts5-readonly";
-  if (!stat?.isFile()) return { db_path: dbPath, exists: false, backend, sessions: 0, entries: 0, active_entries: 0, db_bytes: 0 };
-  const db = openSqliteDb(sqlite, dbPath, true);
+  const writable = canWriteSqlitePath(dbPath);
+  if (!stat?.isFile()) {
+    return {
+      db_path: dbPath,
+      exists: false,
+      backend: writable ? "sqlite-fts5" : "jsonl-fallback",
+      sessions: writable ? 0 : listSessionDiskStates(root).length,
+      entries: 0,
+      active_entries: 0,
+      db_bytes: 0,
+    };
+  }
+  const backend: SearchBackend = writable ? "sqlite-fts5" : "sqlite-fts5-readonly";
+  let db: SqliteDatabase | undefined;
   try {
+    db = openSqliteDb(sqlite, dbPath, true);
     const version = (db.prepare("SELECT value FROM meta WHERE key = ?").get("schema_version") as { value?: string } | undefined)?.value;
     const sessions = Number((db.prepare("SELECT COUNT(*) AS c FROM sessions").get() as { c?: number })?.c ?? 0);
     const entries = Number((db.prepare("SELECT COUNT(*) AS c FROM entries").get() as { c?: number })?.c ?? 0);
     const activeEntries = Number((db.prepare("SELECT COUNT(*) AS c FROM entries WHERE is_active = 1").get() as { c?: number })?.c ?? 0);
     return { db_path: dbPath, exists: true, backend, schema_version: version ?? SEARCH_SCHEMA_VERSION, sessions, entries, active_entries: activeEntries, db_bytes: stat.size };
-  } finally { db.close(); }
+  } catch {
+    return { db_path: dbPath, exists: true, backend: "jsonl-fallback", sessions: listSessionDiskStates(root).length, entries: 0, active_entries: 0, db_bytes: stat.size };
+  } finally { try { db?.close(); } catch { /* ignore */ } }
 }

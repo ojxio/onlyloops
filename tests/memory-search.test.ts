@@ -53,7 +53,8 @@ describe("memory-search fts-core helpers", () => {
 
   it("compiles OR branches, regex cleanup, single-level groups, CJK phrases, and relaxed fallback", () => {
     expect(buildSearchQuery("记忆")?.ftsQuery).toBe('"记 忆"');
-    expect(buildSearchQuery("ol-trace-v1")?.ftsQuery).toBe('"ol-trace-v1"');
+    expect(buildSearchQuery("ol-trace-v1")?.ftsQuery).toBe('"ol trace v1"');
+    expect(buildSearchQuery("--contract")?.ftsQuery).toBe('"contract"');
 
     const andQuery = buildSearchQuery("SSE stream idle");
     expect(andQuery?.ftsQuery).toBe('"SSE" "stream" "idle"');
@@ -122,7 +123,7 @@ describe("memory-search indexing and retrieval", () => {
     s1.append("tool_call", {
       callId: "c1",
       name: "bash",
-      command: "echo unique_cmd_marker",
+      command: "node scripts/check-ai-coding-guard.mjs --contract unique_cmd_marker",
       arguments: JSON.stringify({ command: "echo duplicated_arg_only_marker" }),
     });
     s1.append("tool_result", {
@@ -156,6 +157,9 @@ describe("memory-search indexing and retrieval", () => {
 
     // Identifier, label, regex-expanded OR, command-only dedup, head/tail truncation
     expect(searchSessions(root, { query: "ol-trace-v1" }).items[0]?.session_id).toBe("s1");
+    expect(searchSessions(root, { query: "--contract" }).items[0]?.top_match.type).toBe("tool_call");
+    expect(searchSessions(root, { query: "contract" }).items[0]?.top_match.type).toBe("tool_call");
+    expect(searchSessions(root, { query: "ol-other-v1" }).items).toHaveLength(0);
     expect(searchSessions(root, { query: "milestone_label_tag" }).items[0]?.top_match.type).toBe("label");
     expect(searchSessions(root, { query: "head_ok.*(xyz|tail_boom_error_code_42)" }).items[0]?.top_match.type).toBe("tool_result");
     expect(searchSessions(root, { query: "missing.*(xyz|tail_boom_error_code_42)" }).items).toHaveLength(0);
@@ -342,5 +346,12 @@ describe("memory-search indexing and retrieval", () => {
     const ro = searchSessions(root, { query: "fallback_needle_alpha", readOnly: true });
     expect(ro.backend).toBe("sqlite-fts5-readonly");
     expect(ro.items.map((item) => item.session_id)).toEqual(["real"]);
+
+    // Corrupt search.db must degrade gracefully in getSearchStatus instead of throwing
+    fs.writeFileSync(resolveSearchDbPath(root), "not a sqlite database");
+    const corruptStatus = getSearchStatus(root);
+    expect(corruptStatus.exists).toBe(true);
+    expect(corruptStatus.backend).toBe("jsonl-fallback");
+    expect(corruptStatus.sessions).toBe(1);
   });
 });

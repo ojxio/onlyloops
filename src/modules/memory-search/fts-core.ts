@@ -213,6 +213,12 @@ function tokenizeBranch(rawBranch: string): { ftsTokens: string[]; plainTerms: s
         HAN_RUN_RE.lastIndex = 0;
         ftsTokens.push(`"${Array.from(piece).join(" ")}"`);
         plainTerms.push(piece.toLowerCase());
+      } else if (piece.includes("-")) {
+        const sub = piece.split(/-+/).filter(Boolean).join(" ");
+        if (sub) {
+          ftsTokens.push(`"${sub}"`);
+          plainTerms.push(piece.toLowerCase());
+        }
       } else {
         ftsTokens.push(`"${piece}"`);
         plainTerms.push(piece.toLowerCase());
