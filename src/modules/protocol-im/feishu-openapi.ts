@@ -1,13 +1,16 @@
 import { historyParams, parseHistoryPage } from "./feishu-history-api.js";
-import { parseFeishuInboundEvent, type ParsedFeishuInboundEvent } from "./peer-message.js";
-import type { PeerInboundMessage } from "../peer-exchange/index.js";
+import { parseFeishuInboundEvent, wireText, type ParsedFeishuInboundEvent } from "./peer-message.js";
+import type { PeerInboundMessage, PeerSendRequest } from "../peer-exchange/index.js";
 import type { FeishuCard } from "./feishu-cards.js";
 import type { FeishuCotEvent, FeishuCotHandle } from "./feishu-cot.js";
 
 /** Classify only a structured Feishu API response, never a process exit or diagnostic. */
-export function classifyFeishuError(error: Error, code: unknown): Error & { feishuReason?: "message_recalled" } {
-  if (code === 230027 || code === "230027") return Object.assign(error, { code: 230027 });
-  if (code === 230011) return Object.assign(error, { feishuReason: "message_recalled" as const });
+export function classifyFeishuError(error: Error, code: unknown): Error & { code?: number; feishuReason?: "message_recalled" } {
+  const numeric = typeof code === "number"
+    ? code
+    : typeof code === "string" && /^[1-9]\d*$/.test(code) ? Number(code) : undefined;
+  if (numeric === 230011) return Object.assign(error, { code: 230011, feishuReason: "message_recalled" as const });
+  if (numeric !== undefined && Number.isSafeInteger(numeric) && numeric > 0) return Object.assign(error, { code: numeric });
   return error;
 }
 
@@ -30,6 +33,8 @@ export interface FeishuMessenger {
   sendCard(chatId: string, card: FeishuCard, opts?: { uuid?: string }): Promise<string>;
   patchCard(messageId: string, card: FeishuCard): Promise<void>;
   replyCard(messageId: string, card: FeishuCard, opts?: { uuid?: string; replyInThread?: boolean }): Promise<string>;
+  sendText?(chatId: string, text: string, opts?: Pick<PeerSendRequest, "mentions">): Promise<{ messageId: string }>;
+  replyText?(messageId: string, text: string, opts?: Pick<PeerSendRequest, "mentions" | "replyInThread">): Promise<{ messageId: string }>;
   deleteMessage?(messageId: string): Promise<void>;
   sendEphemeralCard?(chatId: string, openId: string, card: FeishuCard): Promise<string>;
   deleteEphemeralCard?(messageId: string): Promise<void>;
@@ -126,6 +131,26 @@ export class FeishuOpenApiClient implements FeishuMessenger {
   }
   replyCard(messageId: string, card: FeishuCard, opts?: { uuid?: string; replyInThread?: boolean }) {
     return this.post(`/im/v1/messages/${encodeURIComponent(messageId)}/reply`, card, { uuid: opts?.uuid, reply_in_thread: opts?.replyInThread });
+  }
+  async sendText(chatId: string, text: string, opts?: Pick<PeerSendRequest, "mentions">) {
+    const r = await this.request(
+      "/im/v1/messages?receive_id_type=chat_id",
+      "POST",
+      { receive_id: chatId, msg_type: "text", content: wireText(text, opts?.mentions) },
+      await this.accessToken(),
+    );
+    if (!r.data?.message_id) throw new Error("Feishu response missing message_id");
+    return { messageId: r.data.message_id };
+  }
+  async replyText(messageId: string, text: string, opts?: Pick<PeerSendRequest, "mentions" | "replyInThread">) {
+    const r = await this.request(
+      `/im/v1/messages/${encodeURIComponent(messageId)}/reply`,
+      "POST",
+      { msg_type: "text", content: wireText(text, opts?.mentions), reply_in_thread: opts?.replyInThread },
+      await this.accessToken(),
+    );
+    if (!r.data?.message_id) throw new Error("Feishu response missing message_id");
+    return { messageId: r.data.message_id };
   }
   async sendEphemeralCard(chatId: string, openId: string, card: FeishuCard): Promise<string> {
     const r = await this.request(

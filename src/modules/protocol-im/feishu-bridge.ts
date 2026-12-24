@@ -24,6 +24,7 @@ import { FeishuMentionDirectory } from "./feishu-mentions.js";
 import { LarkCliMessenger, type LarkCliEventSource } from "./lark-cli.js";
 import { PersonalSendGate, type PersonalDraftRequest, type PersonalTransport } from "./personal-send.js";
 import { getIMMessages, type IMLocale } from "./i18n.js";
+import { deliverTerminalFallback } from "./feishu-delivery.js";
 import { FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, type FeishuQuotedMessage } from "./feishu-openapi.js";
 import { FeishuAnchorStore, addBounded, isFeishuAddressedElsewhere, type FeishuInboundMention } from "./feishu-anchors.js";
 import { FeishuInbox, isElsewhere, type AdmittedMessage, type FeishuMessage } from "./feishu-inbox.js";
@@ -692,14 +693,13 @@ export class FeishuSessionBridge {
       const reportTerminalError = (error: unknown) => {
         try { this.options.onError?.(error); } catch { /* reporting must not block terminal recovery */ }
       };
-      const sendTerminalFallback = async () => {
+      const sendTerminalFallback = async (deliveryError: unknown) => {
         if (terminalDelivered) return;
-        const fallbackSnapshot = tracker.snapshot;
-        fallbackSnapshot.diffs = [];
-        fallbackSnapshot.artifacts = [];
-        fallbackSnapshot.latestText = "";
-        const fallback = renderFeishuFinalCard(fallbackSnapshot, "");
-        const fallbackId = await this.send(s, fallback, anchor, threadId);
+        const fallbackId = await deliverTerminalFallback({
+          messenger, chatId: s.chatId, anchor, threadId, replyInThread: this.options.replyInThread,
+          snapshot: tracker.snapshot, outcome, answer, error: deliveryError,
+          sendCard: card => this.send(s, card, anchor, threadId), onError: reportTerminalError,
+        });
         terminalDelivered = true;
         this.recordBotMessage(s, fallbackId);
       };
@@ -719,7 +719,7 @@ export class FeishuSessionBridge {
       } catch (error) {
         reportTerminalError(error);
         try {
-          await sendTerminalFallback();
+          await sendTerminalFallback(error);
         } catch (fallbackError) {
           reportTerminalError(fallbackError);
           throw fallbackError;
