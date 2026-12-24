@@ -472,7 +472,7 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
           extraEnv: { ONLYLOOPS_FEISHU_HISTORY_COMMAND: FEISHU_HISTORY_COMMAND },
         } : {}),
         cwd: path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd()), model: binding?.model ?? model,
-        sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),
+        sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate), memorySearch: false,
       }).kernel;
     },
   });

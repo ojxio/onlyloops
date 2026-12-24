@@ -14,6 +14,7 @@ import {
   type McpServerConfig,
 } from "./modules/mcp-bridge/index.js";
 import { createMeterXRayModule } from "./modules/meter-xray/index.js";
+import { createMemorySearchModule } from "./modules/memory-search/index.js";
 import { createSandboxGuardModule, type CommandGuardian, type SandboxMode } from "./modules/sandbox-guard/index.js";
 import { createTreeSessionModule } from "./modules/tree-session/index.js";
 import {
@@ -51,6 +52,10 @@ export interface AssembleKernelParams {
   loadProjectInstructions?: boolean;
   /** Optional host-supplied instructions appended to the static per-session system prompt. */
   appendSystemPrompt?: string;
+  /** Session store root scanned (read-only) to decide whether to inject the memory-search hint. */
+  memorySearchSessionsRoot?: string;
+  /** Enable or disable the conditional memory-search prompt fragment (disabled in IM/Feishu hosts). */
+  memorySearch?: boolean;
 }
 
 export interface AssembledKernel {
@@ -81,6 +86,11 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const meterMod = createMeterXRayModule({
     sessionDir: params.sessionDir,
     contextWindow: params.contextWindow,
+  });
+  const memorySearchMod = createMemorySearchModule({
+    sessionsRoot: params.memorySearchSessionsRoot,
+    currentSessionDir: params.sessionDir,
+    enabled: params.memorySearch,
   });
   const userInstructionsMod = createUserInstructionsModule({
     onlyloopsHome: params.onlyloopsHome,
@@ -123,6 +133,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
       meterMod,
       userInstructionsMod,
       ...(hostSystemPromptMod ? [hostSystemPromptMod] : []),
+      memorySearchMod,
       ...(params.extraModules ?? []),
     ],
   });
