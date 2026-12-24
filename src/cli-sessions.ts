@@ -51,15 +51,26 @@ export function sessionsCommand(root: string, args: ParsedArgs): void {
     flags.full && "--full", flags.json && "--json", `--limit ${limit}`, `--cursor ${nextCursor}`].filter(Boolean).join(" ");
   if (flags.json) {
     const search = `rg -li --max-depth 2 -g session.jsonl -- '<text>' ${quote(root)}`;
+    const files = { session: "<session_id>/session.jsonl", transcript: "<session_id>/transcript.json" };
     const items = flags.full ? page : page.map(s => ({
-      session_id: s.sessionId, name: s.name, cwd: s.cwd ?? null, updated_at: s.updatedAt,
-      entries: s.entries, preview: s.firstPrompt ?? "",
-      session_file: path.join(s.sessionId, "session.jsonl"), transcript_file: path.join(s.sessionId, "transcript.json"),
+      session_id: s.sessionId,
+      ...(s.name ? { name: s.name } : {}),
+      ...(s.cwd ? { cwd: s.cwd } : {}),
+      updated_at: s.updatedAt,
+      entries: s.entries,
+      ...(s.firstPrompt ? { preview: s.firstPrompt } : {}),
     }));
     emitResult("onlyloops sessions", {
       code: flags.full ? "sessions_full" : "sessions_listed",
-      data: { sessions_dir: root, files_relative_to: "sessions_dir", total: sessions.length, items, next_cursor: nextCursor, search },
-      next: nextCursor ? [next, search] : [search],
+      data: {
+        sessions_dir: root,
+        ...(flags.full ? {} : { files_relative_to: "sessions_dir", files }),
+        total: sessions.length,
+        items,
+        next_cursor: nextCursor,
+        search,
+      },
+      next: nextCursor ? [next] : [],
     });
     return;
   }

@@ -297,6 +297,32 @@ export class SessionTree {
   }
 }
 
+function unwrapPromptPreview(raw: string): string {
+  if (!raw.startsWith("{")) return raw;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
+    const envelope = parsed as Record<string, unknown>;
+    if (envelope.source !== "Feishu") return raw;
+    for (const key of ["operator_instruction", "peer_message", "quote"] as const) {
+      const part = envelope[key];
+      if (part && typeof part === "object" && !Array.isArray(part)) {
+        const text = (part as { text?: unknown }).text;
+        if (typeof text === "string" && text.trim()) return text.trim();
+      }
+    }
+    for (const key of ["operator_instruction", "peer_message", "quote"] as const) {
+      const part = envelope[key];
+      if (part && typeof part === "object" && !Array.isArray(part)) {
+        const kind = (part as { msg_type?: unknown }).msg_type;
+        if (typeof kind === "string" && kind.trim()) return `[${kind.trim()}]`;
+      }
+    }
+    return "";
+  } catch { /* keep non-JSON prompts starting with '{' verbatim */ }
+  return raw;
+}
+
 function readSessionSummary(sessionDir: string, sessionId: string, compact: boolean): SavedSessionInfo | undefined {
   let stat: fs.Stats;
   try {
@@ -331,7 +357,7 @@ function readSessionSummary(sessionDir: string, sessionId: string, compact: bool
   const lastMs = lastTs ? Date.parse(lastTs) : NaN;
   let firstPrompt = tree.getFirstUserMessage();
   if (compact && firstPrompt) {
-    firstPrompt = Array.from(firstPrompt.replace(/\s+/gu, " ").slice(0, 240)).slice(0, 120).join("");
+    firstPrompt = Array.from(unwrapPromptPreview(firstPrompt).replace(/\s+/gu, " ").trim().slice(0, 240)).slice(0, 120).join("");
   }
   const updatedAtMs = Number.isFinite(lastMs) ? Math.max(mtimeMs, lastMs) : mtimeMs;
   return {
