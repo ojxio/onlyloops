@@ -1,0 +1,82 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { SessionTree } from "../src/modules/tree-session/index.js";
+
+const CLI = path.resolve(process.cwd(), "dist/cli.js");
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-search-cli-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function runCli(args: string[], env: NodeJS.ProcessEnv = {}) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+}
+
+describe("onlyloops search CLI", () => {
+  it("runs search, show, reindex, status with clean --json output and zero ExperimentalWarning stderr", () => {
+    const root = makeTempDir();
+    const sDir = path.join(root, "sess_a");
+    fs.mkdirSync(sDir, { recursive: true });
+    const tree = new SessionTree(sDir, "sess_a");
+    tree.append("session_meta", { cwd: "/work/demo", sessionId: "sess_a", name: "demo-session" });
+    tree.append("user_message", { text: "请排查记忆索引问题 cli_unique_needle" });
+    const target = tree.append("assistant_message", { text: "Resolved cli_unique_needle with FTS5." });
+
+    const reindex = runCli(["search", "reindex", "--sessions-dir", root, "--json"]);
+    expect(reindex.status).toBe(0);
+    expect(reindex.stderr).toBe("");
+    const reindexJson = JSON.parse(reindex.stdout.trim());
+    expect(reindexJson.code).toBe("search_reindexed");
+    expect(reindexJson.data.backend).toBe("sqlite-fts5");
+
+    const status = runCli(["search", "status", "--sessions-dir", root, "--json"]);
+    expect(status.status).toBe(0);
+    expect(status.stderr).toBe("");
+    expect(JSON.parse(status.stdout.trim()).data.sessions).toBe(1);
+
+    const search = runCli(["search", "--flat", "记忆", "--sessions-dir", root, "--json"]);
+    expect(search.status).toBe(0);
+    expect(search.stderr).toBe("");
+    const searchJson = JSON.parse(search.stdout.trim());
+    expect(searchJson.code).toBe("search_completed");
+    expect(searchJson.data.relaxed).toBe(false);
+    expect(searchJson.data.total_sessions).toBe(1);
+    expect(searchJson.data.items[0].session_id).toBe("sess_a");
+    expect(searchJson.data.items[0].name).toBe("demo-session");
+    expect(searchJson.data.items[0].top_match.snippet).toContain("cli_unique_needle");
+
+    const show = runCli(["search", "show", "sess_a", "--around", target.id, "-C", "1", "--sessions-dir", root, "--json"]);
+    expect(show.status).toBe(0);
+    expect(show.stderr).toBe("");
+    const showJson = JSON.parse(show.stdout.trim());
+    expect(showJson.code).toBe("search_context");
+    expect(showJson.data.window).toEqual({ before: 1, after: 0 });
+    expect(showJson.data.entries).toHaveLength(2);
+    expect(showJson.data.entries[1].is_active).toBe(true);
+    expect(showJson.data.entries[1].truncated).toBe(false);
+
+    // Rejects unknown task flags cleanly
+    const bad = runCli(["search", "foo", "--model", "x", "--sessions-dir", root]);
+    expect(bad.status).toBe(2);
+
+    // Manifest help includes search
+    const help = runCli(["search", "--help", "--json"]);
+    expect(help.status).toBe(0);
+    const helpJson = JSON.parse(help.stdout.trim());
+    expect(helpJson.data.flags).toContain("--include-abandoned");
+    expect(helpJson.data.flags).toContain("--flat");
+  });
+});

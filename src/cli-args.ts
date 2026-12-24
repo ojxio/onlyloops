@@ -32,6 +32,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
         !/^--(?:limit|cursor|cwd|sessions-dir|full|json|help)(?:=|$)/.test(token)) {
       throw new CliError("usage_error", 2, [{ message: `Unexpected sessions option ${token.split("=")[0]}` }], ["onlyloops sessions --help"]);
     }
+    if (positionals[0] === "search" && token.startsWith("-") && token !== "-h" && token !== "-C" && token !== "--" &&
+        !/^--(?:cwd|type|since|session|scope|include-abandoned|include-current|flat|limit|around|context|full|sessions-dir|json|help)(?:=|$)/.test(token)) {
+      throw new CliError("usage_error", 2, [{ message: `Unexpected search option ${token.split("=")[0]}` }], ["onlyloops search --help"], "onlyloops search");
+    }
     if (token === "--") {
       positionals.push(...argv.slice(i + 1));
       break;
@@ -68,7 +72,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
           }
           flags[key] = next;
           i += 1;
-        } else if (next && !next.startsWith("-") && !["yes", "reuse", "full", "urgent", "no-report-back", "json", "im-json", "feishu-json", "no-net", "no-project-agents", "no-extensions", "allow-project-extensions", "approve", "no-approve", "continue", "schema", "help", "version", "list", "all", "force", "key-stdin", "no-browser", "from-start", "no-advance"].includes(key)) {
+        } else if (next && !next.startsWith("-") && !["yes", "reuse", "full", "flat", "include-abandoned", "include-current", "urgent", "no-report-back", "json", "im-json", "feishu-json", "no-net", "no-project-agents", "no-extensions", "allow-project-extensions", "approve", "no-approve", "continue", "schema", "help", "version", "list", "all", "force", "key-stdin", "no-browser", "from-start", "no-advance"].includes(key)) {
           flags[key] = next;
           i += 1;
         } else {
@@ -98,6 +102,11 @@ export function parseArgs(argv: string[]): ParsedArgs {
       } else {
         flags.resume = true;
       }
+    } else if (token === "-C" && positionals[0] === "search") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) throw new Error("Missing value for -C");
+      flags.context = next;
+      i += 1;
     } else if (token === "-h") {
       flags.help = true;
     } else {
@@ -105,7 +114,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
   }
 
-  const subcommands = new Set(["init", "login", "logout", "models", "doctor", "providers", "mcp", "skill", "trust", "peer", "session", "sessions", "jobs", "tree", "fork", "xray", "acp", "daemon", "run"]);
+  const subcommands = new Set(["init", "login", "logout", "models", "doctor", "providers", "mcp", "skill", "trust", "peer", "session", "sessions", "search", "jobs", "tree", "fork", "xray", "acp", "daemon", "run"]);
   const first = positionals[0];
   if (first && subcommands.has(first)) {
     return { command: first, positionals: positionals.slice(1), flags, images, extensions };
