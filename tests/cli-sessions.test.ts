@@ -161,6 +161,13 @@ it("unwraps Feishu envelopes for compact previews and omits empty optional field
     source: "Feishu", policy, history: [], quote: null,
     peer_message: null, operator_instruction: { sender_type: "user", msg_type: "image", text: "" },
   }), home);
+  write("quote-image", JSON.stringify({
+    source: "Feishu", policy, history: [], quote: { sender_type: "user", msg_type: "image", text: "" },
+    peer_message: null, operator_instruction: null,
+  }), home);
+  write("empty-feishu", JSON.stringify({
+    source: "Feishu", policy, history: [], quote: null, peer_message: null, operator_instruction: null,
+  }), home);
   write("plain-json", JSON.stringify({ key: "value" }), home);
   write("bare", undefined);
 
@@ -171,9 +178,22 @@ it("unwraps Feishu envelopes for compact previews and omits empty optional field
   expect(items.get("peer")?.preview).toBe("Review PR #14");
   expect(items.get("quote-only")?.preview).toBe("Quoted task");
   expect(items.get("image-only")?.preview).toBe("[image]");
+  expect(items.get("quote-image")?.preview).toBe("[image]");
+  expect(items.get("empty-feishu")).not.toHaveProperty("preview");
   expect(items.get("plain-json")?.preview).toBe('{"key":"value"}');
   expect(items.get("bare")).not.toHaveProperty("cwd");
   expect(items.get("bare")).not.toHaveProperty("preview");
+
+  const plain = spawnSync(process.execPath, [path.resolve("dist/cli.js"), "sessions"], {
+    cwd: home, encoding: "utf8", timeout: 5000, env: { ...process.env, HOME: home, ONLYLOOPS_HOME: home },
+  });
+  expect(plain.status, plain.stderr + plain.stdout).toBe(0);
+  const lines = new Map(plain.stdout.replace(/\n$/, "").split("\n").map(line => [line.split(" ")[0]!, line]));
+  expect(lines.get("op")).toMatch(/  Fix sessions$/);
+  expect(lines.get("op")).not.toContain('"source":"Feishu"');
+  expect(lines.get("empty-feishu")).not.toContain('"source":"Feishu"');
+  expect(lines.get("empty-feishu")).toMatch(/  $/);
+  expect(lines.get("bare")).toMatch(/^bare  entries=0  head=-  cwd=-  $/);
 
   const fullItems = new Map<string, Record<string, unknown>>(
     run(["sessions", "--full"]).data.items.map((item: Record<string, unknown>) => [String(item.sessionId), item]),

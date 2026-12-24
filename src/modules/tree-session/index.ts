@@ -311,13 +311,14 @@ function unwrapPromptPreview(raw: string): string {
         if (typeof text === "string" && text.trim()) return text.trim();
       }
     }
-    for (const key of ["operator_instruction", "peer_message"] as const) {
+    for (const key of ["operator_instruction", "peer_message", "quote"] as const) {
       const part = envelope[key];
       if (part && typeof part === "object" && !Array.isArray(part)) {
         const kind = (part as { msg_type?: unknown }).msg_type;
         if (typeof kind === "string" && kind.trim()) return `[${kind.trim()}]`;
       }
     }
+    return "";
   } catch { /* keep non-JSON prompts starting with '{' verbatim */ }
   return raw;
 }
