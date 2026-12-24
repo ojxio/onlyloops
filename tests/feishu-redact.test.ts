@@ -80,3 +80,45 @@ it("masks event bodies and nested metadata before delivering events and snapshot
   expect(JSON.stringify(received)).toContain("~/log");
   expect(JSON.stringify(received)).not.toContain("fixture");
 });
+
+it("masks emails and Chinese mobile numbers while preserving git remotes, IDs and timestamps", () => {
+  const email = "4438353+ojxio@users.noreply.github.com";
+  const samples = [
+    `author: Jimi <${email}>`,
+    "Contact alice.bob+tag@sub.example.co.uk or mailto:alice@example.com",
+    "Please contact alice@example.com.",
+    `Verified ${email}.`,
+    "Email alice@example.com...",
+    '{"email":"alice@example.com"}',
+    "邮箱alice@example.com已核对",
+    "Call 13812345678 or +86 13812345678 or +86-13987654321",
+  ];
+  for (const sample of samples) {
+    const result = redact(sample);
+    expect(result).toContain("[redacted]");
+    expect(result).not.toContain("alice");
+    expect(result).not.toContain(email);
+    expect(result).not.toContain("13812345678");
+    expect(result).not.toContain("13987654321");
+    expect(redact(result)).toBe(result);
+  }
+  const safe = [
+    "git@github.com:onlyloops/onlyloops.git",
+    "@onlyloops/pkg pkg@1.2.3",
+    "1798127789 1798127789158",
+    "https://github.com/onlyloops/onlyloops/actions/runs/51619266352/job/159550728626",
+    "https://example.test/runs/13812345678",
+    "fl_13812345678",
+  ];
+  for (const value of safe) expect(redact(value)).toBe(value);
+
+  expect(redact("Please contact alice@example.com.")).toBe("Please contact [redacted].");
+  expect(redact("Email alice@example.com...")).toBe("Email [redacted]...");
+  expect(redact("alice@example.com.123")).toBe("alice@example.com.123");
+
+  const card = renderFeishuFinalCard(new TurnSnapshotTracker("session-9").snapshot, `**${email}**\nContact alice@example.com.`);
+  const raw = JSON.stringify(card);
+  expect(raw).not.toContain("noreply.github.com");
+  expect(raw).not.toContain("alice@example.com");
+  expect(raw).toContain("[redacted].");
+});

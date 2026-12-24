@@ -658,10 +658,11 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     expect(errors).toHaveLength(1);
   });
 
-  it("uses one small terminal fallback when final-card delivery fails", async () => {
+  it("falls back to a failed notice card with API code instead of a blank green card", async () => {
+    const auditError = Object.assign(new Error("final card failed"), { code: 230028 });
     const messenger = {
       sendCard: vi.fn()
-        .mockRejectedValueOnce(new Error("final card failed"))
+        .mockRejectedValueOnce(auditError)
         .mockResolvedValueOnce("om_fallback"),
       replyCard: vi.fn(async () => "reply"),
       patchCard: vi.fn(async () => {}),
@@ -676,14 +677,73 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       },
     });
 
-    await expect(bridge.handleMessage({ chatId: "oc_fallback", messageId: "om_input", text: "finish" }))
+    await expect(bridge.handleMessage({ chatId: "oc_fallback", messageId: "om_input", text: "finish alice@example.com." }))
       .rejects.toThrow("final card failed");
 
     expect(errors).toHaveLength(1);
     expect(messenger.sendCard).toHaveBeenCalledTimes(2);
-    const fallback = messenger.sendCard.mock.calls[1]?.[1] as FeishuCard;
-    expect(JSON.stringify(fallback)).toContain("onlyloops_final");
-    expect(JSON.stringify(fallback)).not.toContain("long answer");
+    const fallback = JSON.stringify(messenger.sendCard.mock.calls[1]?.[1] as FeishuCard);
+    expect(fallback).toContain("onlyloops_final");
+    expect(fallback).toContain("failed");
+    expect(fallback).toContain("Task completed, but the full answer could not be delivered (code 230028).");
+    expect(fallback).not.toContain("alice@example.com");
+    expect(fallback).not.toContain("long answer");
+  });
+
+  it("delivers redacted plain text before resorting to a failed fallback card", async () => {
+    const auditError = Object.assign(new Error("audit rejected"), { code: 230028 });
+    const replyText = vi.fn(async () => ({ messageId: "om_text_fallback" }));
+    const messenger = {
+      sendCard: vi.fn().mockRejectedValueOnce(auditError),
+      replyCard: vi.fn().mockRejectedValueOnce(auditError),
+      replyText,
+      patchCard: vi.fn(async () => {}),
+    };
+    const bridge = new FeishuSessionBridge({
+      messenger,
+      gate: new ApprovalGate(),
+      replyInThread: true,
+      createSession(): FeishuSessionHost {
+        return { subscribe: () => () => {}, abort() {}, async run() { return { text: "Result for alice@example.com", stopReason: "completed" }; } };
+      },
+    });
+
+    await expect(bridge.handleMessage({ chatId: "oc_text_fb", messageId: "om_in", threadId: "omt_1", text: "report" }))
+      .rejects.toThrow("audit rejected");
+
+    expect(replyText).toHaveBeenCalledTimes(1);
+    expect(replyText).toHaveBeenCalledWith("om_in", "Result for [redacted]", { replyInThread: true });
+    expect(messenger.replyCard).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to a failed card when both card and plain-text delivery fail", async () => {
+    const auditError = Object.assign(new Error("audit rejected"), { code: 230028 });
+    const sendText = vi.fn().mockRejectedValueOnce(new Error("text failed"));
+    const messenger = {
+      sendCard: vi.fn()
+        .mockRejectedValueOnce(auditError)
+        .mockResolvedValueOnce("om_fallback"),
+      sendText,
+      replyCard: vi.fn(async () => "reply"),
+      patchCard: vi.fn(async () => {}),
+    };
+    const bridge = new FeishuSessionBridge({
+      messenger,
+      gate: new ApprovalGate(),
+      createSession(): FeishuSessionHost {
+        return { subscribe: () => () => {}, abort() {}, async run() { return { text: "secret body", stopReason: "completed" }; } };
+      },
+    });
+
+    await expect(bridge.handleMessage({ chatId: "oc_both_fail", messageId: "om_in", text: "report" }))
+      .rejects.toThrow("audit rejected");
+
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(messenger.sendCard).toHaveBeenCalledTimes(2);
+    const fallback = JSON.stringify(messenger.sendCard.mock.calls[1]?.[1] as FeishuCard);
+    expect(fallback).toContain("failed");
+    expect(fallback).toContain("(code 230028)");
+    expect(fallback).not.toContain("secret body");
   });
 
   it("delivers a terminal fallback for cancellation without duplicating it", async () => {
@@ -706,7 +766,9 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       .rejects.toThrow("cancelled final card failed");
 
     expect(messenger.sendCard).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(messenger.sendCard.mock.calls[1]?.[1])).toContain("aborted");
+    const fallback = JSON.stringify(messenger.sendCard.mock.calls[1]?.[1]);
+    expect(fallback).toContain("aborted");
+    expect(fallback).toContain("Stopped.");
   });
 
   it("refreshes pending approval card to clear buttons when native CoT turn is aborted", async () => {

@@ -13,6 +13,10 @@ export function redact(text: string): string {
     .replace(assignment, `$1${MASK}`)
     // Keep paths useful without exposing the account or its mount point.
     .replace(/(?:(?<=file:\/\/)|(?<![\w./-]))(?:(?:\/data\d+)?\/(?:home|Users)\/[\p{L}\p{N}._-]+|\/root(?=\/|[:),;\s'"`]|$))/gu, "~")
+    // Mask email addresses (preserve SCP-style git remotes like git@github.com:org/repo.git).
+    .replace(/(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![\w-]|\.[A-Za-z0-9])(?!:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/g, MASK)
+    // Mask standalone Chinese mobile numbers without touching timestamps, URL paths, or IDs.
+    .replace(/(?<![\dA-Za-z_/-])(?:\+?86[- ]?)?1[3-9]\d{9}(?![\dA-Za-z_-])/g, MASK)
     .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, MASK)
     .replace(/\b(?:(?:sk|pk|ak|gh[pousr]|xox[abp])[-_][\w-]{16,}|AIza[\w-]{30,})/g, MASK)
     .replace(/[A-Za-z0-9+_-]{40,}={0,2}/g, value =>
