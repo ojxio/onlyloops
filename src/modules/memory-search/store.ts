@@ -370,8 +370,8 @@ export function showSessionContext(sessionsRoot: string, sessionId: string, opti
   if (sqlite && fs.existsSync(dbPath)) {
     const db = openSqliteDb(sqlite, dbPath, true);
     try {
-      const sessionRow = db.prepare("SELECT committed_bytes, scope_key FROM sessions WHERE session_id = ?").get(sessionId) as { committed_bytes?: number; scope_key?: string } | undefined;
-      if (sessionRow && Number(sessionRow.committed_bytes) === state.committedBytes) {
+      const sessionRow = db.prepare("SELECT committed_bytes, file_mtime_ms, head_id, scope_key FROM sessions WHERE session_id = ?").get(sessionId) as { committed_bytes?: number; file_mtime_ms?: number; head_id?: string | null; scope_key?: string } | undefined;
+      if (sessionRow && Number(sessionRow.committed_bytes) === state.committedBytes && Number(sessionRow.file_mtime_ms) === state.fileMtimeMs && (sessionRow.head_id ?? null) === state.headId) {
         if (effectiveScope && (sessionRow.scope_key ?? "") !== effectiveScope) {
           throw new Error(`Session "${sessionId}" is outside the active search scope.`);
         }

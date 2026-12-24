@@ -235,6 +235,8 @@ describe("memory-search indexing and retrieval", () => {
     const abandonedCtx = showSessionContext(root, "branchy", { aroundEntryId: abandoned.id, context: 0 });
     expect(abandonedCtx.entries[0]?.is_active).toBe(false);
 
+
+
     // Current session exclusion via ONLYLOOPS_SESSION (realpath checked) and --include-current override
     expect(resolveCurrentSessionId(root, { ONLYLOOPS_SESSION: s.sessionDir })).toBe("branchy");
     expect(resolveCurrentSessionId(root, { ONLYLOOPS_SESSION: "/elsewhere/branchy" })).toBeUndefined();
@@ -253,6 +255,21 @@ describe("memory-search indexing and retrieval", () => {
       }) + "\n",
     );
     expect(searchSessions(root, { query: "torn_uncommitted_ghost" }).items).toHaveLength(0);
+
+    // Checkout without appending bytes after indexing: show must immediately reflect stale head_id
+    const activeHead = s.getHeadId()!;
+    syncSessionIndex(root);
+    expect(showSessionContext(root, "branchy", { aroundEntryId: activeHead, context: 0 }).entries[0]?.is_active).toBe(true);
+    s.checkout(rootEntry.id);
+    expect(showSessionContext(root, "branchy", { aroundEntryId: activeHead, context: 0 }).entries[0]?.is_active).toBe(false);
+    expect(showSessionContext(root, "branchy", { aroundEntryId: rootEntry.id, context: 0 }).entries[0]?.is_active).toBe(true);
+
+    // Same committed_bytes & head_id with changed mtime_ms must also bypass stale cached index
+    const rewritten = fs.readFileSync(s.filePath, "utf8").replace("keep_shared_root", "keep_shared_EDIT");
+    fs.writeFileSync(s.filePath, rewritten, "utf8");
+    const bumped = new Date(Date.now() + 60_000);
+    fs.utimesSync(s.filePath, bumped, bumped);
+    expect(showSessionContext(root, "branchy", { aroundEntryId: rootEntry.id, context: 0 }).entries[0]?.text).toBe("keep_shared_EDIT");
 
     // Delete session directory and verify incremental pruning
     fs.rmSync(s.sessionDir, { recursive: true, force: true });
