@@ -68,6 +68,21 @@ describe("onlyloops search CLI", () => {
     expect(showJson.data.entries[1].is_active).toBe(true);
     expect(showJson.data.entries[1].truncated).toBe(false);
 
+    // Missing -C value preserves NDJSON --json envelope with usage_error (exit 2)
+    const missingCtx = runCli(["search", "show", "sess_a", "--around", target.id, "-C", "--json"]);
+    expect(missingCtx.status).toBe(2);
+    const missingCtxPayload = JSON.parse(missingCtx.stdout.trim());
+    expect(missingCtxPayload.ok).toBe(false);
+    expect(missingCtxPayload.code).toBe("usage_error");
+    expect(missingCtx.stderr).toBe("");
+
+    // Corrupt search.db returns graceful jsonl-fallback status envelope
+    const corruptRoot = makeTempDir();
+    fs.writeFileSync(path.join(corruptRoot, "search.db"), "corrupt-bytes");
+    const corruptStatus = runCli(["search", "status", "--sessions-dir", corruptRoot, "--json"]);
+    expect(corruptStatus.status).toBe(0);
+    expect(JSON.parse(corruptStatus.stdout.trim()).data.backend).toBe("jsonl-fallback");
+
     // Rejects unknown task flags cleanly
     const bad = runCli(["search", "foo", "--model", "x", "--sessions-dir", root]);
     expect(bad.status).toBe(2);

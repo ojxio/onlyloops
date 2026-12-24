@@ -104,7 +104,12 @@ export function searchCommand(root: string, args: ParsedArgs): void {
     for (const key of Object.keys(flags)) {
       if (key !== "json" && key !== "sessions-dir") usage(`Unknown option --${key} for search status`);
     }
-    const status = getSearchStatus(root);
+    let status;
+    try {
+      status = getSearchStatus(root);
+    } catch (error) {
+      throw new CliError("search_status_failed", 1, [{ message: error instanceof Error ? error.message : String(error) }], ["onlyloops search reindex"], "onlyloops search");
+    }
     if (asJson) {
       emitResult("onlyloops search", { code: "search_status", data: status });
       return;

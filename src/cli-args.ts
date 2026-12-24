@@ -104,7 +104,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       }
     } else if (token === "-C" && positionals[0] === "search") {
       const next = argv[i + 1];
-      if (!next || next.startsWith("-")) throw new Error("Missing value for -C");
+      if (!next || next.startsWith("-")) throw new CliError("usage_error", 2, [{ message: "Missing value for -C" }], ["onlyloops search --help"], "onlyloops search");
       flags.context = next;
       i += 1;
     } else if (token === "-h") {
