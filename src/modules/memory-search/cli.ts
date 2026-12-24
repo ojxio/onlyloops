@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import type { ParsedArgs } from "../../cli-args.js";
 import { CliError, emitResult } from "../../ui/result.js";
+import { canWriteSqlitePath, loadSqliteModule } from "./fts-core.js";
 import { syncSessionIndex } from "./indexer.js";
 import {
   getSearchStatus,
@@ -58,7 +60,22 @@ export function searchCommand(root: string, args: ParsedArgs): void {
     for (const key of Object.keys(flags)) {
       if (key !== "json" && key !== "sessions-dir") usage(`Unknown option --${key} for search reindex`);
     }
-    const res = syncSessionIndex(root, { forceReindex: true });
+    let res;
+    try {
+      res = syncSessionIndex(root, { forceReindex: true });
+    } catch (error) {
+      throw new CliError("reindex_failed", 1, [{ message: error instanceof Error ? error.message : String(error) }], ["onlyloops search status"], "onlyloops search");
+    }
+    if (res.backend !== "sqlite-fts5" || !res.rebuilt) {
+      const reason = !loadSqliteModule()
+        ? "node:sqlite is unavailable in this Node.js runtime; cannot rebuild search index."
+        : !fs.existsSync(root)
+          ? `Sessions directory does not exist: ${root}`
+          : !canWriteSqlitePath(res.dbPath)
+            ? `Search index path is not writable: ${res.dbPath}`
+            : `Failed to rebuild search index at ${res.dbPath}`;
+      throw new CliError("reindex_failed", 1, [{ message: reason }], ["onlyloops search status"], "onlyloops search");
+    }
     if (asJson) {
       emitResult("onlyloops search", {
         code: "search_reindexed",

@@ -79,4 +79,39 @@ describe("onlyloops search CLI", () => {
     expect(helpJson.data.flags).toContain("--include-abandoned");
     expect(helpJson.data.flags).toContain("--flat");
   });
+
+  it("fails explicit reindex in both text and --json modes when the directory is read-only or missing", () => {
+    const missing = path.join(makeTempDir(), "does-not-exist");
+    const missingJson = runCli(["search", "reindex", "--sessions-dir", missing, "--json"]);
+    expect(missingJson.status).toBe(1);
+    const missingPayload = JSON.parse(missingJson.stdout.trim());
+    expect(missingPayload.ok).toBe(false);
+    expect(missingPayload.code).toBe("reindex_failed");
+
+    const roRoot = makeTempDir();
+    const sDir = path.join(roRoot, "sess_ro");
+    fs.mkdirSync(sDir, { recursive: true });
+    const tree = new SessionTree(sDir, "sess_ro");
+    tree.append("session_meta", { cwd: "/work/ro", sessionId: "sess_ro" });
+    tree.append("user_message", { text: "readonly_reindex_probe" });
+    fs.chmodSync(roRoot, 0o555);
+    try {
+      // Only assert permission error when running as non-root (root bypasses 0555)
+      if (typeof process.getuid === "function" && process.getuid() !== 0) {
+        const roJson = runCli(["search", "reindex", "--sessions-dir", roRoot, "--json"]);
+        expect(roJson.status).toBe(1);
+        const roPayload = JSON.parse(roJson.stdout.trim());
+        expect(roPayload.ok).toBe(false);
+        expect(roPayload.code).toBe("reindex_failed");
+        expect(fs.existsSync(path.join(roRoot, "search.db"))).toBe(false);
+
+        const roText = runCli(["search", "reindex", "--sessions-dir", roRoot]);
+        expect(roText.status).toBe(1);
+        expect(roText.stdout).not.toContain("Reindexed");
+        expect(roText.stderr).toMatch(/not writable/i);
+      }
+    } finally {
+      fs.chmodSync(roRoot, 0o755);
+    }
+  });
 });
