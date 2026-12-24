@@ -226,7 +226,7 @@ Browse recent sessions, newest first
   --sessions-dir <dir> Override settings.sessionsDir or ~/.onlyloops/sessions
 
 Search
-  --json               One-line previews and file paths relative to sessions_dir
+  --json               Compact page with one-line previews and shared file templates
   --full               Include original records with full prompts in JSON (large)
   rg -li --max-depth 2 -g session.jsonl 'text' ~/.onlyloops/sessions
   For a keyless bot use --sessions-dir ~/.onlyloops/feishu/<app-id>/sessions`,
@@ -262,9 +262,14 @@ export function printManifest(command?: string): void {
       version, commands: command ? commands.filter(u => u.split(" ")[0] === command) : commands,
       flags, exit_codes: exitStates, contract: { format: "ndjson", final_event: "result", schema_version: 1 },
       ...(command === "sessions" && {
-        page: { ...pageLimits, paths: "relative to sessions_dir", next_cursor: "null on last page" },
+        page: {
+          ...pageLimits,
+          files: { session: "<session_id>/session.jsonl", transcript: "<session_id>/transcript.json" },
+          paths: "relative to sessions_dir",
+          next_cursor: "null on last page",
+        },
         search: "rg -li --max-depth 2 -g session.jsonl -- <text> <sessions_dir>",
-        item: ["session_id", "name?", "cwd", "updated_at", "entries", "preview", "session_file", "transcript_file"],
+        item: ["session_id", "name?", "cwd?", "updated_at", "entries", "preview?"],
       }),
     },
   });

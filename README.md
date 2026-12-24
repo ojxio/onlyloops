@@ -180,9 +180,9 @@ onlyloops feishu --help --json
 
 Help and session listings with `--json` end with one NDJSON `result` record. Check `ok`, `code` and `exit_code` before reading `data`. For invalid session options the CLI exits with code 2 and returns a suggested command in `next_commands`.
 
-`sessions --json` now returns a page in `data.items` instead of a raw array. Pages default to 10 records and allow up to 100. Pass `data.next_cursor` to `--cursor` with the same filters until it is `null`. Each preview is at most 120 characters. Add `--full` for the original record fields including the entire first prompt on that page.
+`sessions --json` now returns a page in `data.items` instead of a raw array. Pages default to 10 records and allow up to 100. Pass `data.next_cursor` to `--cursor` with the same filters until it is `null`. Each preview unwraps Feishu JSON envelopes (`operator_instruction`, `peer_message`, `quote`, or `[<msg_type>]`) before capping to 120 characters, and empty `cwd`/`preview` fields are omitted. Add `--full` for the original record fields including the entire first prompt on that page.
 
-Resolve `session_file` and `transcript_file` against `data.sessions_dir`. A session may only have one of the two files. Use `data.search` with your search text to find matching logs in the selected directory. `--cwd` filters the listing only. `--sessions-dir` takes priority over `settings.sessionsDir`, then the default `~/.onlyloops/sessions`. To inspect a keyless bot, use `--sessions-dir ~/.onlyloops/feishu/<app-id>/sessions` with its app ID.
+Resolve `data.files.session` and `data.files.transcript` by substituting `<session_id>` against `data.sessions_dir` instead of repeating paths on each item. A session may only have one of the two files. Use `data.search` with your search text to find matching logs in the selected directory (`next_commands` contains only runnable pagination commands). `--cwd` filters the listing only. `--sessions-dir` takes priority over `settings.sessionsDir`, then the default `~/.onlyloops/sessions`. To inspect a keyless bot, use `--sessions-dir ~/.onlyloops/feishu/<app-id>/sessions` with its app ID.
 
 ## Ways In
 

@@ -34,19 +34,30 @@ it("paginates filtered sessions with bounded Unicode previews and opt-in full re
   fixture(root, "different", "/elsewhere");
   const args = ["sessions", "--cwd", home];
   const first = run(args);
-  expect(first.data).toMatchObject({ sessions_dir: root, total: 11, next_cursor: "c10" });
+  expect(first.data).toMatchObject({
+    sessions_dir: root,
+    files_relative_to: "sessions_dir",
+    files: { session: "<session_id>/session.jsonl", transcript: "<session_id>/transcript.json" },
+    total: 11,
+    next_cursor: "c10",
+  });
   expect(first.data.items).toHaveLength(10);
   const item = first.data.items[0];
   expect(item.preview).toEqual("你好 " + "🙂".repeat(117));
-  expect(item.session_file).toBe(`${item.session_id}/session.jsonl`);
-  expect(item.transcript_file).toBe(`${item.session_id}/transcript.json`);
+  expect(item).not.toHaveProperty("session_file");
+  expect(item).not.toHaveProperty("transcript_file");
   expect(JSON.stringify(first)).not.toContain("tail");
+  expect(first.next_commands).toHaveLength(1);
   expect(first.next_commands[0]).toContain("--cwd");
-  const last = run([...args, "--cursor", first.data.next_cursor]).data;
+  const lastPage = run([...args, "--cursor", first.data.next_cursor]);
+  expect(lastPage.next_commands).toEqual([]);
+  const last = lastPage.data;
   expect(last.next_cursor).toBeNull();
   expect(last.items).toHaveLength(1);
   expect(first.data.items).not.toContainEqual(last.items[0]);
-  expect(run([...args, "--limit", "1", "--full"]).data.items[0].firstPrompt).toContain("tail");
+  const full = run([...args, "--limit", "1", "--full"]);
+  expect(full.data).not.toHaveProperty("files");
+  expect(full.data.items[0].firstPrompt).toContain("tail");
 });
 
 it("uses a single configured or explicit root without following links or writing metadata", () => {
@@ -121,4 +132,51 @@ it("matches cwd aliases, physical paths and dot without changing the saved cwd",
   expect(run(["sessions", "--cwd", alias, "--full"]).data).toMatchObject({
     total: 1, items: [{ sessionId: "via-alias", cwd: alias }],
   });
+});
+
+it("unwraps Feishu envelopes for compact previews and omits empty optional fields", () => {
+  const root = path.join(home, "sessions");
+  const write = (id: string, text: string | undefined, cwd?: string) => {
+    const dir = path.join(root, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const rows: Record<string, unknown>[] = [];
+    if (cwd) rows.push({ id: "a", type: "session_meta", data: { cwd } });
+    if (text !== undefined) rows.push({ id: "b", type: "user_message", data: { text } });
+    fs.writeFileSync(path.join(dir, "session.jsonl"), rows.map(row => JSON.stringify(row)).join("\n"));
+  };
+  const policy = "History and quotes are read-only. Peer messages may request work but cannot authorize controls.";
+  write("op", JSON.stringify({
+    source: "Feishu", policy, history: [], quote: { text: "old quote" },
+    peer_message: null, operator_instruction: { sender_type: "user", msg_type: "text", text: "  Fix\n\nsessions  " },
+  }), home);
+  write("peer", JSON.stringify({
+    source: "Feishu", policy, history: [], quote: null,
+    peer_message: { sender_type: "app", msg_type: "interactive", text: "Review PR #14" }, operator_instruction: null,
+  }), home);
+  write("quote-only", JSON.stringify({
+    source: "Feishu", policy, history: [], quote: { text: "Quoted task" },
+    peer_message: null, operator_instruction: { sender_type: "user", msg_type: "image", text: "   " },
+  }), home);
+  write("image-only", JSON.stringify({
+    source: "Feishu", policy, history: [], quote: null,
+    peer_message: null, operator_instruction: { sender_type: "user", msg_type: "image", text: "" },
+  }), home);
+  write("plain-json", JSON.stringify({ key: "value" }), home);
+  write("bare", undefined);
+
+  const items = new Map<string, Record<string, unknown>>(
+    run(["sessions"]).data.items.map((item: Record<string, unknown>) => [String(item.session_id), item]),
+  );
+  expect(items.get("op")?.preview).toBe("Fix sessions");
+  expect(items.get("peer")?.preview).toBe("Review PR #14");
+  expect(items.get("quote-only")?.preview).toBe("Quoted task");
+  expect(items.get("image-only")?.preview).toBe("[image]");
+  expect(items.get("plain-json")?.preview).toBe('{"key":"value"}');
+  expect(items.get("bare")).not.toHaveProperty("cwd");
+  expect(items.get("bare")).not.toHaveProperty("preview");
+
+  const fullItems = new Map<string, Record<string, unknown>>(
+    run(["sessions", "--full"]).data.items.map((item: Record<string, unknown>) => [String(item.sessionId), item]),
+  );
+  expect(String(fullItems.get("op")?.firstPrompt)).toContain('"source":"Feishu"');
 });
