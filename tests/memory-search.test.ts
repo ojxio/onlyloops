@@ -1,0 +1,329 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildSearchQuery,
+  buildSnippet,
+  getSearchStatus,
+  INDEX_TOOL_RESULT_HEAD_BYTES,
+  INDEX_TOOL_RESULT_TAIL_BYTES,
+  parseSinceMs,
+  resolveCurrentSessionId,
+  resolveSearchDbPath,
+  searchSessions,
+  segmentCjk,
+  showSessionContext,
+  syncSessionIndex,
+  truncateHeadTailUtf8,
+} from "../src/modules/memory-search/index.js";
+import { SessionTree } from "../src/modules/tree-session/index.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "ol-mem-search-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function createSession(root: string, id: string, cwd: string, opts: { name?: string; scopeKey?: string } = {}): SessionTree {
+  const dir = path.join(root, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const tree = new SessionTree(dir, id);
+  tree.append("session_meta", {
+    cwd,
+    sessionId: id,
+    ...(opts.name ? { name: opts.name } : {}),
+    ...(opts.scopeKey ? { scopeKey: opts.scopeKey } : {}),
+  });
+  return tree;
+}
+
+describe("memory-search fts-core helpers", () => {
+  it("segments Han characters while keeping code identifiers intact", () => {
+    expect(segmentCjk("历史记忆 ol-trace-v1 foo_bar")).toBe(" 历  史  记  忆  ol-trace-v1 foo_bar");
+  });
+
+  it("compiles OR branches, regex cleanup, single-level groups, CJK phrases, and relaxed fallback", () => {
+    expect(buildSearchQuery("记忆")?.ftsQuery).toBe('"记 忆"');
+    expect(buildSearchQuery("ol-trace-v1")?.ftsQuery).toBe('"ol-trace-v1"');
+
+    const andQuery = buildSearchQuery("SSE stream idle");
+    expect(andQuery?.ftsQuery).toBe('"SSE" "stream" "idle"');
+    expect(andQuery?.relaxedFtsQuery).toBe('"SSE" OR "stream" OR "idle"');
+    expect(andQuery?.hasExplicitOr).toBe(false);
+
+    expect(buildSearchQuery("magpie|liberty OR quota")?.ftsQuery).toBe('"magpie" OR "liberty" OR "quota"');
+    expect(buildSearchQuery("magpie|liberty OR quota")?.relaxedFtsQuery).toBeUndefined();
+    expect(buildSearchQuery("foo.*(bar|baz)")?.ftsQuery).toBe('"foo" "bar" OR "foo" "baz"');
+    expect(buildSearchQuery("^\\bsrc/cli.ts:10!$|a.{1,4}b")?.ftsQuery).toBe('"src" "cli" "ts" "10" OR "a" "b"');
+    expect(buildSearchQuery("CLI工具")?.ftsQuery).toBe('"CLI" "工 具"');
+    expect(buildSearchQuery("not found")?.ftsQuery).toBe('"not" "found"');
+    expect(buildSearchQuery('""" ... !!!')).toBeNull();
+
+    // Caps alternation at 12 branches
+    const many = Array.from({ length: 20 }, (_, i) => `t${i}`).join("|");
+    expect(buildSearchQuery(many)?.branches).toHaveLength(12);
+  });
+
+  it("truncates large UTF-8 text cleanly at head and tail without splitting code points", () => {
+    const chunk = "中".repeat(2000);
+    const input = `HEADER-${chunk}-MIDDLE-${chunk}-TAIL-${chunk}`;
+    const res = truncateHeadTailUtf8(input);
+    expect(res.truncated).toBe(true);
+    expect(res.text).toContain("HEADER-");
+    expect(res.text).toContain("TAIL-");
+    expect(res.text).not.toContain("\ufffd");
+    expect(Buffer.byteLength(res.text, "utf8")).toBeLessThan(
+      INDEX_TOOL_RESULT_HEAD_BYTES + INDEX_TOOL_RESULT_TAIL_BYTES + 128,
+    );
+  });
+
+  it("centers snippets around the matched term", () => {
+    const prefix = "a".repeat(150);
+    const suffix = "b".repeat(150);
+    const snippet = buildSnippet(`${prefix} target_token ${suffix}`, ["target_token"], 80);
+    expect(snippet).toContain("target_token");
+    expect(Array.from(snippet).length).toBeLessThanOrEqual(80);
+  });
+
+  it("parses relative and ISO --since expressions", () => {
+    const now = Date.parse("2026-12-24T12:00:00Z");
+    expect(parseSinceMs("24h", now)).toBe(now - 24 * 3_600_000);
+    expect(parseSinceMs("7d", now)).toBe(now - 7 * 86_400_000);
+    expect(parseSinceMs("2026-12-20T00:00:00Z", now)).toBe(Date.parse("2026-12-20T00:00:00Z"));
+    expect(() => parseSinceMs("yesterday", now)).toThrow();
+  });
+});
+
+describe("memory-search indexing and retrieval", () => {
+  it("indexes CJK, identifiers, labels, OR queries, Feishu envelopes, and strips OL user_instructions only", () => {
+    const root = makeTempDir();
+    const s1 = createSession(root, "s1", "/work/app", { name: "memory-design" });
+    s1.append("user_message", {
+      text: JSON.stringify({
+        source: "Feishu",
+        policy: "policy_noise_marker",
+        operator_instruction: { text: "请设计历史记忆搜索 ol-trace-v1 方案" },
+        quote: { text: "quoted_context_marker" },
+      }),
+    });
+    s1.append("user_message", {
+      text: '<user_instructions path="/home/u/.onlyloops/AGENTS.md">\nresident_noise_marker\n</user_instructions>\nkeep <div>html_sample</div>',
+    });
+    s1.append("assistant_message", { text: "We should use contentless FTS5 with CJK segmentation." });
+    s1.append("tool_call", {
+      callId: "c1",
+      name: "bash",
+      command: "echo unique_cmd_marker",
+      arguments: JSON.stringify({ command: "echo duplicated_arg_only_marker" }),
+    });
+    s1.append("tool_result", {
+      callId: "c1",
+      exitCode: 0,
+      output: `${"head_ok ".repeat(2000)}${"middle_dropped ".repeat(2000)}${"tail_pad ".repeat(800)}tail_boom_error_code_42`,
+    });
+    s1.setLabel("milestone_label_tag");
+
+    const sync = syncSessionIndex(root);
+    expect(sync.backend).toBe("sqlite-fts5");
+    expect(sync.rebuilt).toBe(true);
+    expect(sync.scanned).toBe(1);
+    expect(sync.updated).toBe(1);
+    expect(fs.statSync(resolveSearchDbPath(root)).mode & 0o777).toBe(0o600);
+
+    // 2-char and 4-char CJK queries
+    const cjk2 = searchSessions(root, { query: "记忆" });
+    expect(cjk2.backend).toBe("sqlite-fts5");
+    expect(cjk2.relaxed).toBe(false);
+    expect(cjk2.total_sessions).toBe(1);
+    expect(cjk2.items[0]?.session_id).toBe("s1");
+    expect(cjk2.items[0]?.name).toBe("memory-design");
+    expect(cjk2.items[0]?.top_match.snippet).toContain("历史记忆搜索");
+
+    // Quoted part preserved; policy stripped; OL user_instructions stripped; user HTML kept
+    expect(searchSessions(root, { query: "quoted_context_marker" }).items).toHaveLength(1);
+    expect(searchSessions(root, { query: "policy_noise_marker" }).items).toHaveLength(0);
+    expect(searchSessions(root, { query: "resident_noise_marker" }).items).toHaveLength(0);
+    expect(searchSessions(root, { query: "html_sample" }).items).toHaveLength(1);
+
+    // Identifier, label, regex-expanded OR, command-only dedup, head/tail truncation
+    expect(searchSessions(root, { query: "ol-trace-v1" }).items[0]?.session_id).toBe("s1");
+    expect(searchSessions(root, { query: "milestone_label_tag" }).items[0]?.top_match.type).toBe("label");
+    expect(searchSessions(root, { query: "head_ok.*(xyz|tail_boom_error_code_42)" }).items[0]?.top_match.type).toBe("tool_result");
+    expect(searchSessions(root, { query: "missing.*(xyz|tail_boom_error_code_42)" }).items).toHaveLength(0);
+    expect(searchSessions(root, { query: "missing|head_ok.*tail_boom_error_code_42" }).items[0]?.top_match.type).toBe("tool_result");
+    expect(searchSessions(root, { query: "unique_cmd_marker" }).items).toHaveLength(1);
+    expect(searchSessions(root, { query: "duplicated_arg_only_marker" }).items).toHaveLength(0);
+    expect(searchSessions(root, { query: "head_ok" }).items).toHaveLength(1);
+    expect(searchSessions(root, { query: "tail_boom_error_code_42" }).items).toHaveLength(1);
+    expect(searchSessions(root, { query: "middle_dropped" }).items).toHaveLength(0);
+
+    // Relaxed single-retry OR fallback for 2-6 term AND queries with 0 hits
+    const relaxed = searchSessions(root, { query: "contentless nonexistent_term" });
+    expect(relaxed.relaxed).toBe(true);
+    expect(relaxed.fts_query).toBe('"contentless" OR "nonexistent_term"');
+    expect(relaxed.items[0]?.session_id).toBe("s1");
+
+    const status = getSearchStatus(root);
+    expect(status.exists).toBe(true);
+    expect(status.sessions).toBe(1);
+    expect(status.entries).toBe(7);
+  });
+
+  it("aggregates hits per session, weights assistant above tool_result, and supports --flat", () => {
+    const root = makeTempDir();
+    const noisy = createSession(root, "noisy", "/work/other");
+    for (let i = 0; i < 15; i++) {
+      noisy.append("tool_result", { callId: `c${i}`, exitCode: 0, output: `quota_token line ${i}` });
+    }
+    const answer = createSession(root, "answer", "/work/app");
+    answer.append("assistant_message", { text: "quota_token should be checked via reset card" });
+
+    const res = searchSessions(root, { query: "quota_token", callerCwd: "/work/app", limit: 10 });
+    expect(res.total_sessions).toBe(2);
+    expect(res.items.map((item) => item.session_id)).toEqual(["answer", "noisy"]);
+    expect(res.items[1]?.match_count).toBe(15);
+
+    const flat = searchSessions(root, { query: "quota_token", callerCwd: "/work/app", flat: true, limit: 50 });
+    expect(flat.items).toHaveLength(16);
+    expect(flat.items.every((item) => item.match_count === 1)).toBe(true);
+  });
+
+  it("enforces scope_key hard-lock via ONLYLOOPS_SEARCH_SCOPE for search and show", () => {
+    const root = makeTempDir();
+    const chatA = createSession(root, "chat_a", "/work/app", { scopeKey: "feishu:chat:oc_a" });
+    const aEntry = chatA.append("user_message", { text: "scoped_shared_token from alpha" });
+    const chatB = createSession(root, "chat_b", "/work/app", { scopeKey: "feishu:chat:oc_b" });
+    const bEntry = chatB.append("user_message", { text: "scoped_shared_token from beta" });
+    syncSessionIndex(root);
+
+    const lockedEnv = { ONLYLOOPS_SEARCH_SCOPE: "feishu:chat:oc_a" };
+    const res = searchSessions(root, { query: "scoped_shared_token", env: lockedEnv });
+    expect(res.items.map((item) => item.session_id)).toEqual(["chat_a"]);
+
+    // Attempting --session or mismatched --scope cannot escape env lock
+    expect(searchSessions(root, { query: "scoped_shared_token", session: "chat_b", env: lockedEnv }).items).toHaveLength(0);
+    expect(() => searchSessions(root, { query: "scoped_shared_token", scope: "feishu:chat:oc_b", env: lockedEnv })).toThrow(/locked/i);
+    expect(() => showSessionContext(root, "chat_b", { aroundEntryId: bEntry.id, env: lockedEnv })).toThrow(/scope/i);
+    expect(showSessionContext(root, "chat_a", { aroundEntryId: aEntry.id, env: lockedEnv }).entries).toHaveLength(2);
+
+    // Without env lock, global search works and optional --scope filters
+    expect(searchSessions(root, { query: "scoped_shared_token", env: {} }).total_sessions).toBe(2);
+    expect(searchSessions(root, { query: "scoped_shared_token", scope: "feishu:chat:oc_b", env: {} }).items.map((i) => i.session_id)).toEqual(["chat_b"]);
+  });
+
+  it("handles abandoned checkout branches, uncommitted bytes, deletion, and current-session exclusion", () => {
+    const root = makeTempDir();
+    const s = createSession(root, "branchy", "/work/repo");
+    const rootEntry = s.append("user_message", { text: "keep_shared_root" });
+    const abandoned = s.append("assistant_message", { text: "abandoned_branch_secret" });
+    s.checkout(rootEntry.id);
+    s.append("assistant_message", { text: "active_branch_winner" });
+
+    expect(searchSessions(root, { query: "abandoned_branch_secret" }).items).toHaveLength(0);
+    expect(searchSessions(root, { query: "abandoned_branch_secret", includeAbandoned: true }).items).toHaveLength(1);
+    expect(searchSessions(root, { query: "active_branch_winner" }).items).toHaveLength(1);
+
+    const abandonedCtx = showSessionContext(root, "branchy", { aroundEntryId: abandoned.id, context: 0 });
+    expect(abandonedCtx.entries[0]?.is_active).toBe(false);
+
+    // Current session exclusion via ONLYLOOPS_SESSION (realpath checked) and --include-current override
+    expect(resolveCurrentSessionId(root, { ONLYLOOPS_SESSION: s.sessionDir })).toBe("branchy");
+    expect(resolveCurrentSessionId(root, { ONLYLOOPS_SESSION: "/elsewhere/branchy" })).toBeUndefined();
+    expect(searchSessions(root, { query: "active_branch_winner", env: { ONLYLOOPS_SESSION: s.sessionDir } }).items).toHaveLength(0);
+    expect(searchSessions(root, { query: "active_branch_winner", includeCurrent: true, env: { ONLYLOOPS_SESSION: s.sessionDir } }).items).toHaveLength(1);
+
+    // Append uncommitted trailing bytes past head.json's committedBytes
+    fs.appendFileSync(
+      s.filePath,
+      JSON.stringify({
+        id: "uncommitted_1",
+        parentId: s.getHeadId(),
+        type: "assistant_message",
+        timestamp: new Date().toISOString(),
+        data: { text: "torn_uncommitted_ghost" },
+      }) + "\n",
+    );
+    expect(searchSessions(root, { query: "torn_uncommitted_ghost" }).items).toHaveLength(0);
+
+    // Delete session directory and verify incremental pruning
+    fs.rmSync(s.sessionDir, { recursive: true, force: true });
+    const pruned = syncSessionIndex(root);
+    expect(pruned.removed).toBe(1);
+    expect(getSearchStatus(root).sessions).toBe(0);
+  });
+
+  it("filters by cwd symlink equivalence, type, and since", () => {
+    const root = makeTempDir();
+    const realProject = makeTempDir("ol-proj-");
+    const linkProject = path.join(makeTempDir("ol-link-"), "proj-link");
+    fs.symlinkSync(realProject, linkProject);
+
+    const other = createSession(root, "other", "/work/elsewhere");
+    other.append("user_message", { text: "shared_filter_term" });
+
+    const target = createSession(root, "target", linkProject);
+    target.append("tool_call", { callId: "t1", name: "bash", command: "shared_filter_term" });
+
+    const filtered = searchSessions(root, {
+      query: "shared_filter_term",
+      cwd: realProject,
+      type: "tool_call",
+    });
+    expect(filtered.items.map((item) => item.session_id)).toEqual(["target"]);
+    expect(searchSessions(root, { query: "shared_filter_term", since: "2099-01-01T00:00:00Z" }).items).toHaveLength(0);
+  });
+
+  it("shows bounded 4KB context around an entry via pread and respects --full", () => {
+    const root = makeTempDir();
+    const s = createSession(root, "ctx", "/work/repo");
+    s.append("user_message", { text: "before_msg" });
+    const target = s.append("tool_result", { callId: "c1", exitCode: 0, output: "X".repeat(8000) });
+    s.append("assistant_message", { text: "after_msg" });
+    syncSessionIndex(root);
+
+    const compact = showSessionContext(root, "ctx", { aroundEntryId: target.id, context: 1 });
+    expect(compact.window).toEqual({ before: 1, after: 1 });
+    expect(compact.entries).toHaveLength(3);
+    expect(compact.entries[0]?.text).toBe("before_msg");
+    expect(compact.entries[0]?.truncated).toBe(false);
+    expect(compact.entries[1]?.truncated).toBe(true);
+    expect(compact.entries[1]?.text.length).toBeLessThan(4500);
+    expect(compact.entries[2]?.text).toBe("after_msg");
+
+    const full = showSessionContext(root, "ctx", { aroundEntryId: target.id, context: 1, full: true });
+    expect(full.entries[1]?.truncated).toBe(false);
+    expect(full.entries[1]?.text.length).toBe(8000);
+    expect(() => showSessionContext(root, "../escape", { aroundEntryId: target.id })).toThrow(/Invalid session id/);
+  });
+
+  it("supports sqlite-fts5-readonly when DB exists and jsonl-fallback when DB is absent", () => {
+    const root = makeTempDir();
+    const real = createSession(root, "real", "/work/repo");
+    real.append("user_message", { text: "fallback_needle_alpha" });
+
+    const external = makeTempDir("ol-ext-");
+    const extTree = new SessionTree(external, "linked");
+    extTree.append("session_meta", { cwd: "/work/ext" });
+    extTree.append("user_message", { text: "fallback_needle_alpha" });
+    fs.symlinkSync(external, path.join(root, "linked"));
+
+    const noDb = searchSessions(root, { query: "fallback_needle_alpha", readOnly: true });
+    expect(noDb.backend).toBe("jsonl-fallback");
+    expect(noDb.items.map((item) => item.session_id)).toEqual(["real"]);
+    expect(fs.existsSync(resolveSearchDbPath(root))).toBe(false);
+
+    syncSessionIndex(root);
+    const ro = searchSessions(root, { query: "fallback_needle_alpha", readOnly: true });
+    expect(ro.backend).toBe("sqlite-fts5-readonly");
+    expect(ro.items.map((item) => item.session_id)).toEqual(["real"]);
+  });
+});

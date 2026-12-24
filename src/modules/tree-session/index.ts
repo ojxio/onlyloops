@@ -297,7 +297,7 @@ export class SessionTree {
   }
 }
 
-function unwrapPromptPreview(raw: string): string {
+export function unwrapPromptPreview(raw: string): string {
   if (!raw.startsWith("{")) return raw;
   try {
     const parsed = JSON.parse(raw) as unknown;
