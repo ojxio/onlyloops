@@ -49,6 +49,8 @@ export interface AssembleKernelParams {
   loadUserInstructions?: boolean;
   /** Enable or disable hierarchical project `AGENTS.md` / `APPEND_SYSTEM.md` discovery (default: true). */
   loadProjectInstructions?: boolean;
+  /** Optional host-supplied instructions appended to the static per-session system prompt. */
+  appendSystemPrompt?: string;
 }
 
 export interface AssembledKernel {
@@ -86,6 +88,15 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
     enabled: params.loadUserInstructions,
     includeProjectAgents: params.loadProjectInstructions,
   });
+  const hostSystemPrompt = params.appendSystemPrompt?.trim();
+  const hostSystemPromptMod: OnlyLoopsModule | undefined = hostSystemPrompt
+    ? {
+        name: "host-system-prompt",
+        promptFragment() {
+          return hostSystemPrompt;
+        },
+      }
+    : undefined;
   const resolvedCacheKey =
     params.promptCacheKey === "auto" ? params.sessionId : params.promptCacheKey;
 
@@ -111,6 +122,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
       treeMod,
       meterMod,
       userInstructionsMod,
+      ...(hostSystemPromptMod ? [hostSystemPromptMod] : []),
       ...(params.extraModules ?? []),
     ],
   });

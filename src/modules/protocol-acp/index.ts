@@ -57,6 +57,7 @@ export interface AcpSessionFactory {
     cwd: string;
     sessionDir: string;
     mcpServers?: McpServerConfig[];
+    appendSystemPrompt?: string;
   }): AcpCreatedSession | Promise<AcpCreatedSession>;
 }
 
@@ -87,6 +88,7 @@ interface SessionMetaFile {
   cwd?: string;
   createdAt?: string;
   forkedFrom?: string;
+  appendSystemPrompt?: string;
   sessionConfig?: PersistedSessionConfig;
 }
 
@@ -168,7 +170,7 @@ export class AcpServer {
             sessionCapabilities: { fork: {}, ...(this.factory.openStoredTitles ? { title: {} } : {}) },
             mcpCapabilities: { http: true, sse: false },
             promptCapabilities: { image: true, audio: false, embeddedContext: true },
-            _meta: { steer: true, setModel: true, setConfigOption: true, thoughtChunk: true, fork: true },
+            _meta: { steer: true, setModel: true, setConfigOption: true, thoughtChunk: true, fork: true, appendSystemPrompt: true },
           },
         });
         return;
@@ -177,6 +179,7 @@ export class AcpServer {
       if (method === "session/new") {
         const cwd = requireAbsoluteDir(params.cwd);
         const meta = (params._meta as Record<string, unknown> | undefined) ?? {};
+        const hostPrompt = extractAppendSystemPrompt(meta);
         const customId =
           typeof meta.sessionId === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(meta.sessionId)
             ? meta.sessionId
@@ -184,13 +187,19 @@ export class AcpServer {
         const sessionId = customId ?? `fl_${crypto.randomBytes(6).toString("hex")}`;
         const sessionDir = path.join(this.sessionsRoot, sessionId);
         fs.mkdirSync(sessionDir, { recursive: true });
-        writeSessionMeta(sessionDir, { sessionId, cwd, createdAt: new Date().toISOString() });
+        writeSessionMeta(sessionDir, {
+          sessionId,
+          cwd,
+          createdAt: new Date().toISOString(),
+          ...(hostPrompt.provided && hostPrompt.value ? { appendSystemPrompt: hostPrompt.value } : {}),
+        });
         const mcpServers = normalizeAcpMcpServers(params.mcpServers);
         const created = await this.factory.createSession({
           sessionId,
           cwd,
           sessionDir,
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
+          ...(hostPrompt.provided ? { appendSystemPrompt: hostPrompt.value } : {}),
         });
         const record = this.makeSessionRecord(created, cwd, sessionDir);
         const previous = this.sessions.get(sessionId);
@@ -207,6 +216,7 @@ export class AcpServer {
       if (method === "session/load") {
         const sessionId = requireNonEmptyString(params.sessionId, "sessionId");
         const cwd = requireAbsoluteDir(params.cwd);
+        const hostPrompt = extractAppendSystemPrompt((params._meta as Record<string, unknown> | undefined) ?? {});
         const sessionDir = path.join(this.sessionsRoot, sessionId);
         const metaPath = path.join(sessionDir, "meta.json");
         if (!fs.existsSync(metaPath)) {
@@ -218,14 +228,26 @@ export class AcpServer {
           this.sendError(id, -32602, `cwd mismatch: expected ${meta.cwd}`);
           return;
         }
+        if (hostPrompt.provided) {
+          const nextMeta: SessionMetaFile = { ...meta };
+          if (hostPrompt.value) nextMeta.appendSystemPrompt = hostPrompt.value;
+          else delete nextMeta.appendSystemPrompt;
+          writeSessionMeta(sessionDir, nextMeta);
+        }
         let record = this.sessions.get(sessionId);
         if (!record) {
           const mcpServers = normalizeAcpMcpServers(params.mcpServers);
+          const effectiveAppend = hostPrompt.provided
+            ? hostPrompt.value
+            : typeof meta.appendSystemPrompt === "string"
+              ? meta.appendSystemPrompt
+              : undefined;
           const created = await this.factory.createSession({
             sessionId,
             cwd,
             sessionDir,
             ...(mcpServers.length > 0 ? { mcpServers } : {}),
+            ...(effectiveAppend !== undefined ? { appendSystemPrompt: effectiveAppend } : {}),
           });
           record = this.makeSessionRecord(created, cwd, sessionDir);
           this.restorePersistedConfig(record, meta.sessionConfig);
@@ -260,6 +282,7 @@ export class AcpServer {
           return;
         }
         const meta = (params._meta as Record<string, unknown> | undefined) ?? {};
+        const hostPrompt = extractAppendSystemPrompt(meta);
         const requestedSessionId = typeof meta.sessionId === "string" ? meta.sessionId : undefined;
         const requestedCwd = typeof params.cwd === "string" && params.cwd.trim() ? requireAbsoluteDir(params.cwd) : undefined;
         const entryId = typeof params.entryId === "string" && params.entryId.trim() ? params.entryId.trim() : undefined;
@@ -270,14 +293,19 @@ export class AcpServer {
           requestedSessionId,
           requestedCwd,
           entryId,
+          ...(hostPrompt.provided ? { appendSystemPrompt: hostPrompt.value || null } : {}),
         });
         let created: AcpCreatedSession;
         try {
+          const effectiveAppend = forked.appendSystemPrompt !== undefined
+            ? forked.appendSystemPrompt
+            : hostPrompt.provided ? "" : undefined;
           created = await this.factory.createSession({
             sessionId: forked.sessionId,
             cwd: forked.cwd,
             sessionDir: forked.sessionDir,
             ...(mcpServers.length > 0 ? { mcpServers } : {}),
+            ...(effectiveAppend !== undefined ? { appendSystemPrompt: effectiveAppend } : {}),
           });
         } catch (err) {
           try { fs.rmSync(forked.sessionDir, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -689,6 +717,17 @@ export class AcpServer {
   private writeJson(payload: unknown): void {
     this.output.write(JSON.stringify(payload) + "\n");
   }
+}
+
+function extractAppendSystemPrompt(meta: Record<string, unknown>): { provided: false } | { provided: true; value: string } {
+  if (!Object.prototype.hasOwnProperty.call(meta, "appendSystemPrompt") || meta.appendSystemPrompt === undefined) {
+    return { provided: false };
+  }
+  if (meta.appendSystemPrompt === null) return { provided: true, value: "" };
+  if (typeof meta.appendSystemPrompt !== "string") {
+    throw new SessionForkError(-32602, "_meta.appendSystemPrompt must be a string or null");
+  }
+  return { provided: true, value: meta.appendSystemPrompt.trim() };
 }
 
 function writeSessionMeta(sessionDir: string, meta: SessionMetaFile): void {

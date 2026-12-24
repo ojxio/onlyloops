@@ -63,6 +63,9 @@ const options = `Options:
   -c, --continue                    Continue most recent session for current cwd
   -r, --resume [query]              Resume a saved session by ID prefix, name, or prompt keyword
       --no-project-agents           Skip hierarchical project AGENTS.md discovery
+      --append-system-prompt <text> Append host instructions to the static system prompt
+      --append-system-prompt-file <path>
+                                    Append host instructions from a UTF-8 file to the static system prompt
       --cwd <dir>                   Working directory (default: process.cwd())
       --mcp-config <path>           Path to MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
       --mcp-oauth-tokens <path>     Path to MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
@@ -101,7 +104,10 @@ Options:
   --no-extensions                   Disable dynamic extension loading
   --approve / --no-approve          Override project trust for repo-local extensions
   --mcp-config <path>               MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
-  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)`,
+  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
+  --append-system-prompt <text>     Default host instructions appended to the static system prompt
+  --append-system-prompt-file <path>
+                                    Default host instructions file appended to the static system prompt`,
     feishu: `Usage: onlyloops feishu <command> [options]
 
 Keyless setup
@@ -166,7 +172,10 @@ Options:
   -s, --sandbox <mode>              Default sandbox mode: off | workspace-write | read-only
   --no-net                          Disable network inside OS sandbox
   --mcp-config <path>               MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
-  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)`,
+  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
+  --append-system-prompt <text>     Default host instructions appended to the static system prompt
+  --append-system-prompt-file <path>
+                                    Default host instructions file appended to the static system prompt`,
     init: `Usage: onlyloops init [--json]
   --json  Report detected providers without prompting or starting sign-in.
 
