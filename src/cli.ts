@@ -495,7 +495,7 @@ async function main(): Promise<void> {
     allowNetwork, appendSystemPrompt,
     loadUserInstructions: loadUserInstructionsFlag,
     loadProjectInstructions: loadProjectInstructionsFlag,
-    memorySearchSessionsRoot: sessionsRoot, memorySearch: parsed.flags["im-json"] ? false : settings.memorySearch,
+    memorySearchSessionsRoot: sessionsRoot, memorySearch: parsed.flags["im-json"] || parsed.flags["feishu-json"] ? false : settings.memorySearch,
     extraModules,
     extraEnv: mcpRuntime?.extraEnv,
     extraSecrets: mcpRuntime?.extraSecrets,
