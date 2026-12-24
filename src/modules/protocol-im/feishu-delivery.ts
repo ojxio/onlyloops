@@ -53,15 +53,19 @@ export async function deliverTerminalFallback(params: {
     }
   }
 
-  snapshot.diffs = [];
-  snapshot.artifacts = [];
-  snapshot.latestText = "";
-  if (outcome === "done") snapshot.status = "failed";
+  const fallbackSnapshot: IMTurnSnapshot = {
+    ...snapshot,
+    title: redact(snapshot.title),
+    diffs: [],
+    artifacts: [],
+    latestText: "",
+    status: outcome === "done" ? "failed" : snapshot.status,
+  };
   const suffix = code ? ` (code ${code})` : "";
   const notice = outcome === "aborted"
     ? "Stopped."
     : outcome === "failed"
       ? `Task failed and the full answer could not be delivered${suffix}.`
       : `Task completed, but the full answer could not be delivered${suffix}.`;
-  return sendCard(renderFeishuFinalCard(snapshot, notice));
+  return sendCard(renderFeishuFinalCard(fallbackSnapshot, notice));
 }

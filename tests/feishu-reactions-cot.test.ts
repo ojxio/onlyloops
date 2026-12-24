@@ -677,7 +677,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       },
     });
 
-    await expect(bridge.handleMessage({ chatId: "oc_fallback", messageId: "om_input", text: "finish" }))
+    await expect(bridge.handleMessage({ chatId: "oc_fallback", messageId: "om_input", text: "finish alice@example.com." }))
       .rejects.toThrow("final card failed");
 
     expect(errors).toHaveLength(1);
@@ -686,6 +686,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     expect(fallback).toContain("onlyloops_final");
     expect(fallback).toContain("failed");
     expect(fallback).toContain("Task completed, but the full answer could not be delivered (code 230028).");
+    expect(fallback).not.toContain("alice@example.com");
     expect(fallback).not.toContain("long answer");
   });
 

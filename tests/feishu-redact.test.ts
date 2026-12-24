@@ -86,6 +86,9 @@ it("masks emails and Chinese mobile numbers while preserving git remotes, IDs an
   const samples = [
     `author: Jimi <${email}>`,
     "Contact alice.bob+tag@sub.example.co.uk or mailto:alice@example.com",
+    "Please contact alice@example.com.",
+    `Verified ${email}.`,
+    "Email alice@example.com...",
     '{"email":"alice@example.com"}',
     "邮箱alice@example.com已核对",
     "Call 13812345678 or +86 13812345678 or +86-13987654321",
@@ -109,9 +112,13 @@ it("masks emails and Chinese mobile numbers while preserving git remotes, IDs an
   ];
   for (const value of safe) expect(redact(value)).toBe(value);
 
-  const card = renderFeishuFinalCard(new TurnSnapshotTracker("session-9").snapshot, `**${email}**\nContact alice@example.com`);
+  expect(redact("Please contact alice@example.com.")).toBe("Please contact [redacted].");
+  expect(redact("Email alice@example.com...")).toBe("Email [redacted]...");
+  expect(redact("alice@example.com.123")).toBe("alice@example.com.123");
+
+  const card = renderFeishuFinalCard(new TurnSnapshotTracker("session-9").snapshot, `**${email}**\nContact alice@example.com.`);
   const raw = JSON.stringify(card);
   expect(raw).not.toContain("noreply.github.com");
   expect(raw).not.toContain("alice@example.com");
-  expect(raw).toContain("[redacted]");
+  expect(raw).toContain("[redacted].");
 });
