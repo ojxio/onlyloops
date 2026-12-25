@@ -179,6 +179,69 @@ export function readCommittedLines(filePath: string, startOffset: number, commit
   return results;
 }
 
+const SESSION_META_NEEDLE = Buffer.from('"session_meta"');
+const SCOPE_SCAN_CHUNK_BYTES = 64 * 1024;
+const SCOPE_SCAN_MAX_LINE_BYTES = 1024 * 1024;
+
+function parseSessionMetaScopeKey(line: Buffer): string {
+  if (line.length === 0 || line.indexOf(SESSION_META_NEEDLE) === -1) return "";
+  try {
+    const entry = JSON.parse(line.toString("utf8")) as SessionTreeEntry;
+    if (entry?.type === "session_meta" && typeof entry.data?.scopeKey === "string") {
+      return entry.data.scopeKey.trim();
+    }
+  } catch { /* tolerate malformed legacy lines */ }
+  return "";
+}
+
+/** Read the first non-empty session_meta scopeKey within committedBytes, streaming in bounded chunks. */
+export function readSessionScopeKey(state: Pick<SessionDiskState, "filePath" | "committedBytes">): string {
+  if (state.committedBytes <= 0) return "";
+  let fd: number;
+  try { fd = fs.openSync(state.filePath, "r"); } catch { return ""; }
+  const chunk = Buffer.alloc(Math.min(SCOPE_SCAN_CHUNK_BYTES, state.committedBytes));
+  let offset = 0;
+  let remainder: Buffer = Buffer.alloc(0);
+  let discarding = false;
+  try {
+    while (offset < state.committedBytes) {
+      const want = Math.min(chunk.length, state.committedBytes - offset);
+      const read = fs.readSync(fd, chunk, 0, want, offset);
+      if (read <= 0) break;
+      offset += read;
+      let start = 0;
+      while (start < read) {
+        const nl = chunk.indexOf(0x0a, start);
+        const end = nl === -1 || nl >= read ? read : nl;
+        const slice = chunk.subarray(start, end);
+        if (nl === -1 || nl >= read) {
+          if (!discarding) {
+            if (remainder.length + slice.length > SCOPE_SCAN_MAX_LINE_BYTES) {
+              remainder = Buffer.alloc(0);
+              discarding = true;
+            } else {
+              remainder = remainder.length ? Buffer.concat([remainder, slice]) : Buffer.from(slice);
+            }
+          }
+          break;
+        }
+        if (!discarding) {
+          const line = remainder.length ? Buffer.concat([remainder, slice]) : slice;
+          const scopeKey = parseSessionMetaScopeKey(line);
+          if (scopeKey) return scopeKey;
+        }
+        remainder = Buffer.alloc(0);
+        discarding = false;
+        start = nl + 1;
+      }
+    }
+    if (!discarding && remainder.length) return parseSessionMetaScopeKey(remainder);
+  } catch { /* treat unreadable files as unscoped */ } finally {
+    fs.closeSync(fd);
+  }
+  return "";
+}
+
 export function computeActiveEntryIds(parentById: Map<string, string | null>, headId: string | null): Set<string> | null {
   if (!headId || !parentById.has(headId)) return null;
   const active = new Set<string>();
