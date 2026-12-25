@@ -228,6 +228,7 @@ Subcommands:
                [--from-start] [--max-bytes <n>] [--wait <sec>] [--no-advance] [--json]
   kill <jobId> [--signal TERM|KILL]       Stop a detached job process group (also: stop)`,
     search: `Usage: onlyloops search "<query>" [options]
+       onlyloops search list [--since <dur|iso>] [--cwd <path|all>] [--limit N]
        onlyloops search show <session_id> --around <entry_id> [-C N] [--full]
        onlyloops search reindex [--sessions-dir <dir>]
        onlyloops search status [--sessions-dir <dir>]

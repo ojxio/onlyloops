@@ -5,6 +5,7 @@ import { canWriteSqlitePath, loadSqliteModule } from "./fts-core.js";
 import { syncSessionIndex } from "./indexer.js";
 import {
   getSearchStatus,
+  listSessions,
   searchSessions,
   showSessionContext,
   type SearchEntryFilter,
@@ -96,6 +97,43 @@ export function searchCommand(root: string, args: ParsedArgs): void {
     console.log(
       `Reindexed ${res.scanned} session(s), ${res.indexedEntries} entries (${res.backend}, ${res.syncMs}ms) -> ${res.dbPath}`,
     );
+    return;
+  }
+
+  if (sub === "list") {
+    if (positionals.length !== 1) usage("Unexpected argument to search list");
+    for (const key of Object.keys(flags)) {
+      if (!["json", "sessions-dir", "cwd", "since", "scope", "limit", "include-current"].includes(key)) {
+        usage(`Unknown option --${key} for search list`);
+      }
+    }
+    const limit = parsePositiveInt(flags.limit, "limit", 1, 100);
+    let res;
+    try {
+      res = listSessions(root, {
+        cwd: typeof flags.cwd === "string" ? flags.cwd : undefined,
+        since: typeof flags.since === "string" ? flags.since : undefined,
+        scope: typeof flags.scope === "string" ? flags.scope : undefined,
+        includeCurrent: Boolean(flags["include-current"]),
+        limit,
+      });
+    } catch (error) {
+      throw new CliError("search_list_failed", 1, [{ message: error instanceof Error ? error.message : String(error) }], ["onlyloops search --help"], "onlyloops search");
+    }
+    if (asJson) {
+      emitResult("onlyloops search", { code: "search_listed", data: res });
+      return;
+    }
+    if (!res.items.length) {
+      console.log(`No sessions (${res.backend}, ${res.query_ms}ms).`);
+      return;
+    }
+    console.log(`${res.items.length}/${res.total_sessions} session(s) (${res.backend}, ${res.query_ms}ms)`);
+    for (const item of res.items) {
+      const label = item.name ? ` [${item.name}]` : "";
+      const cwd = item.cwd ? `  cwd=${item.cwd}` : "";
+      console.log(`${item.session_id}${label}  entries=${item.entry_count}  ${item.updated_at}${cwd}`);
+    }
     return;
   }
 

@@ -89,6 +89,35 @@ export interface SearchResponse {
 export interface ShowOptions { aroundEntryId: string; context?: number; full?: boolean; scope?: string; env?: NodeJS.ProcessEnv; }
 export interface ShowEntry { entry_id: string; seq: number; type: string; ts: string; is_active: boolean; text: string; truncated: boolean; }
 export interface ShowResponse { session_id: string; target_entry_id: string; window: { before: number; after: number }; entries: ShowEntry[]; }
+export interface ListSessionsOptions {
+  cwd?: string;
+  callerCwd?: string;
+  since?: string;
+  scope?: string;
+  includeCurrent?: boolean;
+  excludeSessionDir?: string;
+  excludeSessionId?: string;
+  limit?: number;
+  readOnly?: boolean;
+  nowMs?: number;
+  env?: NodeJS.ProcessEnv;
+}
+export interface SessionListItem {
+  session_id: string;
+  name?: string;
+  cwd?: string;
+  updated_at: string;
+  entry_count: number;
+  head_id: string | null;
+}
+export interface ListSessionsResponse {
+  sessions_dir: string;
+  backend: SearchBackend;
+  query_ms: number;
+  sync: { scanned: number; updated: number; sync_ms: number };
+  total_sessions: number;
+  items: SessionListItem[];
+}
 export interface SearchStatus {
   db_path: string; exists: boolean; backend: SearchBackend; schema_version?: string;
   sessions: number; entries: number; active_entries: number; db_bytes: number;
@@ -333,7 +362,7 @@ export function searchSessions(sessionsRoot: string, options: SearchOptions): Se
         const state = inspectSessionDiskState(root, row.session_id);
         if (!state) return "";
         const entry = readEntryAt(state.filePath, row.byte_offset, row.byte_len, state.committedBytes);
-        return entry ? buildSnippet(extractEntryText(entry, false), compiled.terms, DEFAULT_SNIPPET_MAX_CHARS) : "";
+        return entry ? buildSnippet(extractEntryText(entry, false), relaxed ? (compiled.relaxedTerms ?? compiled.terms) : compiled.terms, DEFAULT_SNIPPET_MAX_CHARS) : "";
       });
       return { sessions_dir: root, query: options.query, fts_query: ftsQueryUsed, backend, relaxed, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: totalSessions, items };
     } catch {
@@ -346,7 +375,7 @@ export function searchSessions(sessionsRoot: string, options: SearchOptions): Se
     candidates = scanJsonlCandidates(root, options, compiled, true, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, nowMs);
     if (candidates.length) { relaxed = true; ftsQueryUsed = compiled.relaxedFtsQuery; }
   }
-  const { totalSessions, items } = toResultItems(candidates, limit, Boolean(options.flat), (row) => buildSnippet(row.fallbackText ?? "", compiled.terms, DEFAULT_SNIPPET_MAX_CHARS));
+  const { totalSessions, items } = toResultItems(candidates, limit, Boolean(options.flat), (row) => buildSnippet(row.fallbackText ?? "", relaxed ? (compiled.relaxedTerms ?? compiled.terms) : compiled.terms, DEFAULT_SNIPPET_MAX_CHARS));
   return { sessions_dir: root, query: options.query, fts_query: ftsQueryUsed, backend: "jsonl-fallback", relaxed, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: totalSessions, items };
 }
 
@@ -448,4 +477,123 @@ export function getSearchStatus(sessionsRoot: string): SearchStatus {
   } catch {
     return { db_path: dbPath, exists: true, backend: "jsonl-fallback", sessions: listSessionDiskStates(root).length, entries: 0, active_entries: 0, db_bytes: stat.size };
   } finally { try { db?.close(); } catch { /* ignore */ } }
+}
+
+
+export function listSessions(sessionsRoot: string, options: ListSessionsOptions = {}): ListSessionsResponse {
+  const started = performance.now();
+  const root = path.resolve(sessionsRoot);
+  const env = options.env ?? process.env;
+  const nowMs = options.nowMs ?? Date.now();
+  const limit = Math.max(1, Math.min(MAX_LIMIT, Math.floor(options.limit ?? 20)));
+  const effectiveScope = resolveEffectiveScope(options.scope, env);
+  const excludeSessionId = options.excludeSessionId ?? resolveCurrentSessionId(root, env);
+  const excludeDirResolved = options.excludeSessionDir ? path.resolve(options.excludeSessionDir) : undefined;
+  const directoryKey = makeDirectoryKeyFn();
+  const callerCwd = options.callerCwd ?? process.cwd();
+  const filterCwdKey = options.cwd && options.cwd !== "all" ? directoryKey(options.cwd === "current" ? callerCwd : options.cwd) : undefined;
+  const sinceMs = options.since ? parseSinceMs(options.since, nowMs) : undefined;
+  const dbPath = resolveSearchDbPath(root);
+  const sqlite = loadSqliteModule();
+  const forceReadOnly = Boolean(options.readOnly) || !canWriteSqlitePath(dbPath);
+  let backend: SearchBackend = "jsonl-fallback";
+  let syncInfo = { scanned: 0, updated: 0, sync_ms: 0 };
+  if (sqlite && fs.existsSync(root)) {
+    if (!forceReadOnly) {
+      const sync = syncSessionIndex(root);
+      syncInfo = { scanned: sync.scanned, updated: sync.updated, sync_ms: sync.syncMs };
+      if (sync.backend === "sqlite-fts5") backend = "sqlite-fts5";
+    } else if (fs.existsSync(dbPath)) backend = "sqlite-fts5-readonly";
+  }
+  if (!fs.existsSync(root)) {
+    return { sessions_dir: root, backend, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: 0, items: [] };
+  }
+  if (backend !== "jsonl-fallback" && sqlite) {
+    let db: SqliteDatabase | undefined;
+    try {
+      db = openSqliteDb(sqlite, dbPath, true);
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (effectiveScope) { where.push("scope_key = ?"); params.push(effectiveScope); }
+      if (sinceMs !== undefined) { where.push("updated_at_ms >= ?"); params.push(sinceMs); }
+      if (!options.includeCurrent) {
+        if (excludeSessionId) { where.push("session_id != ?"); params.push(excludeSessionId); }
+        if (excludeDirResolved) { where.push("session_dir != ?"); params.push(excludeDirResolved); }
+      }
+      if (filterCwdKey) {
+        const cwdRows = db.prepare("SELECT DISTINCT cwd FROM sessions WHERE cwd IS NOT NULL").all() as Array<{ cwd: string }>;
+        const matchingCwds = cwdRows.map((r) => r.cwd).filter((cwd) => directoryKey(cwd) === filterCwdKey);
+        if (!matchingCwds.length) {
+          db.close();
+          return { sessions_dir: root, backend, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: 0, items: [] };
+        }
+        where.push(`cwd IN (${matchingCwds.map(() => "?").join(", ")})`);
+        params.push(...matchingCwds);
+      }
+      const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const countRow = db.prepare(`SELECT COUNT(*) AS cnt FROM sessions ${whereSql}`).get(...params);
+      const totalSessions = Number(countRow?.cnt ?? 0);
+      const rows = db.prepare(
+        `SELECT session_id, name, cwd, updated_at_ms, entry_count, head_id FROM sessions ${whereSql} ORDER BY updated_at_ms DESC, session_id ASC LIMIT ?`,
+      ).all(...params, limit);
+      db.close(); db = undefined;
+      return {
+        sessions_dir: root,
+        backend,
+        query_ms: Number((performance.now() - started).toFixed(2)),
+        sync: syncInfo,
+        total_sessions: totalSessions,
+        items: rows.map((row) => ({
+          session_id: String(row.session_id),
+          ...(typeof row.name === "string" && row.name ? { name: row.name } : {}),
+          ...(typeof row.cwd === "string" && row.cwd ? { cwd: row.cwd } : {}),
+          updated_at: new Date(Number(row.updated_at_ms)).toISOString(),
+          entry_count: Number(row.entry_count),
+          head_id: typeof row.head_id === "string" ? row.head_id : null,
+        })),
+      };
+    } catch {
+      try { db?.close(); } catch { /* ignore */ }
+      backend = "jsonl-fallback";
+    }
+  }
+  const items: Array<SessionListItem & { updatedAtMs: number }> = [];
+  for (const state of listSessionDiskStates(root)) {
+    if (!options.includeCurrent) {
+      if (excludeSessionId && state.sessionId === excludeSessionId) continue;
+      if (excludeDirResolved && path.resolve(state.sessionDir) === excludeDirResolved) continue;
+    }
+    const parsed = readCommittedLines(state.filePath, 0, state.committedBytes);
+    let cwd: string | null = null; let name: string | null = null; let scopeKey = ""; let updatedAtMs = state.fileMtimeMs;
+    for (const { entry } of parsed) {
+      const parsedTs = Date.parse(entry.timestamp);
+      if (Number.isFinite(parsedTs) && parsedTs > updatedAtMs) updatedAtMs = parsedTs;
+      if (entry.type === "session_meta") {
+        if (!cwd && typeof entry.data?.cwd === "string" && entry.data.cwd.trim()) cwd = entry.data.cwd.trim();
+        if (typeof entry.data?.name === "string" && entry.data.name.trim()) name = entry.data.name.trim();
+        if (!scopeKey && typeof entry.data?.scopeKey === "string" && entry.data.scopeKey.trim()) scopeKey = entry.data.scopeKey.trim();
+      }
+    }
+    if (effectiveScope && scopeKey !== effectiveScope) continue;
+    if (sinceMs !== undefined && updatedAtMs < sinceMs) continue;
+    if (filterCwdKey && (!cwd || directoryKey(cwd) !== filterCwdKey)) continue;
+    items.push({
+      session_id: state.sessionId,
+      ...(name ? { name } : {}),
+      ...(cwd ? { cwd } : {}),
+      updated_at: new Date(updatedAtMs).toISOString(),
+      entry_count: parsed.length,
+      head_id: state.headId,
+      updatedAtMs,
+    });
+  }
+  items.sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.session_id.localeCompare(b.session_id));
+  return {
+    sessions_dir: root,
+    backend: "jsonl-fallback",
+    query_ms: Number((performance.now() - started).toFixed(2)),
+    sync: syncInfo,
+    total_sessions: items.length,
+    items: items.slice(0, limit).map(({ updatedAtMs: _ignored, ...rest }) => rest),
+  };
 }

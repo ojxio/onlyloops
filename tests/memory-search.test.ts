@@ -6,6 +6,7 @@ import {
   buildSearchQuery,
   buildSnippet,
   getSearchStatus,
+  listSessions,
   INDEX_TOOL_RESULT_HEAD_BYTES,
   INDEX_TOOL_RESULT_TAIL_BYTES,
   parseSinceMs,
@@ -69,9 +70,18 @@ describe("memory-search fts-core helpers", () => {
     expect(buildSearchQuery("not found")?.ftsQuery).toBe('"not" "found"');
     expect(buildSearchQuery('""" ... !!!')).toBeNull();
 
-    // Caps alternation at 12 branches
-    const many = Array.from({ length: 20 }, (_, i) => `t${i}`).join("|");
-    expect(buildSearchQuery(many)?.branches).toHaveLength(12);
+    // Caps alternation at 24 branches
+    const many = Array.from({ length: 30 }, (_, i) => `t${i}`).join("|");
+    expect(buildSearchQuery(many)?.branches).toHaveLength(24);
+
+    // Relaxed fallback works beyond 6 terms and strips English stopwords
+    const longQ = buildSearchQuery("What was the name of the graduate program I finished in California?");
+    expect(longQ?.relaxedFtsQuery).toBe('"name" OR "graduate" OR "program" OR "finished" OR "California"');
+    expect(longQ?.relaxedTerms).toEqual(["name", "graduate", "program", "finished", "california"]);
+
+    // All-stopword query retains tokens instead of producing an empty relaxed query
+    const stopQ = buildSearchQuery("what is this that");
+    expect(stopQ?.relaxedFtsQuery).toBe('"what" OR "is" OR "this" OR "that"');
   });
 
   it("truncates large UTF-8 text cleanly at head and tail without splitting code points", () => {
@@ -353,5 +363,46 @@ describe("memory-search indexing and retrieval", () => {
     expect(corruptStatus.exists).toBe(true);
     expect(corruptStatus.backend).toBe("jsonl-fallback");
     expect(corruptStatus.sessions).toBe(1);
+  });
+
+  it("stems English words with Porter, rebuilds schema v2 indexes, and lists sessions safely", () => {
+    const root = makeTempDir("ol-opt-");
+    const s1 = path.join(root, "s1");
+    fs.mkdirSync(s1, { recursive: true });
+    const t1 = new SessionTree(s1, "s1");
+    t1.append("session_meta", { cwd: "/work/a", sessionId: "s1", scopeKey: "chat_a", name: "alpha" });
+    t1.append("user_message", { text: "I am graduating from college and visiting doctors about foo_bar_baz 会话搜索" });
+
+    const s2 = path.join(root, "s2");
+    fs.mkdirSync(s2, { recursive: true });
+    const t2 = new SessionTree(s2, "s2");
+    t2.append("session_meta", { cwd: "/work/b", sessionId: "s2", scopeKey: "chat_b", name: "beta" });
+    t2.append("user_message", { text: "completely unrelated beta record" });
+
+    // Porter stemming matches inflections while keeping underscore identifiers and CJK exact
+    const stemHit = searchSessions(root, { query: "graduated doctor", includeCurrent: true });
+    expect(stemHit.items.map((i) => i.session_id)).toEqual(["s1"]);
+    const idExact = searchSessions(root, { query: "foo_bar_baz", includeCurrent: true });
+    expect(idExact.items.map((i) => i.session_id)).toEqual(["s1"]);
+    expect(searchSessions(root, { query: "foo_bar", includeCurrent: true }).items).toEqual([]);
+    expect(searchSessions(root, { query: "会话", includeCurrent: true }).items.map((i) => i.session_id)).toEqual(["s1"]);
+
+    // >6-term natural question relaxes with stopwords stripped
+    const longHit = searchSessions(root, {
+      query: "What did I tell you about graduating from the college doctors?",
+      includeCurrent: true,
+    });
+    expect(longHit.relaxed).toBe(true);
+    expect(longHit.items[0]?.session_id).toBe("s1");
+
+    // listSessions respects scope hard-lock and current-session exclusion
+    const scoped = listSessions(root, { env: { ONLYLOOPS_SEARCH_SCOPE: "chat_a" } });
+    expect(scoped.items.map((i) => i.session_id)).toEqual(["s1"]);
+    const noCurrent = listSessions(root, { excludeSessionId: "s1", env: {} });
+    expect(noCurrent.items.map((i) => i.session_id)).toEqual(["s2"]);
+
+    // Schema v2 -> v3 auto-rebuild check
+    const status = getSearchStatus(root);
+    expect(status.schema_version).toBe("3");
   });
 });

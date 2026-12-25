@@ -6,7 +6,7 @@ import { loadSqliteModule, openSqliteDb } from "./fts-core.js";
 import { inspectSessionDiskState, readSessionScopeKey, resolveSearchDbPath } from "./indexer.js";
 
 export const MEMORY_SEARCH_PROMPT_FRAGMENT =
-  "Past session history is searchable via `onlyloops search <query>` (compact snippets) and `onlyloops search show <session_id> --around <entry_id>` (full context). Use it only when the task references prior sessions, past decisions, or earlier work not in the current workspace.";
+  "Past session history is searchable via `onlyloops search list` (browse sessions), `onlyloops search <query>` (prefer `term1|term2|term3` for broader recall), and `onlyloops search show <session_id> --around <entry_id>` (full context). Use it only when the task references prior sessions, past decisions, or earlier work not in the current workspace.";
 
 export interface MemorySearchModuleOptions {
   sessionsRoot?: string;
@@ -37,7 +37,7 @@ export function buildMemorySearchPromptFragment(
   const resolvedDefault = path.resolve(defaultSessionsRoot ?? path.join(resolveOnlyloopsHome({ env }), "sessions"));
   if (resolvedRoot === resolvedDefault) return MEMORY_SEARCH_PROMPT_FRAGMENT;
   const dirFlag = `--sessions-dir ${shellQuote(resolvedRoot)}`;
-  return `Past session history is searchable via \`onlyloops search ${dirFlag} <query>\` (compact snippets) and \`onlyloops search show ${dirFlag} <session_id> --around <entry_id>\` (full context). Use it only when the task references prior sessions, past decisions, or earlier work not in the current workspace.`;
+  return `Past session history is searchable via \`onlyloops search list ${dirFlag}\` (browse sessions), \`onlyloops search ${dirFlag} <query>\` (prefer \`term1|term2|term3\` for broader recall), and \`onlyloops search show ${dirFlag} <session_id> --around <entry_id>\` (full context). Use it only when the task references prior sessions, past decisions, or earlier work not in the current workspace.`;
 }
 
 function loadIndexedScopeRows(sessionsRoot: string): Map<string, IndexedScopeRow> | null {
