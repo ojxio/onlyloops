@@ -5,10 +5,10 @@ import type { FeishuWiringController, FeishuWiringOptions } from "./feishu-wirin
 
 export interface FeishuPreferencesDeps {
   wiring?: FeishuWiringOptions;
-  wiringCtrl?: FeishuWiringController<never>;
+  wiringCtrl?: Pick<FeishuWiringController<never>, "getBinding">;
   defaultModel?: string;
   defaultReasoningEffort?: ReasoningEffort;
-  listModels?(sessionId: string): string[] | Promise<string[]>;
+  listModels?(sessionOrChatId: string): string[] | Promise<string[]>;
   isCurrentSession(s: Conversation): boolean;
   send(s: Conversation, card: FeishuCard, anchor?: string): Promise<unknown>;
 }
@@ -20,10 +20,6 @@ export class FeishuChatPreferences {
 
   clearChat(chatId: string) {
     this.chatModels.delete(chatId);
-  }
-
-  initialReasoningEffort(bindingEffort?: ReasoningEffort): ReasoningEffort | undefined {
-    return bindingEffort ?? this.deps.defaultReasoningEffort;
   }
 
   selectModel(s: Conversation, model: string) {

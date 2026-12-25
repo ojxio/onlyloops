@@ -781,7 +781,7 @@ describe("Feishu /line model & thinking effort support", () => {
         model: "gpt-6",
         reasoningEffort: "xhigh",
       });
-      expect(parseWiringCommandArgs("model=default thinking=default")).toEqual({
+      expect(parseWiringCommandArgs("model=DEFAULT thinking=DEFAULT")).toEqual({
         model: null,
         reasoningEffort: null,
       });
@@ -877,6 +877,22 @@ describe("Feishu /line model & thinking effort support", () => {
     expect(inputForm?.elements.find((el) => el.tag === "input" && el.name === "model")).toBeTruthy();
     expect(JSON.stringify(inputForm)).toContain("120");
     expect(JSON.stringify(inputForm)).toContain("/model");
+
+    // <= 99 models whose long IDs exceed the 28 KB card budget also fall back with count and /model hint.
+    const longModels = Array.from({ length: 80 }, (_, i) => `provider/${"x".repeat(380)}-${i}`);
+    const sizeFallbackCard = renderFeishuWiringCard({
+      chatId: "oc_huge",
+      mode: "settings",
+      binding: baseBinding,
+      profiles: ["default"],
+      models: longModels,
+      locale: "zh-CN",
+    });
+    const sizeForm = sizeFallbackCard.body.elements.find((el) => el.tag === "form");
+    expect(sizeForm?.elements.find((el) => el.tag === "input" && el.name === "model")).toBeTruthy();
+    expect(JSON.stringify(sizeForm)).toContain("80");
+    expect(JSON.stringify(sizeForm)).toContain("/model");
+    expect(JSON.stringify(sizeForm)).toContain("卡片体积上限");
 
     // Standalone pick_thinking callbacks are intentionally not exposed; configure thinking via /line.
     expect(parseFeishuCardCallback({
@@ -1007,6 +1023,97 @@ describe("Feishu /line model & thinking effort support", () => {
       const thinkOutcome = await send("m_no_cmd", "/thinking high", "m_run1");
       expect(thinkOutcome.status).not.toBe("command");
       expect(replies.some((r) => r.content.includes("pick_thinking"))).toBe(false);
+
+      // Even when createSession ignores ctx.binding.reasoningEffort, the first turn still applies /line effort.
+      const applied: Array<string | undefined> = [];
+      const fallbackStore = new ChatBindingStore({ filePath: path.join(tmp, "fallback-chats.json") });
+      fallbackStore.set({
+        chatId: "oc_fb",
+        wired: true,
+        cwd: "/repo",
+        requireMention: true,
+        collaborators: [],
+        sandboxMode: "off",
+      });
+      const fbBridge = new FeishuSessionBridge({
+        gate: new ApprovalGate(),
+        replyInThread: true,
+        messenger: {
+          sendCard: async () => "m",
+          replyCard: async () => "r",
+          patchCard: async () => {},
+          sendEphemeralCard: async () => "e",
+          deleteEphemeralCard: async () => {},
+        },
+        wiring: { store: fallbackStore, ownerIds: ["ou_owner"] },
+        createSession(): FeishuSessionHost {
+          let effort: string | undefined;
+          return {
+            subscribe: () => () => {},
+            abort() {},
+            setReasoningEffort(value) { effort = value; },
+            async run() {
+              applied.push(effort);
+              return { text: "ok", stopReason: "completed" };
+            },
+          };
+        },
+      });
+      await fbBridge.handleMessage({ chatId: "oc_fb", chatType: "group", senderType: "user", senderId: "ou_owner", mentioned: true, messageId: "f1", text: "/line effort=xhigh" });
+      await fbBridge.handleMessage({ chatId: "oc_fb", chatType: "group", senderType: "user", senderId: "ou_owner", mentioned: true, messageId: "f2", text: "hi" });
+      expect(applied).toEqual(["xhigh"]);
+
+      // Busy + queued turn: /line effort=default during turn 1 resets effort at turn 2 boundary.
+      const queuedEfforts: Array<string | undefined> = [];
+      let notifyStarted!: () => void;
+      const started = new Promise<void>((r) => { notifyStarted = r; });
+      let unblockFirst!: () => void;
+      const firstGate = new Promise<void>((r) => { unblockFirst = r; });
+      const qStore = new ChatBindingStore({ filePath: path.join(tmp, "queued-chats.json") });
+      qStore.set({
+        chatId: "oc_q",
+        wired: true,
+        cwd: "/repo",
+        requireMention: true,
+        collaborators: [],
+        sandboxMode: "off",
+        reasoningEffort: "xhigh",
+      });
+      const qBridge = new FeishuSessionBridge({
+        gate: new ApprovalGate(),
+        replyInThread: true,
+        messenger: {
+          sendCard: async () => "m",
+          replyCard: async () => "r",
+          patchCard: async () => {},
+          sendEphemeralCard: async () => "e",
+          deleteEphemeralCard: async () => {},
+        },
+        wiring: { store: qStore, ownerIds: ["ou_owner"] },
+        createSession(): FeishuSessionHost {
+          let effort: string | undefined;
+          return {
+            subscribe: () => () => {},
+            abort() {},
+            setReasoningEffort(value) { effort = value; },
+            async run() {
+              if (queuedEfforts.length === 0) {
+                notifyStarted();
+                await firstGate;
+              }
+              queuedEfforts.push(effort);
+              return { text: "ok", stopReason: "completed" };
+            },
+          };
+        },
+      });
+      const q1 = qBridge.handleMessage({ chatId: "oc_q", chatType: "group", senderType: "user", senderId: "ou_owner", mentioned: true, messageId: "q1", text: "first" });
+      await started;
+      const q2 = qBridge.handleMessage({ chatId: "oc_q", chatType: "group", senderType: "user", senderId: "ou_owner", mentioned: true, messageId: "q2", text: "second", rootId: "q1" });
+      await qBridge.handleMessage({ chatId: "oc_q", chatType: "group", senderType: "user", senderId: "ou_owner", mentioned: true, messageId: "q3", text: "/line effort=default" });
+      unblockFirst();
+      await Promise.all([q1, q2]);
+      expect(queuedEfforts).toEqual(["xhigh", undefined]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

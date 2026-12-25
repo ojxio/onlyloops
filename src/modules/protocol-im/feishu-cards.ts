@@ -552,12 +552,15 @@ export function localizedWiringCard(locale: string | undefined, render: (msg: IM
 export function renderFeishuWiringCard(opts: FeishuWiringCardOptions): FeishuCard {
   const modelChoices = uniqueModelOptions(opts.models, opts.binding.model);
   const maxDropdownModels = WIRING_MODEL_SELECT_MAX - 1;
-  const canTryDropdown = modelChoices.length > 0 && modelChoices.length <= maxDropdownModels;
-  if (canTryDropdown) {
-    const dropdownCard = localizedWiringCard(opts.locale, msg => wiringForm(opts, msg, modelChoices, true));
-    if (bytes(dropdownCard) <= FEISHU_CARD_MAX_BYTES) return dropdownCard;
+  let fallbackReason: "count" | "size" | undefined;
+  if (modelChoices.length > maxDropdownModels) {
+    fallbackReason = "count";
+  } else if (modelChoices.length > 0) {
+    const dropdownCard = localizedWiringCard(opts.locale, msg => wiringForm(opts, msg, modelChoices, true, undefined));
+    if (dropdownCard.body.elements.some(el => el.tag === "form") && bytes(dropdownCard) <= FEISHU_CARD_MAX_BYTES) return dropdownCard;
+    fallbackReason = "size";
   }
-  return localizedWiringCard(opts.locale, msg => wiringForm(opts, msg, modelChoices, false));
+  return localizedWiringCard(opts.locale, msg => wiringForm(opts, msg, modelChoices, false, fallbackReason));
 }
 
 function wiringForm(
@@ -565,6 +568,7 @@ function wiringForm(
   msg: IMMessages,
   modelChoices: string[],
   useModelDropdown: boolean,
+  fallbackReason: "count" | "size" | undefined,
 ): FeishuCard {
   const isOffer = opts.mode === "offer";
   const initialSetup = opts.initialSetup || opts.publicSetup;
@@ -625,6 +629,7 @@ function wiringForm(
       msg,
       modelChoices,
       useModelDropdown,
+      fallbackReason,
       { md, plain, clip },
     ),
     md(msg.wiringTriggerModeLabel, "notation"),

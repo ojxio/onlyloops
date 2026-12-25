@@ -40,6 +40,7 @@ export function buildWiringModelThinkingFields<TField>(
   msg: IMMessages,
   modelChoices: string[],
   useModelDropdown: boolean,
+  fallbackReason: "count" | "size" | undefined,
   helpers: {
     md(content: string, textSize?: "notation" | "normal"): TField;
     plain(content: string): { tag: "plain_text"; content: string };
@@ -48,11 +49,13 @@ export function buildWiringModelThinkingFields<TField>(
 ): TField[] {
   const maxDropdownModels = WIRING_MODEL_SELECT_MAX - 1;
   const modelLabel =
-    !useModelDropdown && modelChoices.length > maxDropdownModels
+    !useModelDropdown && modelChoices.length > 0 && fallbackReason === "count"
       ? `${msg.wiringModelLabel}\n<font color='grey'>${msg.wiringModelDropdownHint(modelChoices.length, maxDropdownModels)}</font>`
-      : !useModelDropdown && opts.defaultModel && !opts.model
-        ? `${msg.wiringModelLabel}\n<font color='grey'>${msg.wiringModelCurrentHint(opts.defaultModel)}</font>`
-        : msg.wiringModelLabel;
+      : !useModelDropdown && modelChoices.length > 0 && fallbackReason === "size"
+        ? `${msg.wiringModelLabel}\n<font color='grey'>${msg.wiringModelSizeFallbackHint(modelChoices.length)}</font>`
+        : !useModelDropdown && opts.defaultModel && !opts.model
+          ? `${msg.wiringModelLabel}\n<font color='grey'>${msg.wiringModelCurrentHint(opts.defaultModel)}</font>`
+          : msg.wiringModelLabel;
   const modelField = (
     useModelDropdown
       ? {

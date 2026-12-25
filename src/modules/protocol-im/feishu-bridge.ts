@@ -85,7 +85,8 @@ export interface FeishuBridgeOptions {
   mentionsPath?: string;
   resolveMentions?(chatId: string): FeishuCardMention[] | Promise<FeishuCardMention[]>;
   listProviders?(sessionId: string): ProviderOptInCandidate[] | Promise<ProviderOptInCandidate[]>;
-  listModels?(sessionId: string): string[] | Promise<string[]>;
+  /** Called with sessionId for `/model` and chatId for `/line` wiring cards. */
+  listModels?(sessionOrChatId: string): string[] | Promise<string[]>;
   defaultModel?: string;
   defaultReasoningEffort?: ReasoningEffort;
   onImportProvider?(action: Extract<IMCallbackAction, { kind: "import_provider" }>): void | Promise<void>;
@@ -129,7 +130,7 @@ export class FeishuSessionBridge {
     }
     this.prefs = new FeishuChatPreferences({
       wiring: options.wiring,
-      wiringCtrl: this.wiringCtrl as FeishuWiringController<never> | undefined,
+      wiringCtrl: this.wiringCtrl,
       defaultModel: options.defaultModel,
       defaultReasoningEffort: options.defaultReasoningEffort,
       listModels: options.listModels,
@@ -270,9 +271,6 @@ export class FeishuSessionBridge {
         threadId: msg.threadId,
         host: this.options.createSession(id, ctx),
         ...(binding?.model ? { model: binding.model } : {}),
-        ...(this.prefs.initialReasoningEffort(binding?.reasoningEffort) !== undefined
-          ? { reasoningEffort: this.prefs.initialReasoningEffort(binding?.reasoningEffort) }
-          : {}),
         offered: new Set(),
         deliveredMessageIds: new Set(),
         imageDeliveries: new Map(),

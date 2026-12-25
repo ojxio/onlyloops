@@ -138,7 +138,7 @@ export function parseWiringCommandArgs(rawArgs: string): ParsedWiringCommandArgs
     else if (key === "mention" || key === "require_mention") out.requireMention = val !== "false" && val !== "0" && val !== "no";
     else if (key === "sandbox" || key === "sandbox_mode") out.sandboxMode = normalizeSandboxMode(val);
     else if (key === "memo" || key === "memo_enabled") out.memoEnabled = val !== "false" && val !== "0" && val !== "no";
-    else if (key === "model") out.model = val === "default" ? null : val;
+    else if (key === "model") out.model = val.toLowerCase() === "default" ? null : val;
     else if (key === "thinking" || key === "effort" || key === "reasoning" || key === "reasoning_effort") {
       const normalized = val.toLowerCase();
       if (normalized === "default") out.reasoningEffort = null;

@@ -28,6 +28,8 @@ const EN_MESSAGES = {
     `Leave empty for default (\`${defaultModel}\`).`,
   wiringModelDropdownHint: (total: number, max: number) =>
     `${total} available models (exceeds dropdown limit ${max}); leave empty for default or use \`/model <filter>\` to pick.`,
+  wiringModelSizeFallbackHint: (total: number) =>
+    `${total} available models (exceeds card size limit); leave empty for default or use \`/model <filter>\` to pick.`,
   wiringThinkingLabel: "**Thinking effort**",
   wiringThinkingPlaceholder: "Select thinking effort",
   wiringThinkingDefaultOption: (defaultEffort?: string) =>
@@ -104,6 +106,8 @@ const ZH_CN_MESSAGES: IMMessages = {
     `留空使用默认模型（\`${defaultModel}\`）。`,
   wiringModelDropdownHint: (total: number, max: number) =>
     `共 ${total} 个可用模型（超出下拉上限 ${max}）；留空使用默认，或发送 \`/model <关键词>\` 搜索点选。`,
+  wiringModelSizeFallbackHint: (total: number) =>
+    `共 ${total} 个可用模型（超出卡片体积上限）；留空使用默认，或发送 \`/model <关键词>\` 搜索点选。`,
   wiringThinkingLabel: "**思考强度 (reasoningEffort)**",
   wiringThinkingPlaceholder: "选择思考强度",
   wiringThinkingDefaultOption: (defaultEffort?: string) =>
