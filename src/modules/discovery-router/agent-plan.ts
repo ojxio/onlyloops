@@ -23,7 +23,7 @@ export interface AgentPlanLink {
 interface DriverModel {
   id: string;
   limit?: { context?: number; output?: number };
-  capabilities?: { reasoning?: boolean; toolcall?: boolean };
+  capabilities?: { reasoning?: boolean; toolcall?: boolean; input?: { text?: boolean; image?: boolean } };
 }
 const local = { type: "api", key: "local" } as const;
 interface AuthorizationFlow {
@@ -48,13 +48,22 @@ function limit(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 100_000_000 ? value : undefined;
 }
 
+function normalizeInput(value: unknown): Array<"text" | "image"> {
+  if (!Array.isArray(value)) return ["text"];
+  const input: Array<"text" | "image"> = [];
+  for (const item of value) {
+    if ((item === "text" || item === "image") && !input.includes(item)) input.push(item);
+  }
+  return input.length ? input : ["text"];
+}
+
 export function normalizeAgentPlanLink(raw: Record<string, unknown>): AgentPlanLink | undefined {
   if (typeof raw.digest !== "string" || !/^[a-f0-9]{64}$/.test(raw.digest) || !Array.isArray(raw.models)) return;
   const models = new Map<string, ModelSpec>();
   for (const row of raw.models) {
     if (typeof row?.id !== "string" || !/^agent-plan\/[a-zA-Z0-9][a-zA-Z0-9._:+-]{0,155}$/.test(row.id)) continue;
     models.set(row.id, {
-      id: row.id, input: ["text"], reasoning: row.reasoning === true,
+      id: row.id, input: normalizeInput(row.input), reasoning: row.reasoning === true,
       contextWindow: limit(row.contextWindow), maxOutputTokens: limit(row.maxOutputTokens),
     });
     if (models.size === 128) break;
@@ -193,10 +202,16 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
     throw new AgentPlanSignInFailure("models");
   }
   signal.throwIfAborted();
-  const models = Object.values(catalog).filter(row => row?.capabilities?.toolcall !== false).map(row => ({
-    id: typeof row?.id === "string" ? `agent-plan/${row.id}` : undefined,
-    contextWindow: row?.limit?.context, maxOutputTokens: row?.limit?.output, reasoning: row?.capabilities?.reasoning,
-  }));
+  const models = Object.values(catalog).filter(row => row?.capabilities?.toolcall !== false).map(row => {
+    const input: Array<"text" | "image"> = [];
+    if (row?.capabilities?.input?.text !== false) input.push("text");
+    if (row?.capabilities?.input?.image === true) input.push("image");
+    return {
+      id: typeof row?.id === "string" ? `agent-plan/${row.id}` : undefined,
+      input: input.length ? input : ["text"],
+      contextWindow: row?.limit?.context, maxOutputTokens: row?.limit?.output, reasoning: row?.capabilities?.reasoning,
+    };
+  });
   const link = normalizeAgentPlanLink({ digest, models, authorizationId: randomUUID() });
   if (!link) throw new AgentPlanSignInFailure("empty");
   return link;
