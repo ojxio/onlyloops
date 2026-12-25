@@ -29,7 +29,10 @@ import {
   buildUserPromptInput,
   clearConfigValueCache,
   collectMcpSecrets,
+  createReplLifecycle,
+  createSessionCloser,
   createSessionExtensionsRuntime,
+  installSessionSignalHandlers,
   createIMAdapterModule,
   createMeterXRayModule,
   discoverLocalProviders,
@@ -498,7 +501,10 @@ async function main(): Promise<void> {
     extraSecrets: mcpRuntime?.extraSecrets,
   });
 
+  const closeSession = createSessionCloser({ kernel, extensionRegistry, mcpRuntime });
+
   if (promptInput !== undefined) {
+    const clearSignals = installSessionSignalHandlers(closeSession);
     try {
       const jsonMode = Boolean(parsed.flags.json);
       const imJsonMode = Boolean(parsed.flags["im-json"]);
@@ -539,8 +545,8 @@ async function main(): Promise<void> {
       }
       return;
     } finally {
-      await extensionRegistry?.dispose();
-      await mcpRuntime?.close();
+      clearSignals();
+      await closeSession();
     }
   }
 
@@ -555,11 +561,9 @@ async function main(): Promise<void> {
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   startUpdateReminder(DEFAULT_HOME, allowNetwork, rl);
-  rl.once("close", () => {
-    void extensionRegistry?.dispose();
-    void mcpRuntime?.close();
-  });
+  const repl = createReplLifecycle(rl, closeSession, process.stdin);
   const ask = () => {
+    if (repl.finishIfClosed()) return;
     process.stdout.write("\n"); // Keep the spacer outside readline redraws.
     rl.question("onlyloops> ", async (line) => {
       const input = line.trim();
@@ -752,35 +756,32 @@ async function main(): Promise<void> {
         return ask();
       }
 
-      try {
-        if (input.startsWith("/") && extensionRegistry) {
-          const extCmd = await extensionRegistry.runCommand(input, {
-            cwd,
-            sessionId,
-            sessionDir,
-            log: (msg) => console.log(msg),
-          });
-          if (extCmd.handled) {
-            if (extCmd.output) console.log(extCmd.output);
-            return ask();
+      await repl.runTurn(async () => {
+        try {
+          if (input.startsWith("/") && extensionRegistry) {
+            const extCmd = await extensionRegistry.runCommand(input, { cwd, sessionId, sessionDir, log: (msg) => console.log(msg) });
+            if (extCmd.handled) {
+              if (extCmd.output) console.log(extCmd.output);
+              return;
+            }
           }
-        }
-        if (input.startsWith("/skill:")) {
-          const hit = expandSkillCommand(input, { cwd });
-          if (!hit) {
-            console.error(`Unknown skill command: ${input.split(/\s+/)[0]}. Run /skills to list available skills.`);
-            return ask();
+          if (input.startsWith("/skill:")) {
+            const hit = expandSkillCommand(input, { cwd });
+            if (!hit) {
+              console.error(`Unknown skill command: ${input.split(/\s+/)[0]}. Run /skills to list available skills.`);
+              return;
+            }
+            await kernel.run(hit.expanded);
+            process.stdout.write("\n");
+            return;
           }
-          await kernel.run(hit.expanded);
+          const effectiveInput = input.startsWith("/") ? expandSlashPrompt(input) : input;
+          await kernel.run(effectiveInput);
           process.stdout.write("\n");
-          return ask();
+        } catch (err) {
+          console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const effectiveInput = input.startsWith("/") ? expandSlashPrompt(input) : input;
-        await kernel.run(effectiveInput);
-        process.stdout.write("\n");
-      } catch (err) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      });
       ask();
     });
   };
