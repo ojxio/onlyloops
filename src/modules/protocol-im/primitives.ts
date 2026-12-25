@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { UsageMetrics } from "../../core/types.js";
+import type { ReasoningEffort, UsageMetrics } from "../../core/types.js";
 import type { CommandGuardian } from "../sandbox-guard/index.js";
 
 export type IMEventKind = "context_usage" | "progress" | "tool_activity" | "diff_summary" | "approval_required" | "context_pruned" | "artifact" | "final" | "error";
@@ -72,6 +72,7 @@ export type IMCallbackAction = (
   | { kind: "deny"; sessionId: string; requestId: string }
   | { kind: "reply_option"; sessionId: string; label: string; value?: string }
   | { kind: "pick_model"; sessionId: string; model: string }
+  | { kind: "pick_thinking"; sessionId: string; effort: ReasoningEffort | "default" }
   | { kind: "import_provider"; sessionId?: string; providerId: string }
   | {
       kind: "wire_submit" | "wire_save" | "wire_unwire" | "wire_dismiss";

@@ -1,6 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { ReasoningEffort } from "../../core/types.js";
+
+export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
+  "off", "minimal", "low", "medium", "high", "xhigh",
+] as const;
+
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return typeof value === "string" && (REASONING_EFFORTS as readonly string[]).includes(value);
+}
 import { resolveOnlyloopsHome } from "../user-instructions/index.js";
+
+export const WIRING_DEFAULT_MODEL_VALUE = "__onlyloops_default_model__";
 
 export type ChatSandboxMode = "off" | "best-effort" | "strict";
 
@@ -21,6 +32,8 @@ export interface ChatBinding {
   nativeCot?: boolean;
   /** Optional per-chat default model override. */
   model?: string;
+  /** Optional per-chat default reasoning/thinking effort override. */
+  reasoningEffort?: ReasoningEffort;
   updatedAt: string;
 }
 
@@ -85,26 +98,25 @@ export function normalizeSandboxMode(raw: unknown, fallback: ChatSandboxMode = "
   return fallback;
 }
 
-export function parseWiringCommandArgs(rawArgs: string): {
+export interface ParsedWiringCommandArgs {
   unwire?: boolean;
   cwd?: string;
   profile?: string;
   requireMention?: boolean;
   sandboxMode?: ChatSandboxMode;
   memoEnabled?: boolean;
-  model?: string;
-} {
+  /** String sets an override; null explicitly resets to the deployment default. */
+  model?: string | null;
+  /** Valid effort sets an override; null explicitly resets to the deployment default. */
+  reasoningEffort?: ReasoningEffort | null;
+  errors?: string[];
+}
+
+export function parseWiringCommandArgs(rawArgs: string): ParsedWiringCommandArgs {
   const trimmed = rawArgs.trim();
   if (!trimmed) return {};
   if (trimmed === "unwire" || trimmed === "off" || trimmed === "disconnect") return { unwire: true };
-  const out: {
-    cwd?: string;
-    profile?: string;
-    requireMention?: boolean;
-    sandboxMode?: ChatSandboxMode;
-    memoEnabled?: boolean;
-    model?: string;
-  } = {};
+  const out: ParsedWiringCommandArgs = {};
   let i = 0;
   while (i < trimmed.length) {
     while (i < trimmed.length && !trimmed[i]!.trim()) i++;
@@ -126,7 +138,17 @@ export function parseWiringCommandArgs(rawArgs: string): {
     else if (key === "mention" || key === "require_mention") out.requireMention = val !== "false" && val !== "0" && val !== "no";
     else if (key === "sandbox" || key === "sandbox_mode") out.sandboxMode = normalizeSandboxMode(val);
     else if (key === "memo" || key === "memo_enabled") out.memoEnabled = val !== "false" && val !== "0" && val !== "no";
-    else if (key === "model") out.model = val;
+    else if (key === "model") out.model = val === "default" ? null : val;
+    else if (key === "thinking" || key === "effort" || key === "reasoning" || key === "reasoning_effort") {
+      const normalized = val.toLowerCase();
+      if (normalized === "default") out.reasoningEffort = null;
+      else if (isReasoningEffort(normalized)) out.reasoningEffort = normalized;
+      else {
+        (out.errors ??= []).push(
+          `Invalid ${key}="${val}": expected default | ${REASONING_EFFORTS.join(" | ")}`,
+        );
+      }
+    }
   }
   return out;
 }
@@ -167,6 +189,7 @@ export class ChatBindingStore {
           ...(typeof binding.memoEnabled === "boolean" ? { memoEnabled: binding.memoEnabled } : {}),
           ...(typeof binding.nativeCot === "boolean" ? { nativeCot: binding.nativeCot } : {}),
           ...(typeof binding.model === "string" && binding.model ? { model: binding.model } : {}),
+          ...(isReasoningEffort(binding.reasoningEffort) ? { reasoningEffort: binding.reasoningEffort } : {}),
           updatedAt: typeof binding.updatedAt === "string" ? binding.updatedAt : new Date().toISOString(),
         });
       }
@@ -201,9 +224,18 @@ export class ChatBindingStore {
   }
 
   set(binding: Omit<ChatBinding, "updatedAt"> & { updatedAt?: string }): ChatBinding {
+    if (binding.reasoningEffort !== undefined && !isReasoningEffort(binding.reasoningEffort)) {
+      throw new Error(
+        `Invalid reasoningEffort "${String(binding.reasoningEffort)}": expected ${REASONING_EFFORTS.join(" | ")}`,
+      );
+    }
+    const { model: rawModel, reasoningEffort: rawEffort, ...rest } = binding;
+    const model = typeof rawModel === "string" && rawModel.trim() ? rawModel.trim() : undefined;
     const next: ChatBinding = {
-      ...binding,
+      ...rest,
       collaborators: [...new Set(binding.collaborators.map((id) => id.trim()).filter(Boolean))],
+      ...(model ? { model } : {}),
+      ...(rawEffort ? { reasoningEffort: rawEffort } : {}),
       updatedAt: binding.updatedAt ?? new Date().toISOString(),
     };
     this.save(next);

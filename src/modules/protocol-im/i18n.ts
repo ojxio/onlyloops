@@ -9,6 +9,8 @@ export interface WiringUpdatedParams {
   sandboxMode: string;
   requireMention: boolean;
   memoEnabled: boolean;
+  model?: string;
+  reasoningEffort?: string;
 }
 
 const EN_MESSAGES = {
@@ -18,8 +20,37 @@ const EN_MESSAGES = {
     `Native CoT messages are **${enabled ? "on" : "off"}** for this chat. Use \`/cot on\` or \`/cot off\` to change subsequent turns.`,
   wiringPublicTitle: "Group setup (owner confirmation required)",
   wiringSetupTitle: "Group setup (only visible to you)",
-  wiringModelLabel: "Model",
+  wiringModelLabel: "**Model**",
   wiringModelPlaceholder: "Default model",
+  wiringModelDefaultOption: (defaultModel?: string) =>
+    defaultModel ? `Default (${defaultModel})` : "Default",
+  wiringModelCurrentHint: (defaultModel: string) =>
+    `Leave empty for default (\`${defaultModel}\`).`,
+  wiringModelDropdownHint: (total: number, max: number) =>
+    `${total} available models (exceeds dropdown limit ${max}); leave empty for default or use \`/model <filter>\` to pick.`,
+  wiringThinkingLabel: "**Thinking effort**",
+  wiringThinkingPlaceholder: "Select thinking effort",
+  wiringThinkingDefaultOption: (defaultEffort?: string) =>
+    defaultEffort ? `default (${defaultEffort})` : "default (provider default)",
+  wiringThinkingOff: "off",
+  wiringThinkingMinimal: "minimal",
+  wiringThinkingLow: "low",
+  wiringThinkingMedium: "medium",
+  wiringThinkingHigh: "high",
+  wiringThinkingXhigh: "xhigh",
+  wiringInvalidArgsTitle: "Invalid wiring arguments (only visible to you)",
+  wiringInvalidThinkingToast: (value: string) =>
+    `Invalid thinking effort "${value}" (expected default | off | minimal | low | medium | high | xhigh)`,
+  thinkingTitle: "Thinking effort",
+  thinkingCurrent: (current: string, valid: string) =>
+    `Current thinking effort: \`${current}\`
+Select a level below or use \`/thinking <${valid}>\`.`,
+  thinkingUpdated: (value: string) => `Switched thinking effort to \`${value}\` for this chat.`,
+  thinkingUpdatedTitle: "Thinking updated",
+  thinkingInvalid: (value: string, valid: string) =>
+    `Invalid thinking effort \`${value}\`. Expected: \`${valid}\`.`,
+  thinkingDefaultBtn: (defaultEffort?: string) =>
+    defaultEffort ? `default (${defaultEffort})` : "default",
   wiringOfferTitle: "Group not wired yet (only visible to you)",
   wiringSettingsTitle: "Group wiring settings (only visible to you)",
   wiringChatId: (chatId: string) => `Chat ID: \`${chatId}\``,
@@ -55,7 +86,7 @@ const EN_MESSAGES = {
   wiringUnwiredNoticeBody: (chatId: string) => `Disconnected wiring for group \`${chatId}\`.`,
   wiringUpdatedNoticeTitle: "Group wiring updated (only visible to you)",
   wiringUpdatedNoticeBody: (p: WiringUpdatedParams) =>
-    `Group \`${p.chatId}\` wired: \`cwd=${p.cwd}\` · \`profile=${p.profile}\` · \`sandbox=${p.sandboxMode}\` · \`requireMention=${p.requireMention}\` · \`memo=${p.memoEnabled}\``,
+    `Group \`${p.chatId}\` wired: \`cwd=${p.cwd}\` · \`profile=${p.profile}\` · \`model=${p.model ?? "default"}\` · \`thinking=${p.reasoningEffort ?? "default"}\` · \`sandbox=${p.sandboxMode}\` · \`requireMention=${p.requireMention}\` · \`memo=${p.memoEnabled}\``,
   wiringToastClosed: "Closed",
   wiringToastUnwired: "Group unwired",
   wiringToastWired: "Group wired",
@@ -75,8 +106,37 @@ const ZH_CN_MESSAGES: IMMessages = {
     `当前聊天的原生 CoT 消息已**${enabled ? "开启" : "关闭"}**。发送 \`/cot on\` 或 \`/cot off\` 切换，下一轮生效。`,
   wiringPublicTitle: "群配置（需所有者确认）",
   wiringSetupTitle: "群配置（仅你可见）",
-  wiringModelLabel: "模型",
+  wiringModelLabel: "**模型 (model)**",
   wiringModelPlaceholder: "默认模型",
+  wiringModelDefaultOption: (defaultModel?: string) =>
+    defaultModel ? `默认 (${defaultModel})` : "默认",
+  wiringModelCurrentHint: (defaultModel: string) =>
+    `留空使用默认模型（\`${defaultModel}\`）。`,
+  wiringModelDropdownHint: (total: number, max: number) =>
+    `共 ${total} 个可用模型（超出下拉上限 ${max}）；留空使用默认，或发送 \`/model <关键词>\` 搜索点选。`,
+  wiringThinkingLabel: "**思考强度 (reasoningEffort)**",
+  wiringThinkingPlaceholder: "选择思考强度",
+  wiringThinkingDefaultOption: (defaultEffort?: string) =>
+    defaultEffort ? `default（默认：${defaultEffort}）` : "default（模型默认）",
+  wiringThinkingOff: "off（关闭）",
+  wiringThinkingMinimal: "minimal（极低）",
+  wiringThinkingLow: "low（低）",
+  wiringThinkingMedium: "medium（中）",
+  wiringThinkingHigh: "high（高）",
+  wiringThinkingXhigh: "xhigh（超高）",
+  wiringInvalidArgsTitle: "接线参数无效（仅你可见）",
+  wiringInvalidThinkingToast: (value: string) =>
+    `无效的思考强度 "${value}"（可选：default | off | minimal | low | medium | high | xhigh）`,
+  thinkingTitle: "思考强度",
+  thinkingCurrent: (current: string, valid: string) =>
+    `当前思考强度：\`${current}\`
+请点击下方按钮切换，或发送 \`/thinking <${valid}>\`。`,
+  thinkingUpdated: (value: string) => `已将本群/会话的思考强度切换为 \`${value}\`。`,
+  thinkingUpdatedTitle: "思考强度已更新",
+  thinkingInvalid: (value: string, valid: string) =>
+    `无效的思考强度 \`${value}\`，可选值：\`${valid}\`。`,
+  thinkingDefaultBtn: (defaultEffort?: string) =>
+    defaultEffort ? `default（${defaultEffort}）` : "default（默认）",
   wiringOfferTitle: "此群尚未接入（仅你可见）",
   wiringSettingsTitle: "群接线设置（仅你可见）",
   wiringChatId: (chatId: string) => `群 ID：\`${chatId}\``,
@@ -110,7 +170,7 @@ const ZH_CN_MESSAGES: IMMessages = {
   wiringUnwiredNoticeBody: (chatId: string) => `已断开群 \`${chatId}\` 的接线。`,
   wiringUpdatedNoticeTitle: "群接线已更新（仅你可见）",
   wiringUpdatedNoticeBody: (p: WiringUpdatedParams) =>
-    `群 \`${p.chatId}\` 已接线：\`cwd=${p.cwd}\` · \`profile=${p.profile}\` · \`sandbox=${p.sandboxMode}\` · \`requireMention=${p.requireMention}\` · \`memo=${p.memoEnabled}\``,
+    `群 \`${p.chatId}\` 已接线：\`cwd=${p.cwd}\` · \`profile=${p.profile}\` · \`model=${p.model ?? "default"}\` · \`thinking=${p.reasoningEffort ?? "default"}\` · \`sandbox=${p.sandboxMode}\` · \`requireMention=${p.requireMention}\` · \`memo=${p.memoEnabled}\``,
   wiringToastClosed: "已关闭",
   wiringToastUnwired: "已断开此群接线",
   wiringToastWired: "已接入此群",

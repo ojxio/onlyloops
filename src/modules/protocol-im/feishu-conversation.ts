@@ -1,5 +1,5 @@
 import type { RunResult } from "../../core/kernel.js";
-import type { KernelEvent, UserPromptInput } from "../../core/types.js";
+import type { KernelEvent, ReasoningEffort, UserPromptInput } from "../../core/types.js";
 
 export interface FeishuSessionHost {
   run(input: UserPromptInput): Promise<Pick<RunResult, "text" | "stopReason">>;
@@ -7,6 +7,7 @@ export interface FeishuSessionHost {
   abort(): void;
   steer?(input: UserPromptInput): void;
   setRequestedModel?(model: string): void;
+  setReasoningEffort?(effort: ReasoningEffort | undefined): void;
 }
 
 export type TurnMessage = {
@@ -29,6 +30,7 @@ export interface Conversation {
   anchor?: string;
   host: FeishuSessionHost;
   model?: string;
+  reasoningEffort?: ReasoningEffort;
   stale?: boolean;
   offered: Set<string>;
   deliveredMessageIds: Set<string>;

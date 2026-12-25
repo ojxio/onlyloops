@@ -1,3 +1,4 @@
+import type { ReasoningEffort } from "../../core/types.js";
 import { startsWithToken } from "./feishu-tokens.js";
 import { createHash } from "node:crypto";
 import type { Conversation, FeishuSessionHost, TurnMessage } from "./feishu-conversation.js";
@@ -8,7 +9,6 @@ import { ApprovalGate, TurnSnapshotTracker, type IMCallbackAction } from "./prim
 import {
   parseFeishuCardCallback,
   renderFeishuFinalCard,
-  renderFeishuModelListCard,
   renderFeishuNoticeCard,
   renderFeishuApprovalCard,
   renderFeishuProviderOptInCard,
@@ -28,6 +28,7 @@ import { deliverTerminalFallback } from "./feishu-delivery.js";
 import { FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, type FeishuQuotedMessage } from "./feishu-openapi.js";
 import { FeishuAnchorStore, addBounded, isFeishuAddressedElsewhere, type FeishuInboundMention } from "./feishu-anchors.js";
 import { FeishuInbox, isElsewhere, type AdmittedMessage, type FeishuMessage } from "./feishu-inbox.js";
+import { FeishuChatPreferences } from "./feishu-preferences.js";
 import { FeishuWiringController, type FeishuWiringOptions } from "./feishu-wiring-controller.js";
 export {
   FeishuOpenApiClient,
@@ -86,6 +87,7 @@ export interface FeishuBridgeOptions {
   listProviders?(sessionId: string): ProviderOptInCandidate[] | Promise<ProviderOptInCandidate[]>;
   listModels?(sessionId: string): string[] | Promise<string[]>;
   defaultModel?: string;
+  defaultReasoningEffort?: ReasoningEffort;
   onImportProvider?(action: Extract<IMCallbackAction, { kind: "import_provider" }>): void | Promise<void>;
   onError?(error: unknown): void;
 }
@@ -95,7 +97,7 @@ export class FeishuSessionBridge {
   private readonly background = new Set<Promise<unknown>>();
   private readonly sessions = new Map<string, Conversation>();
   private readonly cotDisabledChats = new Set<string>();
-  private readonly chatModels = new Map<string, string>();
+  private readonly prefs: FeishuChatPreferences;
   private readonly unread = new Map<string, { count: number; after_ms: number; last_message_id?: string; mentions_others: boolean }>();
   private readonly history: FeishuHistory;
   private readonly anchors: FeishuAnchorStore;
@@ -116,12 +118,25 @@ export class FeishuSessionBridge {
         wiring: options.wiring,
         messenger: this.messenger,
         defaultRequireMention: options.requireMention ?? true,
+        defaultModel: options.defaultModel,
+        defaultReasoningEffort: options.defaultReasoningEffort,
+        listModels: options.listModels ? (chatId) => options.listModels!(chatId) : undefined,
         locale: options.locale,
         evictChatSessions: (chatId, opts) => this.evictChatSessions(chatId, opts),
         replayMessage: (msg) => this.trackBackground(this.dispatch(msg)).then(() => {}),
         onError: options.onError,
       });
     }
+    this.prefs = new FeishuChatPreferences({
+      wiring: options.wiring,
+      wiringCtrl: this.wiringCtrl as FeishuWiringController<never> | undefined,
+      defaultModel: options.defaultModel,
+      defaultReasoningEffort: options.defaultReasoningEffort,
+      locale: options.locale,
+      listModels: options.listModels,
+      isCurrentSession: (s) => !s.stale && this.sessions.get(s.id) === s,
+      send: (s, card, anchor) => this.send(s, card, anchor),
+    });
     if (options.reactions !== false && this.messenger.addReaction && this.messenger.removeReaction) {
       this.reactions = new FeishuReactionStateMachine({
         transport: {
@@ -175,7 +190,7 @@ export class FeishuSessionBridge {
   }
 
   private evictChatSessions(chatId: string, opts?: { abortBusy?: boolean }) {
-    this.chatModels.delete(chatId);
+    this.prefs.clearChat(chatId);
     for (const [id, session] of this.sessions.entries()) {
       if (session.chatId !== chatId) continue;
       if (!session.busy && session.queue.length === 0) {
@@ -256,6 +271,9 @@ export class FeishuSessionBridge {
         threadId: msg.threadId,
         host: this.options.createSession(id, ctx),
         ...(binding?.model ? { model: binding.model } : {}),
+        ...(this.prefs.initialReasoningEffort(msg.chatId, binding?.reasoningEffort) !== undefined
+          ? { reasoningEffort: this.prefs.initialReasoningEffort(msg.chatId, binding?.reasoningEffort) }
+          : {}),
         offered: new Set(),
         deliveredMessageIds: new Set(),
         imageDeliveries: new Map(),
@@ -309,69 +327,6 @@ export class FeishuSessionBridge {
       wiring.onBindingChange?.(saved);
     } else if (nativeCot) this.cotDisabledChats.delete(s.chatId);
     else this.cotDisabledChats.add(s.chatId);
-  }
-
-  private selectModel(s: Conversation, model: string) {
-    if (!s.host.setRequestedModel) throw new Error("Session host does not support model selection");
-    if (s.stale || this.sessions.get(s.id) !== s) throw new Error("Session is no longer current");
-    const wiring = s.chatType === "p2p" ? undefined : this.options.wiring;
-    if (wiring) {
-      const binding = wiring.store.get(s.chatId);
-      if (!binding?.wired) throw new Error("Chat is not wired");
-      // Existing hosts adopt the saved selection at the next turn boundary.
-      const saved = wiring.store.set({ ...binding, model, updatedAt: new Date().toISOString() });
-      wiring.onBindingChange?.(saved);
-    } else {
-      if (!s.busy) this.applyModel(s, model);
-      this.chatModels.set(s.chatId, model);
-    }
-  }
-
-  private selectedModel(s: Conversation) {
-    if (s.chatType !== "p2p" && this.wiringCtrl) return this.wiringCtrl.getBinding(s.chatId)?.model ?? s.model;
-    return this.chatModels.get(s.chatId) ?? s.model;
-  }
-
-  private applyModel(s: Conversation, model: string) {
-    if (!s.host.setRequestedModel) throw new Error("Session host does not support model selection");
-    s.host.setRequestedModel(model);
-    s.model = model;
-  }
-
-  private async handleModelCommand(s: Conversation, rawArg: string, anchor?: string) {
-    const query = rawArg.trim();
-    const current = this.selectedModel(s) ?? this.options.defaultModel;
-    if (!this.options.listModels) {
-      if (!query) {
-        await this.send(s, renderFeishuNoticeCard(`Current model: \`${current ?? "(auto)"}\`\nUse \`/model <model-id>\` to switch.`, { title: "Model", color: "blue" }), anchor);
-        return;
-      }
-      this.selectModel(s, query);
-      return;
-    }
-    const all = await this.options.listModels(s.id);
-    if (!query) {
-      await this.send(s, renderFeishuModelListCard({ current, models: all, total: all.length, sessionId: s.id }), anchor);
-      return;
-    }
-    const lower = query.toLowerCase();
-    const exact = all.find(m => m.toLowerCase() === lower);
-    if (exact) {
-      this.selectModel(s, exact);
-      await this.send(s, renderFeishuNoticeCard(`Switched model to \`${exact}\` for this chat.`, { title: "Model updated", color: "green" }), anchor);
-      return;
-    }
-    const matches = all.filter(m => m.toLowerCase().includes(lower));
-    if (matches.length === 1) {
-      this.selectModel(s, matches[0]!);
-      await this.send(s, renderFeishuNoticeCard(`Switched model to \`${matches[0]!}\` for this chat.`, { title: "Model updated", color: "green" }), anchor);
-      return;
-    }
-    if (matches.length > 1) {
-      await this.send(s, renderFeishuModelListCard({ current, filter: query, models: matches, total: all.length, sessionId: s.id }), anchor);
-      return;
-    }
-    await this.send(s, renderFeishuNoticeCard(`No models matching \`${query}\` (${all.length} available). Send \`/model\` to view all.`, { title: "Model not found", color: "orange" }), anchor);
   }
 
   async handleMessage(msg: FeishuMessage): Promise<FeishuInboundOutcome> {
@@ -448,8 +403,12 @@ export class FeishuSessionBridge {
       return { status: "command", sessionId: s.id, command: "/cot" };
     }
     if (startsWithToken(commandText, "/model")) {
-      await this.handleModelCommand(s, commandText.slice(6), msg.messageId);
+      await this.prefs.handleModelCommand(s, commandText.slice(6), msg.messageId);
       return { status: "command", sessionId: s.id, command: "/model" };
+    }
+    if (startsWithToken(commandText, "/thinking")) {
+      await this.prefs.handleThinkingCommand(s, commandText.slice(9), msg.messageId);
+      return { status: "command", sessionId: s.id, command: "/thinking" };
     }
     if (commandText === "/providers") {
       const list = await this.options.listProviders?.(s.id) ?? [];
@@ -556,7 +515,8 @@ export class FeishuSessionBridge {
 
   private async turn(s: Conversation, { input, displayTitle, messageId: anchor, threadId, reactionMessageId, senderId }: TurnMessage) {
     // Resolve at the turn boundary so queued work follows the latest chat selection.
-    const model = this.selectedModel(s);
+    const model = this.prefs.selectedModel(s);
+    const effort = this.prefs.selectedReasoningEffort(s);
     const tracker = new TurnSnapshotTracker(s.id, displayTitle);
     if (model) tracker.setModel(model);
     const active: NonNullable<Conversation["active"]> = {
@@ -655,7 +615,8 @@ export class FeishuSessionBridge {
       let outcome: "done" | "aborted" | "failed" = "aborted";
       try {
         if (!active.stop) {
-          if (model && model !== s.model) this.applyModel(s, model);
+          if (s.host.setRequestedModel && model && model !== s.model) this.prefs.applyModel(s, model);
+          if (s.host.setReasoningEffort && effort !== s.reasoningEffort) this.prefs.applyReasoningEffort(s, effort);
           active.executing = true;
           this.reactions?.confirmed(reactionMessageId);
           reactionSettled = true;
@@ -765,15 +726,23 @@ export class FeishuSessionBridge {
         catch (error) { s?.offered.add(action.providerId); throw error; }
         return toast("info", "Provider enabled");
       }
-      if (!s || (s.stale && (action.kind === "pick_model" || action.kind === "reply_option"))) {
+      if (!s || (s.stale && (action.kind === "pick_model" || action.kind === "pick_thinking" || action.kind === "reply_option"))) {
         return toast("error", "Session unavailable");
       }
       switch (action.kind) {
         case "stop": this.stopTurn(s); break;
         case "pick_model":
-          this.selectModel(s, action.model);
+          this.prefs.selectModel(s, action.model);
           void this.trackBackground(this.send(s, renderFeishuNoticeCard(`Switched model to \`${action.model}\` for this chat.`, { title: "Model updated", color: "green" }))).catch(e => this.options.onError?.(e));
           return toast("info", `Model: ${action.model}`);
+        case "pick_thinking": {
+          const msg = getIMMessages(this.options.locale);
+          const nextEffort = action.effort === "default" ? undefined : action.effort;
+          this.prefs.selectReasoningEffort(s, nextEffort);
+          const label = nextEffort ?? (this.options.defaultReasoningEffort ? `default (${this.options.defaultReasoningEffort})` : "default");
+          void this.trackBackground(this.send(s, renderFeishuNoticeCard(msg.thinkingUpdated(label), { title: msg.thinkingUpdatedTitle, color: "green" }))).catch(e => this.options.onError?.(e));
+          return toast("info", `${msg.thinkingTitle}: ${label}`);
+        }
         case "approve": case "deny": {
           const pending = this.options.gate.listPending(s.id).find(a => a.requestId === action.requestId);
           const owner = pending?.ownerActorId ?? s.active?.senderId;

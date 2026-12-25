@@ -2,11 +2,14 @@ import { startsWithToken } from "./feishu-tokens.js";
 import { redact } from "./redact.js";
 import os from "node:os";
 import path from "node:path";
+import type { ReasoningEffort } from "../../core/types.js";
 import type { IMCallbackAction } from "./primitives.js";
 import { localizedWiringCard, renderFeishuNoticeCard, renderFeishuWiringCard, type FeishuCard } from "./feishu-cards.js";
 import type { FeishuMessenger } from "./feishu-openapi.js";
 import {
   ChatBindingStore,
+  WIRING_DEFAULT_MODEL_VALUE,
+  isReasoningEffort,
   listAvailableProfiles,
   normalizeSandboxMode,
   parseWiringCommandArgs,
@@ -73,6 +76,9 @@ export interface WiringControllerDeps<TMessage extends { chatId: string; message
   wiring: FeishuWiringOptions;
   messenger: FeishuMessenger;
   defaultRequireMention: boolean;
+  defaultModel?: string;
+  defaultReasoningEffort?: ReasoningEffort;
+  listModels?(chatId: string): string[] | Promise<string[]>;
   locale?: IMLocale | string;
   evictChatSessions(chatId: string, opts?: { abortBusy?: boolean }): void;
   replayMessage(msg: TMessage): Promise<void>;
@@ -124,6 +130,7 @@ export class FeishuWiringController<
     const binding = {
       cwd: existing?.cwd ?? wiring.defaultCwd ?? process.cwd(),
       model: existing?.model,
+      reasoningEffort: existing?.reasoningEffort,
       profile: existing?.profile,
       requireMention: existing?.requireMention ?? defaultRequireMention,
       collaborators: existing?.collaborators ?? [],
@@ -131,6 +138,14 @@ export class FeishuWiringController<
       memoEnabled: existing?.memoEnabled ?? false,
     };
     const profiles = listAvailableProfiles({ profilesDir: wiring.profilesDir });
+    let models: string[] | undefined;
+    if (this.deps.listModels) {
+      try {
+        models = await this.deps.listModels(chatId);
+      } catch (error) {
+        this.deps.onError?.(error);
+      }
+    }
     const prev = this.pending.get(chatId);
     if (prev?.cardMessageId) {
       await this.dismissCard(prev.cardMessageId);
@@ -141,6 +156,9 @@ export class FeishuWiringController<
       mode,
       binding,
       profiles,
+      models,
+      defaultModel: this.deps.defaultModel,
+      defaultReasoningEffort: this.deps.defaultReasoningEffort,
       workspacePresets: wiring.workspacePresets,
       originMessageId: effectiveOrigin?.messageId,
       hasPendingMessage: Boolean(effectiveOrigin),
@@ -175,13 +193,25 @@ export class FeishuWiringController<
         );
         return { handled: true };
       }
+      if (parsed.errors?.length) {
+        await this.sendCard(
+          msg.chatId,
+          msg.senderId!,
+          localizedWiringCard(locale, t => renderFeishuNoticeCard(
+            parsed.errors!.join("\n"),
+            { title: t.wiringInvalidArgsTitle, color: "orange" },
+          )),
+        );
+        return { handled: true };
+      }
       const hasInlineUpdates =
         parsed.cwd !== undefined ||
         parsed.profile !== undefined ||
         parsed.requireMention !== undefined ||
         parsed.sandboxMode !== undefined ||
         parsed.memoEnabled !== undefined ||
-        parsed.model !== undefined;
+        parsed.model !== undefined ||
+        parsed.reasoningEffort !== undefined;
       if (hasInlineUpdates) {
         const existing = wiring.store.get(msg.chatId);
         const next = wiring.store.set({
@@ -198,7 +228,8 @@ export class FeishuWiringController<
           allowNetwork: existing?.allowNetwork,
           memoEnabled: parsed.memoEnabled ?? existing?.memoEnabled ?? false,
           nativeCot: existing?.nativeCot,
-          model: parsed.model ?? existing?.model,
+          model: parsed.model === null ? undefined : (parsed.model ?? existing?.model),
+          reasoningEffort: parsed.reasoningEffort === null ? undefined : (parsed.reasoningEffort ?? existing?.reasoningEffort),
         });
         this.deps.evictChatSessions(msg.chatId);
         const prev = this.pending.get(msg.chatId);
@@ -213,6 +244,8 @@ export class FeishuWiringController<
               chatId: msg.chatId,
               cwd: next.cwd,
               profile: next.profile ?? "default",
+              model: next.model,
+              reasoningEffort: next.reasoningEffort,
               sandboxMode: next.sandboxMode,
               requireMention: next.requireMention,
               memoEnabled: Boolean(next.memoEnabled),
@@ -297,6 +330,26 @@ export class FeishuWiringController<
         ? form.memo_enabled === "true" || form.memo_enabled === true
         : Boolean(existing?.memoEnabled);
 
+    let reasoningEffort: ReasoningEffort | undefined = existing?.reasoningEffort;
+    if (form.reasoning_effort !== undefined) {
+      if (typeof form.reasoning_effort !== "string") {
+        return toast("error", t.wiringInvalidThinkingToast(String(form.reasoning_effort)));
+      }
+      const normalizedEffort = form.reasoning_effort.trim().toLowerCase();
+      if (!normalizedEffort || normalizedEffort === "default") {
+        reasoningEffort = undefined;
+      } else if (isReasoningEffort(normalizedEffort)) {
+        reasoningEffort = normalizedEffort;
+      } else {
+        return toast("error", t.wiringInvalidThinkingToast(normalizedEffort));
+      }
+    }
+    let model: string | undefined = existing?.model;
+    if (typeof form.model === "string") {
+      const trimmedModel = form.model.trim();
+      model = !trimmedModel || trimmedModel === WIRING_DEFAULT_MODEL_VALUE ? undefined : trimmedModel;
+    }
+
     const saved = wiring.store.set({
       chatId: action.chatId,
       wired: true,
@@ -308,7 +361,8 @@ export class FeishuWiringController<
       allowNetwork: existing?.allowNetwork,
       memoEnabled,
       nativeCot: existing?.nativeCot,
-      model: typeof form.model === "string" ? form.model.trim() || undefined : existing?.model,
+      model,
+      reasoningEffort,
     });
     this.deps.evictChatSessions(action.chatId);
     this.pending.delete(action.chatId);

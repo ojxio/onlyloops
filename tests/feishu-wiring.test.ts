@@ -771,3 +771,284 @@ it.each(["text", "post"])("preserves ambiguous same-name %s mentions through hos
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+describe("Feishu /line model & thinking effort systematic support", () => {
+  it("parses, validates, persists, and resets model and reasoningEffort in ChatBindingStore and inline /line args", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "onlyloops-effort-"));
+    try {
+      const filePath = path.join(tmp, "chats.json");
+      expect(parseWiringCommandArgs("model=gpt-6 effort=xhigh")).toEqual({
+        model: "gpt-6",
+        reasoningEffort: "xhigh",
+      });
+      expect(parseWiringCommandArgs("model=default thinking=default")).toEqual({
+        model: null,
+        reasoningEffort: null,
+      });
+      expect(parseWiringCommandArgs("reasoning_effort=HIGH")).toEqual({
+        reasoningEffort: "high",
+      });
+      expect(parseWiringCommandArgs("effort=turbo").errors?.[0]).toContain("Invalid effort");
+
+      const store = new ChatBindingStore({ filePath });
+      const saved = store.set({
+        chatId: "oc_e",
+        wired: true,
+        cwd: "/repo",
+        requireMention: true,
+        collaborators: [],
+        sandboxMode: "off",
+        model: "  m1  ",
+        reasoningEffort: "xhigh",
+      });
+      expect(saved.model).toBe("m1");
+      expect(saved.reasoningEffort).toBe("xhigh");
+      expect(() => store.set({ ...saved, reasoningEffort: "turbo" as never })).toThrow(/Invalid reasoningEffort/);
+
+      // Corrupt on-disk reasoningEffort is ignored cleanly on load.
+      fs.writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        chats: {
+          oc_e: { ...saved, reasoningEffort: "turbo" },
+        },
+      }));
+      const reloaded = new ChatBindingStore({ filePath });
+      expect(reloaded.get("oc_e")?.reasoningEffort).toBeUndefined();
+      expect(reloaded.get("oc_e")?.model).toBe("m1");
+
+      // Explicit reset omits both optional fields.
+      const cleared = reloaded.set({ ...reloaded.get("oc_e")!, model: undefined, reasoningEffort: undefined });
+      expect("model" in cleared).toBe(false);
+      expect("reasoningEffort" in cleared).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("renders model dropdown when within limit, falls back to input above limit, and renders thinking select & picker", () => {
+    const baseBinding = {
+      cwd: "/repo",
+      requireMention: true,
+      collaborators: [] as string[],
+      sandboxMode: "off" as const,
+      memoEnabled: false,
+    };
+    const dropdownCard = renderFeishuWiringCard({
+      chatId: "oc_m",
+      mode: "settings",
+      binding: { ...baseBinding, model: "custom-old", reasoningEffort: "high" },
+      profiles: ["default"],
+      models: ["model-a", "model-b"],
+      defaultModel: "model-a",
+      defaultReasoningEffort: "medium",
+      locale: "zh-CN",
+    });
+    const dropdownForm = dropdownCard.body.elements.find((el) => el.tag === "form");
+    const modelSelect = dropdownForm?.elements.find((el) => el.tag === "select_static" && el.name === "model");
+    expect(modelSelect).toMatchObject({
+      initial_option: "custom-old",
+    });
+    if (modelSelect && modelSelect.tag === "select_static") {
+      expect(modelSelect.options.map((o) => o.value)).toEqual([
+        "__onlyloops_default_model__",
+        "custom-old",
+        "model-a",
+        "model-b",
+      ]);
+    }
+    const effortSelect = dropdownForm?.elements.find((el) => el.tag === "select_static" && el.name === "reasoning_effort");
+    expect(effortSelect).toMatchObject({ initial_option: "high" });
+    if (effortSelect && effortSelect.tag === "select_static") {
+      expect(effortSelect.options.map((o) => o.value)).toEqual([
+        "default", "off", "minimal", "low", "medium", "high", "xhigh",
+      ]);
+    }
+
+    const manyModels = Array.from({ length: 120 }, (_, i) => `provider/model-${i}`);
+    const inputCard = renderFeishuWiringCard({
+      chatId: "oc_big",
+      mode: "settings",
+      binding: baseBinding,
+      profiles: ["default"],
+      models: manyModels,
+      locale: "zh-CN",
+    });
+    const inputForm = inputCard.body.elements.find((el) => el.tag === "form");
+    expect(inputForm?.elements.find((el) => el.tag === "input" && el.name === "model")).toBeTruthy();
+    expect(JSON.stringify(inputForm)).toContain("120");
+    expect(JSON.stringify(inputForm)).toContain("/model");
+
+    expect(parseFeishuCardCallback({
+      operator: { open_id: "ou_owner" },
+      action: { value: { kind: "pick_thinking", sessionId: "s1", effort: "xhigh" } },
+    })).toEqual({ kind: "pick_thinking", sessionId: "s1", effort: "xhigh", actorId: "ou_owner" });
+    expect(parseFeishuCardCallback({
+      operator: { open_id: "ou_owner" },
+      action: { value: { kind: "pick_thinking", sessionId: "s1", effort: "default" } },
+    })).toEqual({ kind: "pick_thinking", sessionId: "s1", effort: "default", actorId: "ou_owner" });
+    expect(parseFeishuCardCallback({
+      operator: { open_id: "ou_owner" },
+      action: { value: { kind: "pick_thinking", sessionId: "s1", effort: "turbo" } },
+    })).toBeNull();
+  });
+
+  it("handles inline /line model+effort updates, invalid effort rejection, card save, /thinking command, and turn-boundary reset", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "onlyloops-line-e2e-"));
+    try {
+      const filePath = path.join(tmp, "chats.json");
+      const store = new ChatBindingStore({ filePath });
+      store.set({
+        chatId: "oc_dev",
+        wired: true,
+        cwd: "/repo",
+        requireMention: true,
+        collaborators: [],
+        sandboxMode: "off",
+        memoEnabled: true,
+      });
+      const ephemeral: Array<{ content: string }> = [];
+      const replies: Array<{ content: string }> = [];
+      const runs: Array<{ model?: string; effort?: string }> = [];
+
+      const bridge = new FeishuSessionBridge({
+        gate: new ApprovalGate(),
+        replyInThread: true,
+        locale: "zh-CN",
+        defaultModel: "default-m",
+        defaultReasoningEffort: "medium",
+        listModels: () => ["default-m", "alt-m"],
+        messenger: {
+          sendCard: async () => "m",
+          replyCard: async (_anchor, card) => {
+            replies.push({ content: JSON.stringify(card) });
+            return "r";
+          },
+          patchCard: async () => {},
+          sendEphemeralCard: async (_chatId, _openId, card) => {
+            ephemeral.push({ content: JSON.stringify(card) });
+            return `eph_${ephemeral.length}`;
+          },
+          deleteEphemeralCard: async () => {},
+        },
+        wiring: { store, ownerIds: ["ou_owner"] },
+        createSession(_id, ctx): FeishuSessionHost {
+          let model = ctx?.binding?.model ?? "default-m";
+          let effort = ctx?.binding?.reasoningEffort ?? "medium";
+          return {
+            subscribe: () => () => {},
+            abort() {},
+            setRequestedModel(value) { model = value; },
+            setReasoningEffort(value) { effort = value ?? "medium"; },
+            async run() {
+              runs.push({ model, effort });
+              return { text: "ok", stopReason: "completed" };
+            },
+          };
+        },
+      });
+      const send = (messageId: string, text: string, rootId?: string) =>
+        bridge.handleMessage({
+          chatId: "oc_dev",
+          chatType: "group",
+          senderType: "user",
+          senderId: "ou_owner",
+          mentioned: true,
+          messageId,
+          text,
+          rootId,
+        });
+
+      // Invalid inline effort does not mutate binding and returns an explicit error card.
+      await send("m_bad", "/line effort=turbo");
+      expect(store.get("oc_dev")?.reasoningEffort).toBeUndefined();
+      expect(ephemeral.at(-1)?.content).toContain("Invalid effort");
+
+      // Valid inline /line updates both fields and echoes them in the confirmation card.
+      await send("m_ok", "/line model=alt-m effort=xhigh");
+      expect(store.get("oc_dev")).toMatchObject({ model: "alt-m", reasoningEffort: "xhigh" });
+      expect(ephemeral.at(-1)?.content).toContain("model=alt-m");
+      expect(ephemeral.at(-1)?.content).toContain("thinking=xhigh");
+
+      // /line settings card uses dropdown for 2 models and preselects both values.
+      await send("m_card", "/line");
+      expect(ephemeral.at(-1)?.content).toContain('"initial_option":"alt-m"');
+      expect(ephemeral.at(-1)?.content).toContain('"initial_option":"xhigh"');
+
+      // Invalid form reasoning_effort is rejected without mutating stored binding.
+      const badSave = await bridge.handleCardCallback({
+        operator: { open_id: "ou_owner" },
+        context: { open_chat_id: "oc_dev" },
+        action: {
+          value: { kind: "wire_save", chatId: "oc_dev" },
+          form_value: { model: "default-m", reasoning_effort: "turbo" },
+        },
+      });
+      expect(badSave.toast.type).toBe("error");
+      expect(store.get("oc_dev")).toMatchObject({ model: "alt-m", reasoningEffort: "xhigh" });
+
+      // Valid form save resets model to default via sentinel and changes effort to low.
+      const okSave = await bridge.handleCardCallback({
+        operator: { open_id: "ou_owner" },
+        context: { open_chat_id: "oc_dev" },
+        action: {
+          value: { kind: "wire_save", chatId: "oc_dev" },
+          form_value: { model: "__onlyloops_default_model__", reasoning_effort: "low" },
+        },
+      });
+      expect(okSave.toast.type).toBe("info");
+      expect(store.get("oc_dev")?.model).toBeUndefined();
+      expect(store.get("oc_dev")?.reasoningEffort).toBe("low");
+
+      await send("m_run1", "hello");
+      expect(runs.at(-1)).toEqual({ model: "default-m", effort: "low" });
+
+      // /thinking with no arg renders picker card; /thinking default resets back to deployment default.
+      await send("m_think_list", "/thinking", "m_run1");
+      expect(replies.at(-1)?.content).toContain("pick_thinking");
+      await send("m_think_def", "/thinking default", "m_run1");
+      expect(store.get("oc_dev")?.reasoningEffort).toBeUndefined();
+
+      await send("m_run2", "again", "m_run1");
+      expect(runs.at(-1)).toEqual({ model: "default-m", effort: "medium" });
+
+      // DM /thinking default while busy clears override for next queued turn.
+      const dmRuns: Array<string | undefined> = [];
+      let finishDm!: () => void;
+      const dmStarted = new Promise<void>((r) => { finishDm = r; });
+      let unblockDm!: () => void;
+      const dmGate = new Promise<void>((r) => { unblockDm = r; });
+      const dmBridge = new FeishuSessionBridge({
+        gate: new ApprovalGate(),
+        defaultReasoningEffort: undefined,
+        messenger: { sendCard: async () => "dm", replyCard: async () => "dr", patchCard: async () => {} },
+        createSession(): FeishuSessionHost {
+          let effort: string | undefined;
+          return {
+            subscribe: () => () => {},
+            abort() {},
+            setReasoningEffort(v) { effort = v; },
+            async run() {
+              if (dmRuns.length === 0) {
+                finishDm();
+                await dmGate;
+              }
+              dmRuns.push(effort);
+              return { text: "ok", stopReason: "completed" };
+            },
+          };
+        },
+      });
+      await dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d0", text: "/thinking high" });
+      const t1 = dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d1", text: "first" });
+      await dmStarted;
+      const t2 = dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d2", text: "second" });
+      await dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d3", text: "/thinking default" });
+      unblockDm();
+      await Promise.all([t1, t2]);
+      expect(dmRuns).toEqual(["high", undefined]);
+
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
