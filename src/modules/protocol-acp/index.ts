@@ -99,6 +99,7 @@ interface SessionRecord {
   sessionDir: string;
   availableModels?: AcpModelInfo[];
   lastResolvedModel?: string;
+  appendSystemPrompt?: string;
 }
 
 /**
@@ -187,12 +188,6 @@ export class AcpServer {
         const sessionId = customId ?? `fl_${crypto.randomBytes(6).toString("hex")}`;
         const sessionDir = path.join(this.sessionsRoot, sessionId);
         fs.mkdirSync(sessionDir, { recursive: true });
-        writeSessionMeta(sessionDir, {
-          sessionId,
-          cwd,
-          createdAt: new Date().toISOString(),
-          ...(hostPrompt.provided && hostPrompt.value ? { appendSystemPrompt: hostPrompt.value } : {}),
-        });
         const mcpServers = normalizeAcpMcpServers(params.mcpServers);
         const created = await this.factory.createSession({
           sessionId,
@@ -201,7 +196,13 @@ export class AcpServer {
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
           ...(hostPrompt.provided ? { appendSystemPrompt: hostPrompt.value } : {}),
         });
-        const record = this.makeSessionRecord(created, cwd, sessionDir);
+        writeSessionMeta(sessionDir, {
+          sessionId,
+          cwd,
+          createdAt: new Date().toISOString(),
+          ...(hostPrompt.provided ? { appendSystemPrompt: hostPrompt.value } : {}),
+        });
+        const record = this.makeSessionRecord(created, cwd, sessionDir, hostPrompt.provided ? hostPrompt.value : undefined);
         const previous = this.sessions.get(sessionId);
         this.sessions.set(sessionId, record);
         if (previous && previous.kernel !== record.kernel) await previous.kernel.close();
@@ -228,19 +229,18 @@ export class AcpServer {
           this.sendError(id, -32602, `cwd mismatch: expected ${meta.cwd}`);
           return;
         }
-        if (hostPrompt.provided) {
-          const nextMeta: SessionMetaFile = { ...meta };
-          if (hostPrompt.value) nextMeta.appendSystemPrompt = hostPrompt.value;
-          else delete nextMeta.appendSystemPrompt;
-          writeSessionMeta(sessionDir, nextMeta);
-        }
         let record = this.sessions.get(sessionId);
-        if (!record) {
+        const promptChanged = hostPrompt.provided && record !== undefined && hostPrompt.value !== record.appendSystemPrompt;
+        if (promptChanged && this.activePrompts.has(sessionId)) {
+          this.sendError(id, -32009, `Cannot update appendSystemPrompt while a prompt is in progress: ${sessionId}`);
+          return;
+        }
+        if (!record || promptChanged) {
           const mcpServers = normalizeAcpMcpServers(params.mcpServers);
           const effectiveAppend = hostPrompt.provided
             ? hostPrompt.value
             : typeof meta.appendSystemPrompt === "string"
-              ? meta.appendSystemPrompt
+              ? meta.appendSystemPrompt.trim()
               : undefined;
           const created = await this.factory.createSession({
             sessionId,
@@ -249,9 +249,20 @@ export class AcpServer {
             ...(mcpServers.length > 0 ? { mcpServers } : {}),
             ...(effectiveAppend !== undefined ? { appendSystemPrompt: effectiveAppend } : {}),
           });
-          record = this.makeSessionRecord(created, cwd, sessionDir);
-          this.restorePersistedConfig(record, meta.sessionConfig);
-          this.sessions.set(sessionId, record);
+          const nextRecord = this.makeSessionRecord(created, cwd, sessionDir, effectiveAppend);
+          if (promptChanged && this.activePrompts.has(sessionId)) {
+            await nextRecord.kernel.close();
+            this.sendError(id, -32009, `Cannot update appendSystemPrompt while a prompt is in progress: ${sessionId}`);
+            return;
+          }
+          this.restorePersistedConfig(nextRecord, meta.sessionConfig);
+          if (hostPrompt.provided) {
+            writeSessionMeta(sessionDir, { ...meta, appendSystemPrompt: hostPrompt.value });
+          }
+          const previous = this.sessions.get(sessionId);
+          this.sessions.set(sessionId, nextRecord);
+          if (previous && previous.kernel !== nextRecord.kernel) await previous.kernel.close();
+          record = nextRecord;
         }
         // Replay existing user/assistant history (including multimodal image blocks)
         for (const item of record.kernel.transcript.getItems()) {
@@ -293,25 +304,22 @@ export class AcpServer {
           requestedSessionId,
           requestedCwd,
           entryId,
-          ...(hostPrompt.provided ? { appendSystemPrompt: hostPrompt.value || null } : {}),
+          ...(hostPrompt.provided ? { appendSystemPrompt: hostPrompt.value } : {}),
         });
         let created: AcpCreatedSession;
         try {
-          const effectiveAppend = forked.appendSystemPrompt !== undefined
-            ? forked.appendSystemPrompt
-            : hostPrompt.provided ? "" : undefined;
           created = await this.factory.createSession({
             sessionId: forked.sessionId,
             cwd: forked.cwd,
             sessionDir: forked.sessionDir,
             ...(mcpServers.length > 0 ? { mcpServers } : {}),
-            ...(effectiveAppend !== undefined ? { appendSystemPrompt: effectiveAppend } : {}),
+            ...(forked.appendSystemPrompt !== undefined ? { appendSystemPrompt: forked.appendSystemPrompt } : {}),
           });
         } catch (err) {
           try { fs.rmSync(forked.sessionDir, { recursive: true, force: true }); } catch { /* ignore */ }
           throw err;
         }
-        const record = this.makeSessionRecord(created, forked.cwd, forked.sessionDir);
+        const record = this.makeSessionRecord(created, forked.cwd, forked.sessionDir, forked.appendSystemPrompt);
         this.restorePersistedConfig(record, forked.sessionConfig as PersistedSessionConfig | undefined);
         this.sessions.set(forked.sessionId, record);
         this.sendResult(id, {
@@ -503,12 +511,12 @@ export class AcpServer {
     }
   }
 
-  private makeSessionRecord(created: AcpCreatedSession, cwd: string, sessionDir: string): SessionRecord {
+  private makeSessionRecord(created: AcpCreatedSession, cwd: string, sessionDir: string, appendSystemPrompt?: string): SessionRecord {
     const isWrapper = created && typeof created === "object" && "kernel" in created;
     const kernel = isWrapper ? created.kernel : created;
     const rawModels = isWrapper ? created.availableModels : this.availableModelsProvider?.();
     const availableModels = rawModels ? normalizeModelList(rawModels) : undefined;
-    return { kernel, cwd, sessionDir, availableModels, titles: isWrapper ? created.titles : undefined };
+    return { kernel, cwd, sessionDir, availableModels, titles: isWrapper ? created.titles : undefined, appendSystemPrompt };
   }
 
   private applyModelSelection(rec: SessionRecord, rawModel: string): void {

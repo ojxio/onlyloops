@@ -47,6 +47,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
         } else if (key === "extension") {
           if (!val.trim()) throw new Error("Missing value for --extension");
           extensions.push(val);
+        } else if (key === "append-system-prompt-file") {
+          if (!val.trim()) throw new Error("Missing value for --append-system-prompt-file");
+          flags[key] = val;
         } else flags[key] = val;
       } else {
         const key = token.slice(2);
@@ -55,9 +58,13 @@ export function parseArgs(argv: string[]): ParsedArgs {
           if (!next || next.startsWith("-")) throw new Error(`Missing value for --${key}`);
           (key === "image" ? images : extensions).push(next);
           i += 1;
-        } else if (key === "append-system-prompt" || key === "append-system-prompt-file") {
-          if (next === undefined || (key === "append-system-prompt-file" && next.startsWith("-"))) {
-            throw new Error(`Missing value for --${key}`);
+        } else if (key === "append-system-prompt") {
+          if (next === undefined) throw new Error("Missing value for --append-system-prompt");
+          flags[key] = next;
+          i += 1;
+        } else if (key === "append-system-prompt-file") {
+          if (!next || !next.trim() || next.startsWith("-")) {
+            throw new Error("Missing value for --append-system-prompt-file");
           }
           flags[key] = next;
           i += 1;
@@ -127,7 +134,9 @@ export function resolveAppendSystemPrompt(
 ): string | undefined {
   const parts: string[] = [];
   const fileFlag = flags["append-system-prompt-file"];
-  if (fileFlag === true) throw new Error("Missing value for --append-system-prompt-file");
+  if (fileFlag === true || (typeof fileFlag === "string" && !fileFlag.trim())) {
+    throw new Error("Missing value for --append-system-prompt-file");
+  }
   if (typeof fileFlag === "string") {
     const filePath = path.resolve(cwd, fileFlag);
     const content = fs.readFileSync(filePath, "utf-8").trim();

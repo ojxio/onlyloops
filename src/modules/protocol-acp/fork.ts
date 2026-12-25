@@ -176,16 +176,18 @@ export function forkSessionStorage(opts: ForkSessionStorageOptions): ForkSession
     const sessionConfig = sourceMeta?.sessionConfig ? { ...sourceMeta.sessionConfig } : undefined;
     const resolvedAppendSystemPrompt =
       opts.appendSystemPrompt === null
-        ? undefined
+        ? ""
         : typeof opts.appendSystemPrompt === "string"
-          ? opts.appendSystemPrompt.trim() || undefined
-          : sourceMeta?.appendSystemPrompt?.trim() || undefined;
+          ? opts.appendSystemPrompt.trim()
+          : typeof sourceMeta?.appendSystemPrompt === "string"
+            ? sourceMeta.appendSystemPrompt.trim()
+            : undefined;
     const nextMeta: ForkPersistedMeta = {
       sessionId: targetSessionId,
       cwd: resolvedCwd,
       createdAt: new Date().toISOString(),
       forkedFrom: sourceSessionId,
-      ...(resolvedAppendSystemPrompt ? { appendSystemPrompt: resolvedAppendSystemPrompt } : {}),
+      ...(resolvedAppendSystemPrompt !== undefined ? { appendSystemPrompt: resolvedAppendSystemPrompt } : {}),
       ...(sessionConfig ? { sessionConfig } : {}),
     };
     writeJsonAtomic(path.join(targetDir, "meta.json"), nextMeta);
@@ -195,7 +197,7 @@ export function forkSessionStorage(opts: ForkSessionStorageOptions): ForkSession
       sessionDir: targetDir,
       cwd: resolvedCwd,
       forkedFrom: sourceSessionId,
-      ...(resolvedAppendSystemPrompt ? { appendSystemPrompt: resolvedAppendSystemPrompt } : {}),
+      ...(resolvedAppendSystemPrompt !== undefined ? { appendSystemPrompt: resolvedAppendSystemPrompt } : {}),
       sessionConfig,
     };
   } catch (err) {
