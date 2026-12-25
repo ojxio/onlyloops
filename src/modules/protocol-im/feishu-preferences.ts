@@ -1,16 +1,13 @@
 import type { ReasoningEffort } from "../../core/types.js";
 import type { Conversation } from "./feishu-conversation.js";
-import { renderFeishuModelListCard, renderFeishuNoticeCard, renderFeishuThinkingCard, type FeishuCard } from "./feishu-cards.js";
-import { REASONING_EFFORTS, isReasoningEffort } from "./feishu-wiring.js";
+import { renderFeishuModelListCard, renderFeishuNoticeCard, type FeishuCard } from "./feishu-cards.js";
 import type { FeishuWiringController, FeishuWiringOptions } from "./feishu-wiring-controller.js";
-import { getIMMessages, type IMLocale } from "./i18n.js";
 
 export interface FeishuPreferencesDeps {
   wiring?: FeishuWiringOptions;
   wiringCtrl?: FeishuWiringController<never>;
   defaultModel?: string;
   defaultReasoningEffort?: ReasoningEffort;
-  locale?: IMLocale | string;
   listModels?(sessionId: string): string[] | Promise<string[]>;
   isCurrentSession(s: Conversation): boolean;
   send(s: Conversation, card: FeishuCard, anchor?: string): Promise<unknown>;
@@ -18,17 +15,15 @@ export interface FeishuPreferencesDeps {
 
 export class FeishuChatPreferences {
   private readonly chatModels = new Map<string, string>();
-  private readonly chatReasoningEfforts = new Map<string, ReasoningEffort>();
 
   constructor(private readonly deps: FeishuPreferencesDeps) {}
 
   clearChat(chatId: string) {
     this.chatModels.delete(chatId);
-    this.chatReasoningEfforts.delete(chatId);
   }
 
-  initialReasoningEffort(chatId: string, bindingEffort?: ReasoningEffort): ReasoningEffort | undefined {
-    return bindingEffort ?? this.chatReasoningEfforts.get(chatId) ?? this.deps.defaultReasoningEffort;
+  initialReasoningEffort(bindingEffort?: ReasoningEffort): ReasoningEffort | undefined {
+    return bindingEffort ?? this.deps.defaultReasoningEffort;
   }
 
   selectModel(s: Conversation, model: string) {
@@ -61,32 +56,12 @@ export class FeishuChatPreferences {
     s.model = model;
   }
 
-  selectReasoningEffort(s: Conversation, effort: ReasoningEffort | undefined) {
-    if (!s.host.setReasoningEffort) throw new Error("Session host does not support thinking effort selection");
-    if (!this.deps.isCurrentSession(s)) throw new Error("Session is no longer current");
-    const wiring = s.chatType === "p2p" ? undefined : this.deps.wiring;
-    if (wiring) {
-      const binding = wiring.store.get(s.chatId);
-      if (!binding?.wired) throw new Error("Chat is not wired");
-      const saved = wiring.store.set({ ...binding, reasoningEffort: effort, updatedAt: new Date().toISOString() });
-      wiring.onBindingChange?.(saved);
-    } else {
-      if (!s.busy) this.applyReasoningEffort(s, effort ?? this.deps.defaultReasoningEffort);
-      if (effort === undefined) this.chatReasoningEfforts.delete(s.chatId);
-      else this.chatReasoningEfforts.set(s.chatId, effort);
-    }
-  }
-
-  explicitReasoningEffort(s: Conversation): ReasoningEffort | undefined {
+  selectedReasoningEffort(s: Conversation): ReasoningEffort | undefined {
     if (s.chatType !== "p2p" && this.deps.wiringCtrl) {
       const binding = this.deps.wiringCtrl.getBinding(s.chatId);
-      if (binding) return binding.reasoningEffort;
+      if (binding) return binding.reasoningEffort ?? this.deps.defaultReasoningEffort;
     }
-    return this.chatReasoningEfforts.get(s.chatId);
-  }
-
-  selectedReasoningEffort(s: Conversation): ReasoningEffort | undefined {
-    return this.explicitReasoningEffort(s) ?? this.deps.defaultReasoningEffort;
+    return this.deps.defaultReasoningEffort;
   }
 
   applyReasoningEffort(s: Conversation, effort: ReasoningEffort | undefined) {
@@ -129,36 +104,5 @@ export class FeishuChatPreferences {
       return;
     }
     await this.deps.send(s, renderFeishuNoticeCard(`No models matching \`${query}\` (${all.length} available). Send \`/model\` to view all.`, { title: "Model not found", color: "orange" }), anchor);
-  }
-
-  async handleThinkingCommand(s: Conversation, rawArg: string, anchor?: string) {
-    const query = rawArg.trim().toLowerCase();
-    const msg = getIMMessages(this.deps.locale);
-    const valid = ["default", ...REASONING_EFFORTS].join(" | ");
-    if (!query) {
-      await this.deps.send(
-        s,
-        renderFeishuThinkingCard({
-          current: this.explicitReasoningEffort(s),
-          defaultEffort: this.deps.defaultReasoningEffort,
-          sessionId: s.id,
-          locale: this.deps.locale,
-        }),
-        anchor,
-      );
-      return;
-    }
-    if (query === "default") {
-      this.selectReasoningEffort(s, undefined);
-      const label = this.deps.defaultReasoningEffort ? `default (${this.deps.defaultReasoningEffort})` : "default";
-      await this.deps.send(s, renderFeishuNoticeCard(msg.thinkingUpdated(label), { title: msg.thinkingUpdatedTitle, color: "green" }), anchor);
-      return;
-    }
-    if (!isReasoningEffort(query)) {
-      await this.deps.send(s, renderFeishuNoticeCard(msg.thinkingInvalid(query, valid), { title: msg.thinkingTitle, color: "orange" }), anchor);
-      return;
-    }
-    this.selectReasoningEffort(s, query);
-    await this.deps.send(s, renderFeishuNoticeCard(msg.thinkingUpdated(query), { title: msg.thinkingUpdatedTitle, color: "green" }), anchor);
   }
 }

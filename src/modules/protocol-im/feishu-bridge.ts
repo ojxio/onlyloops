@@ -132,7 +132,6 @@ export class FeishuSessionBridge {
       wiringCtrl: this.wiringCtrl as FeishuWiringController<never> | undefined,
       defaultModel: options.defaultModel,
       defaultReasoningEffort: options.defaultReasoningEffort,
-      locale: options.locale,
       listModels: options.listModels,
       isCurrentSession: (s) => !s.stale && this.sessions.get(s.id) === s,
       send: (s, card, anchor) => this.send(s, card, anchor),
@@ -271,8 +270,8 @@ export class FeishuSessionBridge {
         threadId: msg.threadId,
         host: this.options.createSession(id, ctx),
         ...(binding?.model ? { model: binding.model } : {}),
-        ...(this.prefs.initialReasoningEffort(msg.chatId, binding?.reasoningEffort) !== undefined
-          ? { reasoningEffort: this.prefs.initialReasoningEffort(msg.chatId, binding?.reasoningEffort) }
+        ...(this.prefs.initialReasoningEffort(binding?.reasoningEffort) !== undefined
+          ? { reasoningEffort: this.prefs.initialReasoningEffort(binding?.reasoningEffort) }
           : {}),
         offered: new Set(),
         deliveredMessageIds: new Set(),
@@ -405,10 +404,6 @@ export class FeishuSessionBridge {
     if (startsWithToken(commandText, "/model")) {
       await this.prefs.handleModelCommand(s, commandText.slice(6), msg.messageId);
       return { status: "command", sessionId: s.id, command: "/model" };
-    }
-    if (startsWithToken(commandText, "/thinking")) {
-      await this.prefs.handleThinkingCommand(s, commandText.slice(9), msg.messageId);
-      return { status: "command", sessionId: s.id, command: "/thinking" };
     }
     if (commandText === "/providers") {
       const list = await this.options.listProviders?.(s.id) ?? [];
@@ -726,7 +721,7 @@ export class FeishuSessionBridge {
         catch (error) { s?.offered.add(action.providerId); throw error; }
         return toast("info", "Provider enabled");
       }
-      if (!s || (s.stale && (action.kind === "pick_model" || action.kind === "pick_thinking" || action.kind === "reply_option"))) {
+      if (!s || (s.stale && (action.kind === "pick_model" || action.kind === "reply_option"))) {
         return toast("error", "Session unavailable");
       }
       switch (action.kind) {
@@ -735,14 +730,6 @@ export class FeishuSessionBridge {
           this.prefs.selectModel(s, action.model);
           void this.trackBackground(this.send(s, renderFeishuNoticeCard(`Switched model to \`${action.model}\` for this chat.`, { title: "Model updated", color: "green" }))).catch(e => this.options.onError?.(e));
           return toast("info", `Model: ${action.model}`);
-        case "pick_thinking": {
-          const msg = getIMMessages(this.options.locale);
-          const nextEffort = action.effort === "default" ? undefined : action.effort;
-          this.prefs.selectReasoningEffort(s, nextEffort);
-          const label = nextEffort ?? (this.options.defaultReasoningEffort ? `default (${this.options.defaultReasoningEffort})` : "default");
-          void this.trackBackground(this.send(s, renderFeishuNoticeCard(msg.thinkingUpdated(label), { title: msg.thinkingUpdatedTitle, color: "green" }))).catch(e => this.options.onError?.(e));
-          return toast("info", `${msg.thinkingTitle}: ${label}`);
-        }
         case "approve": case "deny": {
           const pending = this.options.gate.listPending(s.id).find(a => a.requestId === action.requestId);
           const owner = pending?.ownerActorId ?? s.active?.senderId;

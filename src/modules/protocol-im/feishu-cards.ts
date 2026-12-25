@@ -2,16 +2,14 @@ import { finalElement } from "./feishu-card-content.js";
 import { redact } from "./redact.js";
 import { parseStructuredAnswer, type IMCallbackAction, type IMDiffSummary, type IMPendingApproval, type IMTurnSnapshot } from "./primitives.js";
 import type { ReasoningEffort } from "../../core/types.js";
-import { isReasoningEffort, type ChatBinding, type ChatSandboxMode } from "./feishu-wiring.js";
+import type { ChatBinding, ChatSandboxMode } from "./feishu-wiring.js";
 import {
   WIRING_MODEL_SELECT_MAX,
   buildModelListItems,
-  buildThinkingCardElements,
   buildWiringModelThinkingFields,
   uniqueModelOptions,
-  type ThinkingCardOptions,
 } from "./feishu-model-cards.js";
-export { WIRING_MODEL_SELECT_MAX, type ThinkingCardOptions };
+export { WIRING_MODEL_SELECT_MAX };
 import { getIMMessages, resolveIMLocale, type IMMessages, type IMLocale } from "./i18n.js";
 
 export const FEISHU_CARD_MAX_BYTES = 28_000;
@@ -522,14 +520,6 @@ export interface FeishuWiringCardOptions {
   locale?: IMLocale | string;
 }
 
-export function renderFeishuThinkingCard(opts: ThinkingCardOptions): FeishuCard {
-  return localizedWiringCard(opts.locale, msg => {
-    const b = new CardBuilder({ title: msg.thinkingTitle, color: "blue", widthMode: "default" });
-    for (const el of buildThinkingCardElements<Element>(opts, msg, { md, button })) b.add(0, el);
-    return b.build();
-  });
-}
-
 // Both renders use the same form layout. Only translate text leaves, never callback data,
 // option values, or input defaults. Keep content for clients without native localization.
 export function localizedWiringCard(locale: string | undefined, render: (msg: IMMessages) => FeishuCard): FeishuCard {
@@ -778,7 +768,6 @@ export function parseFeishuCardCallback(payload: unknown): IMCallbackAction | nu
     case "deny": case "approve": return string(v.requestId) ? { kind: v.kind, requestId: String(v.requestId), sessionId, actorId } : null;
     case "reply_option": return string(v.label) && (v.value === undefined || typeof v.value === "string") ? { kind: v.kind, label: String(v.label), value: v.value, sessionId, actorId } : null;
     case "pick_model": return string(v.model) ? { kind: v.kind, model: String(v.model), sessionId, actorId } : null;
-    case "pick_thinking": return v.effort === "default" || isReasoningEffort(v.effort) ? { kind: v.kind, effort: v.effort, sessionId, actorId } : null;
     default: return null;
   }
 }

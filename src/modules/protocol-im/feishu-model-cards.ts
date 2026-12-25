@@ -1,16 +1,9 @@
 import type { ReasoningEffort } from "../../core/types.js";
 import type { IMCallbackAction } from "./primitives.js";
 import { REASONING_EFFORTS, WIRING_DEFAULT_MODEL_VALUE } from "./feishu-wiring.js";
-import type { IMMessages, IMLocale } from "./i18n.js";
+import type { IMMessages } from "./i18n.js";
 
 export const WIRING_MODEL_SELECT_MAX = 100;
-
-export interface ThinkingCardOptions {
-  current?: ReasoningEffort;
-  defaultEffort?: ReasoningEffort;
-  sessionId: string;
-  locale?: IMLocale | string;
-}
 
 export function thinkingOptionLabel(effort: ReasoningEffort, msg: IMMessages): string {
   switch (effort) {
@@ -97,39 +90,6 @@ export function buildWiringModelThinkingFields<TField>(
     modelField,
     helpers.md(msg.wiringThinkingLabel, "notation"),
     thinkingField,
-  ];
-}
-
-export function buildThinkingCardElements<TEl>(
-  opts: ThinkingCardOptions,
-  msg: IMMessages,
-  helpers: {
-    md(content: string, textSize?: "notation" | "normal"): TEl;
-    button(
-      label: string,
-      value: IMCallbackAction,
-      type: "default" | "primary",
-      extra: { size: "small"; width: "fill" },
-    ): TEl;
-  },
-): TEl[] {
-  const valid = ["default", ...REASONING_EFFORTS].join(" | ");
-  const effective = opts.current ?? (opts.defaultEffort ? `default (${opts.defaultEffort})` : "default");
-  const choices: Array<{ value: ReasoningEffort | "default"; label: string }> = [
-    { value: "default", label: msg.thinkingDefaultBtn(opts.defaultEffort) },
-    ...REASONING_EFFORTS.map((effort) => ({ value: effort, label: thinkingOptionLabel(effort, msg) })),
-  ];
-  return [
-    helpers.md(msg.thinkingCurrent(effective, valid), "notation"),
-    ...choices.map((choice) => {
-      const isActive = choice.value === "default" ? opts.current === undefined : opts.current === choice.value;
-      return helpers.button(
-        choice.label,
-        { kind: "pick_thinking", sessionId: opts.sessionId, effort: choice.value },
-        isActive ? "primary" : "default",
-        { size: "small", width: "fill" },
-      );
-    }),
   ];
 }
 

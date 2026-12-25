@@ -41,16 +41,6 @@ const EN_MESSAGES = {
   wiringInvalidArgsTitle: "Invalid wiring arguments (only visible to you)",
   wiringInvalidThinkingToast: (value: string) =>
     `Invalid thinking effort "${value}" (expected default | off | minimal | low | medium | high | xhigh)`,
-  thinkingTitle: "Thinking effort",
-  thinkingCurrent: (current: string, valid: string) =>
-    `Current thinking effort: \`${current}\`
-Select a level below or use \`/thinking <${valid}>\`.`,
-  thinkingUpdated: (value: string) => `Switched thinking effort to \`${value}\` for this chat.`,
-  thinkingUpdatedTitle: "Thinking updated",
-  thinkingInvalid: (value: string, valid: string) =>
-    `Invalid thinking effort \`${value}\`. Expected: \`${valid}\`.`,
-  thinkingDefaultBtn: (defaultEffort?: string) =>
-    defaultEffort ? `default (${defaultEffort})` : "default",
   wiringOfferTitle: "Group not wired yet (only visible to you)",
   wiringSettingsTitle: "Group wiring settings (only visible to you)",
   wiringChatId: (chatId: string) => `Chat ID: \`${chatId}\``,
@@ -127,16 +117,6 @@ const ZH_CN_MESSAGES: IMMessages = {
   wiringInvalidArgsTitle: "接线参数无效（仅你可见）",
   wiringInvalidThinkingToast: (value: string) =>
     `无效的思考强度 "${value}"（可选：default | off | minimal | low | medium | high | xhigh）`,
-  thinkingTitle: "思考强度",
-  thinkingCurrent: (current: string, valid: string) =>
-    `当前思考强度：\`${current}\`
-请点击下方按钮切换，或发送 \`/thinking <${valid}>\`。`,
-  thinkingUpdated: (value: string) => `已将本群/会话的思考强度切换为 \`${value}\`。`,
-  thinkingUpdatedTitle: "思考强度已更新",
-  thinkingInvalid: (value: string, valid: string) =>
-    `无效的思考强度 \`${value}\`，可选值：\`${valid}\`。`,
-  thinkingDefaultBtn: (defaultEffort?: string) =>
-    defaultEffort ? `default（${defaultEffort}）` : "default（默认）",
   wiringOfferTitle: "此群尚未接入（仅你可见）",
   wiringSettingsTitle: "群接线设置（仅你可见）",
   wiringChatId: (chatId: string) => `群 ID：\`${chatId}\``,

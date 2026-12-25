@@ -772,7 +772,7 @@ it.each(["text", "post"])("preserves ambiguous same-name %s mentions through hos
   }
 });
 
-describe("Feishu /line model & thinking effort systematic support", () => {
+describe("Feishu /line model & thinking effort support", () => {
   it("parses, validates, persists, and resets model and reasoningEffort in ChatBindingStore and inline /line args", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "onlyloops-effort-"));
     try {
@@ -825,7 +825,7 @@ describe("Feishu /line model & thinking effort systematic support", () => {
     }
   });
 
-  it("renders model dropdown when within limit, falls back to input above limit, and renders thinking select & picker", () => {
+  it("renders model dropdown when within limit, falls back to input above limit, and renders thinking select inside /line", () => {
     const baseBinding = {
       cwd: "/repo",
       requireMention: true,
@@ -878,21 +878,14 @@ describe("Feishu /line model & thinking effort systematic support", () => {
     expect(JSON.stringify(inputForm)).toContain("120");
     expect(JSON.stringify(inputForm)).toContain("/model");
 
+    // Standalone pick_thinking callbacks are intentionally not exposed; configure thinking via /line.
     expect(parseFeishuCardCallback({
       operator: { open_id: "ou_owner" },
       action: { value: { kind: "pick_thinking", sessionId: "s1", effort: "xhigh" } },
-    })).toEqual({ kind: "pick_thinking", sessionId: "s1", effort: "xhigh", actorId: "ou_owner" });
-    expect(parseFeishuCardCallback({
-      operator: { open_id: "ou_owner" },
-      action: { value: { kind: "pick_thinking", sessionId: "s1", effort: "default" } },
-    })).toEqual({ kind: "pick_thinking", sessionId: "s1", effort: "default", actorId: "ou_owner" });
-    expect(parseFeishuCardCallback({
-      operator: { open_id: "ou_owner" },
-      action: { value: { kind: "pick_thinking", sessionId: "s1", effort: "turbo" } },
     })).toBeNull();
   });
 
-  it("handles inline /line model+effort updates, invalid effort rejection, card save, /thinking command, and turn-boundary reset", async () => {
+  it("handles inline /line model+effort updates, invalid effort rejection, card save, and queued turn-boundary reset", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "onlyloops-line-e2e-"));
     try {
       const filePath = path.join(tmp, "chats.json");
@@ -1002,51 +995,18 @@ describe("Feishu /line model & thinking effort systematic support", () => {
       await send("m_run1", "hello");
       expect(runs.at(-1)).toEqual({ model: "default-m", effort: "low" });
 
-      // /thinking with no arg renders picker card; /thinking default resets back to deployment default.
-      await send("m_think_list", "/thinking", "m_run1");
-      expect(replies.at(-1)?.content).toContain("pick_thinking");
-      await send("m_think_def", "/thinking default", "m_run1");
+      // Resetting thinking effort via /line applies on subsequent turns and removes the override.
+      await send("m_think_def", "/line effort=default", "m_run1");
       expect(store.get("oc_dev")?.reasoningEffort).toBeUndefined();
+      expect(ephemeral.at(-1)?.content).toContain("thinking=default");
 
       await send("m_run2", "again", "m_run1");
       expect(runs.at(-1)).toEqual({ model: "default-m", effort: "medium" });
 
-      // DM /thinking default while busy clears override for next queued turn.
-      const dmRuns: Array<string | undefined> = [];
-      let finishDm!: () => void;
-      const dmStarted = new Promise<void>((r) => { finishDm = r; });
-      let unblockDm!: () => void;
-      const dmGate = new Promise<void>((r) => { unblockDm = r; });
-      const dmBridge = new FeishuSessionBridge({
-        gate: new ApprovalGate(),
-        defaultReasoningEffort: undefined,
-        messenger: { sendCard: async () => "dm", replyCard: async () => "dr", patchCard: async () => {} },
-        createSession(): FeishuSessionHost {
-          let effort: string | undefined;
-          return {
-            subscribe: () => () => {},
-            abort() {},
-            setReasoningEffort(v) { effort = v; },
-            async run() {
-              if (dmRuns.length === 0) {
-                finishDm();
-                await dmGate;
-              }
-              dmRuns.push(effort);
-              return { text: "ok", stopReason: "completed" };
-            },
-          };
-        },
-      });
-      await dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d0", text: "/thinking high" });
-      const t1 = dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d1", text: "first" });
-      await dmStarted;
-      const t2 = dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d2", text: "second" });
-      await dmBridge.handleMessage({ chatId: "p2p_1", chatType: "p2p", senderType: "user", senderId: "u1", messageId: "d3", text: "/thinking default" });
-      unblockDm();
-      await Promise.all([t1, t2]);
-      expect(dmRuns).toEqual(["high", undefined]);
-
+      // /thinking is not a standalone top-level command; it routes as ordinary chat text.
+      const thinkOutcome = await send("m_no_cmd", "/thinking high", "m_run1");
+      expect(thinkOutcome.status).not.toBe("command");
+      expect(replies.some((r) => r.content.includes("pick_thinking"))).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
