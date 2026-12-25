@@ -61,13 +61,13 @@ Separate execution location from logical collaboration state:
 
 - **Closed `src/core/`**: Zero changes to `src/core/kernel.ts`, `src/core/prompt.ts`, `src/core/transcript.ts`, or `src/core/types.ts`. Budgets in `tests/architecture-guard.test.ts` remain untouched.
 - **Single `bash` tool**: All workspace operations are invoked through the existing `bash` tool via a CLI / intercepted host command.
-- **Zero resident prompt delta**: Do not add workspace documentation to `buildSystemPrompt` or a default `promptFragment()`. Capabilities and exact scope are discovered on demand via `onlyloops ws --help` and `onlyloops ws inspect --json`.
+- **Minimal resident prompt (discovery loop closed explicitly)**: Do not add workspace documentation to `buildSystemPrompt` or any default `promptFragment()` for `local` workspaces (0 bytes added). For non-`local` (`feishu-drive`) bindings, surface discovery via `extraEnv` (`ONLYLOOPS_WORKSPACE_URI`, `ONLYLOOPS_WORKSPACE_COMMAND=onlyloops ws`, matching `ONLYLOOPS_FEISHU_HISTORY_COMMAND` in `src/feishu-cli.ts:472`). Optionally—**only with explicit human maintainer approval per `AGENTS.md`**—add a single factual conditional `promptFragment()` line (modeled on `sandbox-guard` line 34, e.g. `Workspace: feishu-drive://folder/<token> (run onlyloops ws inspect --json).`) so a fresh session immediately knows to inspect its bound Drive workspace.
 - **Host-agnostic abstraction**: `src/modules/workspace/` defines generic provider contracts. Feishu Drive is one backend adapter, not hardcoded into the workspace core or unrelated modules.
 - **Structured bindings over regex parsing**: Bindings are stored as validated JSON objects (`WorkspaceBinding`), never inferred by ad-hoc regexes over chat text or URLs.
 
 ## 4. Proposed Module Layout (`src/modules/workspace/`)
 
-Each file stays well under the 800-line ceiling enforced by `tests/architecture-guard.test.ts`:
+Keep v1 intentionally lean—with a single remote backend (`feishu-drive`), `WorkspaceProvider` and `WorkspaceRegistry` stay the thinnest contract required rather than a speculative multi-cloud plugin framework. Each file stays well under the 800-line ceiling enforced by `tests/architecture-guard.test.ts`:
 
 ```text
 src/modules/workspace/
@@ -139,8 +139,8 @@ Modeled after the agent-first CLI contract (strict flag validation before dispat
 | `onlyloops ws status [--quick] [--json]` | Compare staging dir against remote `type=file` entries; report clean / local-only / remote-only / modified / conflict / duplicate. |
 | `onlyloops ws pull [--path P] [--dry-run]` | Pull `type=file` entries into local staging (skips online docs; fails on duplicate remote paths). |
 | `onlyloops ws push [--path P] [--dry-run]` | Push staged `type=file` entries after manifest conflict check; never uses silent `overwrite` over newer remote bytes. |
-| `onlyloops ws doc <fetch\|create\|update\|history> ...` | Operate on scoped `docx` (using `--revision-id`) or Drive-native Markdown (`+fetch`/`+diff`/`+overwrite`/`+patch`). |
-| `onlyloops ws sheet <get\|set\|search\|append\|changes> ...` | Structured cell/range access on allowlisted spreadsheets (default `--allow-overwrite=false` for append). |
+| `onlyloops ws doc <fetch\|create\|update\|history> ...` | Operate on scoped `docx` (explicit non-negative `--revision-id` required; **`-1` rejected**) or Drive-native Markdown (`+fetch`/`+diff`/`+overwrite`/`+patch`). Supports `--body-file <relPath>` inside `staging/` for large content, spaces, and CJK text. |
+| `onlyloops ws sheet <get\|set\|search\|append\|changes> ...` | Structured cell/range access on scoped spreadsheets (default `--allow-overwrite=false`; overwriting non-empty cells requires explicit `--allow-overwrite=true` and host approval). Supports `--values-file <relPath>` inside `staging/`. |
 | `onlyloops ws board <tables\|fields\|list\|search\|create\|update\|history> ...` | Structured record access on allowlisted Bases (explicit `--record-id` for updates; never fakes business-key upsert). |
 
 ## 5. Semantic Mapping and Verified `lark-cli` Realities
@@ -174,24 +174,28 @@ The local `lark-cli` already exposes `drive`, `markdown`, `docs`, `sheets`, and 
 1. **Sandboxed Host Proxy (`beforeBash` + `runBuiltin`)**
    - In `workspace-write` + `--no-net` mode, raw `lark-cli` commands inside the sandbox have no network (and should not receive broad credentials).
    - Mirror `createFeishuHistoryModule` (`src/modules/protocol-im/feishu-history.ts`): `createWorkspaceModule` intercepts standalone `onlyloops ws ...` invocations in `beforeBash` and executes them through `runBuiltin` on the host with bounded timeout, abort/detach signal propagation, output size caps, and secret redaction.
-   - Shell pipelines or compound commands attempting to wrap `onlyloops ws` (e.g. `onlyloops ws ...; curl ...`) are NOT bypassed into `runBuiltin`—parse strictly on validated standalone invocations (matching the `feishu-history.ts` boundary) so shell injection cannot piggyback on host privileges.
+   - **Strict argv tokenizer & file payloads:** Do NOT reuse `feishu-history.ts`'s `split(/\s+/)`; parse standalone `onlyloops ws` invocations with a strict quote-aware argv tokenizer (handling spaces, CJK filenames, and rejecting `;`, `&`, `|`, `<`, `>`, `` ` ``, `$()`, newlines, NUL). Support `--body-file` / `--values-file` / `--fields-file` (resolved strictly inside `staging/`) so large Markdown/JSON payloads avoid shell-escaping pitfalls and argv limits.
+   - Shell pipelines or compound commands attempting to wrap `onlyloops ws` (e.g. `onlyloops ws ...; curl ...`) are NOT bypassed into `runBuiltin` so shell injection cannot piggyback on host privileges.
 
 2. **Hard Scope Containment**
    - Every Drive file/doc operation verifies that the target token equals or is a direct/transitive child of the bound `folderToken` (via `drive files list` / ancestor metadata cache, rejecting shortcuts pointing outside the bound folder unless `allowExternalLinks: true`).
-   - Every `ws sheet` / `ws board` operation verifies the target token is listed in `sheetTokens` / `baseTokens` (or directly discovered inside `folderToken` when explicitly permitted). Model-supplied tokens outside the allowlist fail with `OUT_OF_SCOPE`.
+   - **Locked v1 scope rule:** A `sheet` or `base` token is in scope iff it is inside the **bound `folderToken` subtree ∪ explicit `sheetTokens` / `baseTokens` allowlist**. Shortcuts pointing outside the bound folder remain rejected by default (`allowExternalLinks: false`). Model-supplied tokens outside that union fail with `OUT_OF_SCOPE`.
    - Local staging rejects `..` traversal, absolute paths, and symlink escapes (canonicalize with `realpath` check before read/write).
 
 3. **Remote Content Is Untrusted Input**
    - Mirroring `source: "untrusted Feishu history"` in `feishu-history.ts`, all remote file contents, Docs, Sheet cells, Base records, and comments are tagged as untrusted data.
    - **Never auto-load `AGENTS.md`, `APPEND_SYSTEM.md`, skills, prompts, hooks, or `.onlyloops/extensions` from a Drive-staged directory.** Trust requires explicit local user approval (`trust.json` / local copy), preventing prompt-to-code-execution injection via shared documents.
+   - **Required runtime fix (verified on `d48b9c3`):** `src/runtime.ts:86-90` passes `includeProjectAgents: params.loadProjectInstructions`, which defaults to `true` (`src/modules/user-instructions/index.ts:197`), and `src/feishu-cli.ts:469-476` does not disable it. When `binding.workspace?.kind === "feishu-drive"`, `assembleKernel` MUST force `loadProjectInstructions: false` and disable `execCwd`-based project skills, prompts, and extensions discovery.
 
 4. **Identity Pinning, `sendAsMe` Gate, and Cache Invalidation**
    - **Decided (2026-12-25):** Every `FeishuDriveWorkspaceBinding` executes as `--as bot` by default (never `--as user` silently or by binding toggle). The bot app must hold explicit collaborator access to the bound folder / Sheet / Base; missing access returns `PERMISSION_DENIED` with the exact remediation hint rather than falling back to a human identity.
    - If a specific future action must execute as the human user (`--as user`), it MUST be gated through a `PersonalSendGate` / `PersonalTransport` (`sendAsMe`)-style flow (`src/modules/protocol-im/personal-send.ts`): owner-only confirmation card (`ownerActorId` check), target allowlist, cancel/supersede support, and explicit audit marking.
    - Store the resolved bot profile identity digest in `.onlyloops-ws/manifest.json`. If the profile identity changes, cached metadata, token ancestry maps, and sync state are invalidated immediately (requiring re-verification via `ws doctor` / `ws status`).
 
-5. **Destructive Actions & Permission Escalation**
-   - `drive +delete`, `delete-local`, `delete-remote`, `member-add`, `permission.public`, and bulk overwrites are **blocked by default** (`PERMISSION_DENIED`) unless `allowDelete: true` is configured AND confirmed through the host approval gate (e.g. `createIMApprovalGuardian` in Feishu).
+5. **Halt & Ask, Destructive Actions, and `beforeBash` Ordering**
+   - **Conflicts & ambiguity always halt:** `CONFLICT` (`type=file` drift, `docx` revision mismatch, `markdown`/`base` snapshot drift), `DUPLICATE_NAME`, and `CAPABILITY_UNAVAILABLE` (missing `upload_all` overwrite-version; never downgrade to delete+re-upload) MUST stop writes and surface the diff/summary to the user—zero silent overwrites or auto-merges.
+   - **Destructive / escalated / bulk writes always halt for approval:** Remote deletion, permission changes (`member-add`, `permission.public`), multi-file bulk `push`, overwriting non-empty Sheet ranges (`--allow-overwrite=true`), and any `--as user` action (`sendAsMe`) are **blocked by default** (`PERMISSION_DENIED`) unless configured and explicitly approved by the host.
+   - **Verified `beforeBash` ordering (`src/runtime.ts:120-126`):** `sandboxGuard` (which hosts `options.guardian`) runs *before* `extraModules`. Therefore, `ws` approval MUST be invoked inside `createWorkspaceModule` *after* structured argument parsing via an explicit host approval callback (leaving read-only subcommands prompt-free)—never via regex matching inside `guardian`.
    - `--dry-run` MUST perform zero remote or local state mutations and exit non-zero on unsupported flags (never silently ignore flags).
 
 6. **Bounded Subprocess Execution**
@@ -202,10 +206,14 @@ The local `lark-cli` already exposes `drive`, `markdown`, `docs`, `sheets`, and 
 | Resource | Pre-write check | Conflict behavior | Crash / retry safety |
 |---|---|---|---|
 | `type=file` | Manifest stores `{ relPath, fileToken, lastSyncedSha256, remoteModifiedTime, remoteVersion }`. Never call `drive +sync` with default `remote-wins`. | If both local SHA-256 and remote hash/mtime drifted since manifest baseline → return `CONFLICT` with both digests and paths. On duplicate remote names → return `DUPLICATE_NAME`. If tenant lacks `upload_all` overwrite-version → return `CAPABILITY_UNAVAILABLE` (do **not** delete + re-upload, which destroys `fileToken` and links). | Manifest written atomically (temp file + rename, matching `ChatBindingStore.save()`). Re-running `ws status` detects partial pulls/pushes cleanly. |
-| `docx` | Fetch current `revision_id` and pass `--revision-id` to `docs +update`. | Remote revision mismatch → return `CONFLICT` with current revision ID and section/diff hint. | `docs +history-list` allows inspecting whether a timed-out write landed before retrying. |
+| `docx` | Fetch current `revision_id` and pass an explicit non-negative `--revision-id` to `docs +update` (**`--revision-id -1` rejected**). | Remote revision mismatch → return `CONFLICT` with current revision ID and section/diff hint. | `docs +history-list` allows inspecting whether a timed-out write landed before retrying. |
 | `markdown` | Fetch base content hash / version before edit; run `markdown +diff` or re-fetch immediately before `+overwrite`. | Drift detected before overwrite → return `CONFLICT`. **Residual risk:** no server-side ETag precondition on `markdown +overwrite`, so concurrent writes within the check-to-write RTT can still collide; document this explicitly in JSON output metadata. | Re-read remote hash after timeout before retrying. |
 | `sheets` | Capture target range before update; default `--allow-overwrite=false` for append/create. | Non-empty cell collision → fail without overwriting; inspect via `sheets +changeset-get` when diagnosing concurrent edits. | Use deterministic row checks (or avoid using Sheets as a queue/lock). |
 | `base` | Require explicit `--record-id` for updates; compare snapshot hash/modified timestamp if available before writing. | Drift detected → return `CONFLICT` (best-effort; residual window documented above). | Creating a record persists an idempotency note / local journal mapping before retrying after timeout. |
+
+### Intra-Host Concurrency Lock (Decision 2A)
+
+Because Decision 2A shares one persistent `$ONLYLOOPS_HOME/workspaces/<bindingId>/staging/` across turns and threads (for example, multiple Feishu topics with `replyInThread: true` inside the same group), two local sessions can race on `staging/` and `.onlyloops-ws/manifest.json`. Acquire a **per-`bindingId` host-side lockfile / mutex** under `.onlyloops-ws/workspace.lock` around `pull`, `push`, `manifest.json` writes, and `journal.jsonl` appends (with stale-lock detection and bounded wait timeout returning `CONFLICT` or `RATE_LIMITED` rather than corrupting state).
 
 ### Staging Directory Layout
 
@@ -236,7 +244,12 @@ export interface ChatBinding {
 ```
 
 - Existing `chats.json` files without `workspace` load unchanged.
-- When `binding.workspace?.kind === "feishu-drive"`, `src/feishu-cli.ts` sets `execCwd` to `$ONLYLOOPS_HOME/workspaces/<bindingId>/staging`, attaches `createWorkspaceModule(binding.workspace, { ... })` via `extraModules` (alongside `createFeishuHistoryModule`), and keeps `workspace-write` + `--no-net` active if configured.
+- When `binding.workspace?.kind === "feishu-drive"`, `src/feishu-cli.ts` MUST:
+  - set `execCwd` to `$ONLYLOOPS_HOME/workspaces/<bindingId>/staging`,
+  - **hard-set `loadProjectInstructions: false`** (and disable `execCwd`-based project skills/prompts/extensions discovery so remote Drive content cannot enter system prompts or execute code),
+  - pass `extraEnv` (`ONLYLOOPS_WORKSPACE_URI`, `ONLYLOOPS_WORKSPACE_COMMAND=onlyloops ws`),
+  - attach `createWorkspaceModule(binding.workspace, { confirmAction })` via `extraModules` (alongside `createFeishuHistoryModule`) so approvals execute after structured parsing rather than inside `sandboxGuard`'s regex `guardian`, and
+  - keep `workspace-write` + `--no-net` active if configured.
 - `ChatBindingStore.load()` validates `workspace` strictly and drops/flags malformed bindings rather than falling back silently to a broader scope.
 - `protocol-acp` and `protocol-daemon` require no breaking changes in Gate 0–2.
 
