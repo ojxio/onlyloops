@@ -148,6 +148,15 @@ export class SessionTree {
     return undefined;
   }
 
+  getScopeKey(): string | undefined {
+    for (const entry of this.allEntries()) {
+      if (entry.type === "session_meta" && typeof entry.data.scopeKey === "string" && entry.data.scopeKey.trim()) {
+        return entry.data.scopeKey.trim();
+      }
+    }
+    return undefined;
+  }
+
   getFirstUserMessage(): string | undefined {
     for (const entry of this.allEntries()) {
       if (entry.type === "user_message" && typeof entry.data.text === "string" && entry.data.text.trim()) {
@@ -414,15 +423,24 @@ export function findSessionToResume(
   return all[0];
 }
 
-export function createTreeSessionModule(sessionDir: string, sessionId?: string): OnlyLoopsModule & { tree: SessionTree } {
+export function createTreeSessionModule(
+  sessionDir: string,
+  sessionId?: string,
+  options: { scopeKey?: string } = {},
+): OnlyLoopsModule & { tree: SessionTree } {
   const tree = new SessionTree(sessionDir, sessionId);
+  const scopeKey = options.scopeKey?.trim() || undefined;
 
   return {
     name: "tree-session",
     tree,
     onSessionStart(ctx) {
       if (!tree.getCwd()) {
-        tree.append("session_meta", { cwd: ctx.cwd, sessionId: ctx.sessionId });
+        tree.append("session_meta", {
+          cwd: ctx.cwd,
+          sessionId: ctx.sessionId,
+          ...(scopeKey ? { scopeKey } : {}),
+        });
       }
     },
     onUserMessage(text) {

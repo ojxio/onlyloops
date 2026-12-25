@@ -52,9 +52,11 @@ export interface AssembleKernelParams {
   loadProjectInstructions?: boolean;
   /** Optional host-supplied instructions appended to the static per-session system prompt. */
   appendSystemPrompt?: string;
+  /** Optional session isolation scope persisted to session_meta and locked via ONLYLOOPS_SEARCH_SCOPE. */
+  sessionScopeKey?: string;
   /** Session store root scanned (read-only) to decide whether to inject the memory-search hint. */
   memorySearchSessionsRoot?: string;
-  /** Enable or disable the conditional memory-search prompt fragment (disabled in IM/Feishu hosts). */
+  /** Enable or disable the conditional memory-search prompt fragment (disabled in unscoped IM/Feishu hosts). */
   memorySearch?: boolean;
 }
 
@@ -72,17 +74,31 @@ export interface AssembledKernel {
  * environment/RPC and discovered on demand rather than injected into resident context.
  */
 export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
+  const sessionScopeKey = params.sessionScopeKey?.trim() || undefined;
+  const envScope = params.extraEnv?.ONLYLOOPS_SEARCH_SCOPE?.trim();
+  if (sessionScopeKey && envScope && envScope !== sessionScopeKey) {
+    throw new Error(`Conflicting sessionScopeKey ("${sessionScopeKey}") and ONLYLOOPS_SEARCH_SCOPE ("${envScope}").`);
+  }
+  const effectiveExtraEnv = sessionScopeKey
+    ? { ...params.extraEnv, ONLYLOOPS_SEARCH_SCOPE: sessionScopeKey }
+    : params.extraEnv;
+  // Match the subprocess env so --sessions-dir is only omitted when `onlyloops search` resolves the same default store.
+  const searchEnv = effectiveExtraEnv ? { ...process.env, ...effectiveExtraEnv } : process.env;
   const providers = params.providers ?? discoverLocalProviders({ onlyloopsHome: params.onlyloopsHome });
   const discoveryRouter = createDiscoveryRouterModule({ providers });
   const sandboxGuard = createSandboxGuardModule({
     sandboxMode: params.sandboxMode,
     guardian: params.guardian,
     allowNetwork: params.allowNetwork,
-    envPolicy: { inherit: "all", excludeDefaultSecrets: true, set: params.extraEnv },
+    envPolicy: { inherit: "all", excludeDefaultSecrets: true, set: effectiveExtraEnv },
     suppressRawOutput: Boolean(params.extraSecrets?.length),
     knownSecrets: () => [...collectKnownSecrets(discoveryRouter.router.listProviders()), ...(params.extraSecrets ?? [])],
   });
-  const treeMod = createTreeSessionModule(params.sessionDir, params.sessionId);
+  const treeMod = createTreeSessionModule(
+    params.sessionDir,
+    params.sessionId,
+    sessionScopeKey ? { scopeKey: sessionScopeKey } : undefined,
+  );
   const meterMod = createMeterXRayModule({
     sessionDir: params.sessionDir,
     contextWindow: params.contextWindow,
@@ -90,7 +106,9 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const memorySearchMod = createMemorySearchModule({
     sessionsRoot: params.memorySearchSessionsRoot,
     currentSessionDir: params.sessionDir,
+    scopeKey: sessionScopeKey,
     enabled: params.memorySearch,
+    env: searchEnv,
   });
   const userInstructionsMod = createUserInstructionsModule({
     onlyloopsHome: params.onlyloopsHome,
