@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildSearchQuery,
+  loadSqliteModule,
   buildSnippet,
   getSearchStatus,
   listSessions,
@@ -401,8 +402,55 @@ describe("memory-search indexing and retrieval", () => {
     const noCurrent = listSessions(root, { excludeSessionId: "s1", env: {} });
     expect(noCurrent.items.map((i) => i.session_id)).toEqual(["s2"]);
 
-    // Schema v2 -> v3 auto-rebuild check
-    const status = getSearchStatus(root);
-    expect(status.schema_version).toBe("3");
+    // Real schema v2 (non-Porter unicode61) -> v3 auto-rebuild check
+    const dbPath = resolveSearchDbPath(root);
+    const sqlite = loadSqliteModule();
+    expect(sqlite).not.toBeNull();
+    fs.rmSync(dbPath, { force: true });
+    fs.rmSync(`${dbPath}-wal`, { force: true });
+    fs.rmSync(`${dbPath}-shm`, { force: true });
+    const v2 = new sqlite!.DatabaseSync(dbPath);
+    v2.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta(key, value) VALUES ('schema_version', '2');
+      CREATE TABLE sessions (
+        session_id TEXT PRIMARY KEY, session_dir TEXT NOT NULL, scope_key TEXT NOT NULL DEFAULT '',
+        cwd TEXT, name TEXT, committed_bytes INTEGER NOT NULL, file_mtime_ms REAL NOT NULL,
+        head_id TEXT, entry_count INTEGER NOT NULL, updated_at_ms REAL NOT NULL
+      );
+      CREATE TABLE entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+        parent_id TEXT, seq INTEGER NOT NULL, type TEXT NOT NULL, ts_ms REAL NOT NULL, cwd TEXT,
+        is_active INTEGER NOT NULL, byte_offset INTEGER NOT NULL, byte_len INTEGER NOT NULL,
+        UNIQUE(session_id, entry_id)
+      );
+      CREATE VIRTUAL TABLE entries_fts USING fts5(text, content='', contentless_delete=1, tokenize="unicode61 tokenchars '_'");
+    `);
+    v2.close();
+    expect(getSearchStatus(root).schema_version).toBe("2");
+    const rebuiltHit = searchSessions(root, { query: "graduated", includeCurrent: true });
+    expect(rebuiltHit.items.map((i) => i.session_id)).toEqual(["s1"]);
+    expect(getSearchStatus(root).schema_version).toBe("3");
+
+    // jsonl-fallback relaxed OR scoring must ignore stripped English stopwords
+    const fbRoot = makeTempDir("ol-fb-stop-");
+    const fbGood = path.join(fbRoot, "good");
+    fs.mkdirSync(fbGood, { recursive: true });
+    const tGood = new SessionTree(fbGood, "good");
+    tGood.append("session_meta", { cwd: "/work/a", sessionId: "good" });
+    tGood.append("user_message", { text: "alpha_needle beta_needle" });
+    const fbNoisy = path.join(fbRoot, "noisy");
+    fs.mkdirSync(fbNoisy, { recursive: true });
+    const tNoisy = new SessionTree(fbNoisy, "noisy");
+    tNoisy.append("session_meta", { cwd: "/work/a", sessionId: "noisy" });
+    tNoisy.append("user_message", { text: "what is the of in and for with to a alpha_needle" });
+    const fbRes = searchSessions(fbRoot, {
+      query: "what is the of in and for with to a alpha_needle beta_needle missing_gamma",
+      readOnly: true,
+      includeCurrent: true,
+    });
+    expect(fbRes.backend).toBe("jsonl-fallback");
+    expect(fbRes.relaxed).toBe(true);
+    expect(fbRes.items.map((i) => i.session_id)).toEqual(["good", "noisy"]);
   });
 });

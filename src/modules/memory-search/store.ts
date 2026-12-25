@@ -255,8 +255,9 @@ function scanJsonlCandidates(
       const text = extractEntryText(entry, true);
       if (!text || !matchesCompiledQuery(text, compiled, relaxed)) return;
       const lower = text.toLowerCase();
+      const scoreTerms = relaxed ? (compiled.relaxedTerms ?? compiled.terms) : compiled.terms;
       let matchedTerms = 0;
-      for (const term of compiled.terms) if (lower.includes(term)) matchedTerms += 1;
+      for (const term of scoreTerms) if (lower.includes(term)) matchedTerms += 1;
       candidates.push({
         groupId: state.sessionId, session_id: state.sessionId, session_dir: state.sessionDir,
         session_name: name, session_updated_at_ms: updatedAtMs, entry_id: entry.id, seq, type: entry.type,
