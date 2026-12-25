@@ -18,8 +18,34 @@ import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
-  resolveOnlyloopsHome, resolveSessionDir, type LarkCliEventOptions,
+  loadOnlyloopsSettings, resolveOnlyloopsHome, resolveSessionDir,
+  type AssembleKernelParams, type LarkCliEventOptions,
 } from "./index.js";
+
+export function formatFeishuSearchScopeKey(profile: string, chatId: string): string {
+  const normalizedProfile = profile.trim();
+  const normalizedChatId = chatId.trim();
+  if (!normalizedProfile || !normalizedChatId) {
+    throw new Error("Feishu search scope requires non-empty profile and chatId.");
+  }
+  return `feishu:${encodeURIComponent(normalizedProfile)}:${encodeURIComponent(normalizedChatId)}`;
+}
+
+export function resolveFeishuMemorySearchParams(options: {
+  profile: string;
+  chatId?: string;
+  sessionsRoot: string;
+  configured?: boolean;
+}): Pick<AssembleKernelParams, "sessionScopeKey" | "memorySearchSessionsRoot" | "memorySearch"> {
+  const profile = options.profile.trim();
+  const chatId = options.chatId?.trim();
+  if (!profile || !chatId) return { memorySearch: false };
+  return {
+    sessionScopeKey: formatFeishuSearchScopeKey(profile, chatId),
+    memorySearchSessionsRoot: options.sessionsRoot,
+    memorySearch: options.configured,
+  };
+}
 
 export const profileHelp = `Usage:
   onlyloops feishu profile             List profiles and mark the current one
@@ -466,13 +492,21 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       if (sandboxMode === "off" && (!allowNetwork || binding?.sandboxMode === "strict")) {
         throw new Error("Chat requires a sandbox");
       }
+      const cwd = path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd());
+      const memorySearchConfigured = context?.chatId ? loadOnlyloopsSettings({ cwd }).settings.memorySearch : false;
       return assembleKernel({ ...resolveSessionDir(root, id), providers,
         ...(context?.readUnseenScopeMessages ? {
           extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })],
           extraEnv: { ONLYLOOPS_FEISHU_HISTORY_COMMAND: FEISHU_HISTORY_COMMAND },
         } : {}),
-        cwd: path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd()), model: binding?.model ?? model,
-        sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate), memorySearch: false,
+        cwd, model: binding?.model ?? model,
+        sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),
+        ...resolveFeishuMemorySearchParams({
+          profile,
+          chatId: context?.chatId,
+          sessionsRoot: root,
+          configured: memorySearchConfigured,
+        }),
       }).kernel;
     },
   });
