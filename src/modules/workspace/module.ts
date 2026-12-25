@@ -69,7 +69,7 @@ export function createWorkspaceModule(
           truncated: result.truncated || output.length > run.maxOutputChars,
           exitCode: result.exitCode,
           aborted: approvalSignal?.aborted ?? false,
-          timedOut: timeout.aborted && !result.output,
+          timedOut: timeout.aborted && result.exitCode !== 0,
           durationMs: Date.now() - start,
           backend: "workspace",
         };
