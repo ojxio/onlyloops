@@ -15,8 +15,10 @@ type ButtonEl = {
   type: "default" | "primary" | "danger";
   size?: "small" | "medium";
   width?: "fill" | "default";
+  disabled?: boolean;
+  disabled_tips?: Plain;
   text: Plain;
-  behaviors: [{ type: "callback"; value: IMCallbackAction | { onlyloops_action: IMCallbackAction["kind"]; draftId: string } }];
+  behaviors?: [{ type: "callback"; value: IMCallbackAction | { onlyloops_action: IMCallbackAction["kind"]; draftId: string } }];
 };
 type FormFieldEl =
   | MarkdownEl
@@ -737,15 +739,15 @@ export function parseFeishuCardCallback(payload: unknown): IMCallbackAction | nu
     const draftId = string(v.draftId);
     return draftId ? { kind, draftId, actorId } : null;
   }
+  const cardMessageId =
+    string(record(event?.context)?.open_message_id) ??
+    string(event?.open_message_id) ??
+    string(event?.message_id);
   if (v.kind === "wire_submit" || v.kind === "wire_save" || v.kind === "wire_unwire" || v.kind === "wire_dismiss") {
     const chatId = string(v.chatId);
     const actual = string(record(event?.context)?.open_chat_id) ?? string(event?.chat_id);
     if (!chatId || (actual && actual !== chatId) || (v.publicSetup && !actual)) return null;
     const originMessageId = string(v.originMessageId);
-    const cardMessageId =
-      string(record(event?.context)?.open_message_id) ??
-      string(event?.open_message_id) ??
-      string(event?.message_id);
     const form = record(action?.form_value) ?? record(event?.form_value);
     return {
       kind: v.kind,
@@ -765,7 +767,7 @@ export function parseFeishuCardCallback(payload: unknown): IMCallbackAction | nu
   switch (v.kind) {
     case "stop": return { kind: v.kind, sessionId, actorId };
     case "deny": case "approve": return string(v.requestId) ? { kind: v.kind, requestId: String(v.requestId), sessionId, actorId } : null;
-    case "reply_option": return string(v.label) && (v.value === undefined || typeof v.value === "string") ? { kind: v.kind, label: String(v.label), value: v.value, sessionId, actorId } : null;
+    case "reply_option": return string(v.label) && (v.value === undefined || typeof v.value === "string") ? { kind: v.kind, label: String(v.label), value: v.value, sessionId, actorId, ...(cardMessageId ? { cardMessageId } : {}) } : null;
     case "pick_model": return string(v.model) ? { kind: v.kind, model: String(v.model), sessionId, actorId } : null;
     default: return null;
   }

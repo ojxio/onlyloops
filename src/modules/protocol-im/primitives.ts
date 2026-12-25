@@ -70,7 +70,7 @@ export type IMCallbackAction = (
   | { kind: "stop"; sessionId: string }
   | { kind: "approve"; sessionId: string; requestId: string }
   | { kind: "deny"; sessionId: string; requestId: string }
-  | { kind: "reply_option"; sessionId: string; label: string; value?: string }
+  | { kind: "reply_option"; sessionId: string; label: string; value?: string; cardMessageId?: string }
   | { kind: "pick_model"; sessionId: string; model: string }
   | { kind: "import_provider"; sessionId?: string; providerId: string }
   | {

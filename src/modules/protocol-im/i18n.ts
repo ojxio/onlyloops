@@ -60,6 +60,8 @@ const EN_MESSAGES = {
   wiringToastUnwired: "Group unwired",
   wiringToastWired: "Group wired",
   wiringToastSaved: "Settings saved",
+  optionAlreadySelected: "Option already selected",
+  optionDisabledTip: "Already selected",
 } as const;
 
 export type IMMessages = {
@@ -115,6 +117,8 @@ const ZH_CN_MESSAGES: IMMessages = {
   wiringToastUnwired: "已断开此群接线",
   wiringToastWired: "已接入此群",
   wiringToastSaved: "设置已保存",
+  optionAlreadySelected: "该选项已提交，请勿重复点击",
+  optionDisabledTip: "已选择",
 };
 
 const CATALOGS: Record<IMLocale, IMMessages> = {

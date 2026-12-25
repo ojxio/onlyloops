@@ -1,0 +1,571 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  ApprovalGate,
+  ChatBindingStore,
+  FEISHU_CARD_MAX_BYTES,
+  FeishuSessionBridge,
+  LarkCliEventSource,
+  TurnSnapshotTracker,
+  parseFeishuCardCallback,
+  renderFeishuFinalCard,
+  type FeishuCard,
+  type FeishuMessenger,
+  type FeishuSessionHost,
+} from "../src/modules/protocol-im/index.js";
+import {
+  FeishuOptionCardLock,
+  hasReplyOptionButtons,
+  lockFeishuOptionCard,
+} from "../src/modules/protocol-im/feishu-option-lock.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+function extractText(input: unknown): string {
+  const raw = typeof input === "string" ? input : "";
+  try {
+    const parsed = JSON.parse(raw) as { operator_instruction?: { text?: string } | null; peer_message?: { text?: string } | null };
+    return parsed.operator_instruction?.text ?? parsed.peer_message?.text ?? raw;
+  } catch {
+    return raw;
+  }
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function makeRichOptionCard(sessionId = "s1", options = ["Keep current", "Adjust plan"]): FeishuCard {
+  const tracker = new TurnSnapshotTracker(sessionId, "Check options");
+  tracker.finish("done", "Report ready");
+  const snapshot = {
+    ...tracker.snapshot,
+    diffs: [{
+      files: ["src/a.ts"],
+      insertions: 1,
+      deletions: 1,
+      snippet: "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new",
+    }],
+    artifacts: [{ path: "docs/report.md", label: "Report", kind: "file" as const }],
+  };
+  const answer = [
+    "**Choose next step**",
+    "Summary for @Alice before proceeding.",
+    "<details><summary>Details</summary>Extra evidence block.</details>",
+    "> [!WARNING]",
+    "> Verify rollout scope.",
+    `Options: ${options.join(" | ")}`,
+    "Reminder: Confirm one option",
+  ].join("\n");
+  return renderFeishuFinalCard(snapshot, answer, {
+    mentions: [{ id: "ou_alice", name: "Alice" }],
+  });
+}
+
+function optionButtons(card: FeishuCard): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const walk = (els: unknown) => {
+    if (!Array.isArray(els)) return;
+    for (const item of els) {
+      const el = item as Record<string, unknown>;
+      if (el.tag === "button") out.push(el);
+      else if (el.tag === "column_set" && Array.isArray(el.columns)) {
+        for (const col of el.columns) walk((col as Record<string, unknown>).elements);
+      } else if (el.tag === "collapsible_panel" || el.tag === "form") {
+        walk(el.elements);
+      }
+    }
+  };
+  walk(card.body.elements);
+  return out;
+}
+
+describe("feishu reply_option locking", () => {
+  it("extracts cardMessageId from envelope fields and ignores action.value.cardMessageId", () => {
+    const fromContext = parseFeishuCardCallback({
+      event: {
+        context: { open_message_id: "om_ctx" },
+        operator: { open_id: "ou_1" },
+        action: { value: { kind: "reply_option", sessionId: "s1", label: "A", cardMessageId: "om_forged" } },
+      },
+    });
+    expect(fromContext).toMatchObject({ kind: "reply_option", cardMessageId: "om_ctx" });
+
+    const fromOpenMsg = parseFeishuCardCallback({
+      open_message_id: "om_top",
+      operator_id: "ou_1",
+      action: { value: { kind: "reply_option", sessionId: "s1", label: "A" } },
+    });
+    expect(fromOpenMsg).toMatchObject({ kind: "reply_option", cardMessageId: "om_top" });
+
+    const fromMsgId = parseFeishuCardCallback({
+      event: {
+        message_id: "om_msg",
+        operator: { open_id: "ou_1" },
+        action: { value: { kind: "reply_option", sessionId: "s1", label: "A" } },
+      },
+    });
+    expect(fromMsgId).toMatchObject({ kind: "reply_option", cardMessageId: "om_msg" });
+
+    const forgedOnly = parseFeishuCardCallback({
+      event: {
+        operator: { open_id: "ou_1" },
+        action: { value: { kind: "reply_option", sessionId: "s1", label: "A", cardMessageId: "om_forged" } },
+      },
+    });
+    expect(forgedOnly).toMatchObject({ kind: "reply_option", sessionId: "s1", label: "A" });
+    expect((forgedOnly as { cardMessageId?: string }).cardMessageId).toBeUndefined();
+  });
+
+  it("disables all reply_option buttons, marks the selected one, and preserves body and attachments", () => {
+    const original = makeRichOptionCard("s1", ["Keep current", "Adjust plan"]);
+    expect(hasReplyOptionButtons(original)).toBe(true);
+    const snapshotBefore = JSON.stringify(original);
+
+    const locked = lockFeishuOptionCard(original, { label: "Adjust plan" }, "Already selected");
+    expect(JSON.stringify(original)).toBe(snapshotBefore);
+
+    const lockedJson = JSON.stringify(locked);
+    expect(lockedJson).toContain("**Choose next step**");
+    expect(lockedJson).toContain("<at id=ou_alice></at>");
+    expect(lockedJson).toContain("Extra evidence block.");
+    expect(lockedJson).toContain("Verify rollout scope.");
+    expect(lockedJson).toContain("Diffs");
+    expect(lockedJson).toContain("Artifacts");
+    expect(lockedJson).toContain("docs/report.md");
+    expect(lockedJson).toContain("onlyloops_final");
+    expect(locked.config.summary?.content).toBe("Confirm one option");
+
+    const buttons = optionButtons(locked);
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toMatchObject({
+      disabled: true,
+      type: "default",
+      text: { tag: "plain_text", content: "Keep current" },
+      disabled_tips: { tag: "plain_text", content: "Already selected" },
+    });
+    expect(buttons[0]!.behaviors).toBeUndefined();
+    expect(buttons[1]).toMatchObject({
+      disabled: true,
+      type: "primary",
+      text: { tag: "plain_text", content: "✓ Adjust plan" },
+      disabled_tips: { tag: "plain_text", content: "Already selected" },
+    });
+    expect(buttons[1]!.behaviors).toBeUndefined();
+  });
+
+  it("matches exact (label, value), leaves non-option buttons untouched, and stays within the card byte budget", () => {
+    const card: FeishuCard = {
+      schema: "2.0",
+      config: { update_multi: true },
+      body: {
+        elements: [
+          { tag: "markdown", content: "x".repeat(FEISHU_CARD_MAX_BYTES - 550) },
+          {
+            tag: "column_set",
+            columns: [
+              {
+                tag: "column",
+                width: "auto",
+                elements: [
+                  {
+                    tag: "button",
+                    type: "default",
+                    text: { tag: "plain_text", content: "Same" },
+                    behaviors: [{ type: "callback", value: { kind: "reply_option", sessionId: "s1", label: "Same", value: "v1" } }],
+                  },
+                  {
+                    tag: "button",
+                    type: "default",
+                    text: { tag: "plain_text", content: "Same" },
+                    behaviors: [{ type: "callback", value: { kind: "reply_option", sessionId: "s1", label: "Same", value: "v2" } }],
+                  },
+                  {
+                    tag: "button",
+                    type: "danger",
+                    text: { tag: "plain_text", content: "Stop" },
+                    behaviors: [{ type: "callback", value: { kind: "stop", sessionId: "s1" } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const locked = lockFeishuOptionCard(card, { label: "Same", value: "v2" }, "Already selected ".repeat(10));
+    expect(Buffer.byteLength(JSON.stringify(locked), "utf8")).toBeLessThanOrEqual(FEISHU_CARD_MAX_BYTES);
+    const buttons = optionButtons(locked);
+    expect(buttons[0]).toMatchObject({ disabled: true, type: "default", text: { content: "Same" } });
+    expect(buttons[1]).toMatchObject({ disabled: true, type: "primary", text: { content: "✓ Same" } });
+    expect(buttons[0]!.disabled_tips).toBeUndefined();
+    expect(buttons[2]).toMatchObject({ type: "danger", text: { content: "Stop" } });
+    expect(buttons[2]!.disabled).toBeUndefined();
+    expect(buttons[2]!.behaviors).toBeDefined();
+  });
+
+  it("ignores record() for already-claimed IDs and remembers claims after card cache eviction", () => {
+    const lock = new FeishuOptionCardLock();
+    const card = makeRichOptionCard("s1");
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_old" })).toEqual({
+      claimed: true,
+      cardMessageId: "om_old",
+    });
+    lock.record("om_old", "s1", card);
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_old" })).toEqual({
+      claimed: false,
+      reason: "duplicate",
+    });
+
+    for (let i = 0; i < 270; i++) {
+      lock.record(`om_${i}`, "s1", card);
+    }
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_0" })).toEqual({
+      claimed: true,
+      cardMessageId: "om_0",
+    });
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Adjust plan", cardMessageId: "om_0" })).toEqual({
+      claimed: false,
+      reason: "duplicate",
+    });
+  });
+
+  it("immediately patches the original card before the next turn finishes and blocks duplicate/concurrent clicks", async () => {
+    const secondTurn = deferred<void>();
+    const patchGate = deferred<void>();
+    const prompts: string[] = [];
+    const sentIds: string[] = [];
+    const patched: Array<{ id: string; card: FeishuCard }> = [];
+    let sessionId = "";
+    let seq = 0;
+
+    const messenger: FeishuMessenger = {
+      sendCard: vi.fn(async () => { const id = `om_card_${++seq}`; sentIds.push(id); return id; }),
+      replyCard: vi.fn(async () => { const id = `om_card_${++seq}`; sentIds.push(id); return id; }),
+      patchCard: vi.fn(async (id, card) => {
+        patched.push({ id, card });
+        if (patched.length === 1) await patchGate.promise;
+      }),
+    };
+    const bridge = new FeishuSessionBridge({
+      messenger,
+      gate: new ApprovalGate(),
+      nativeCot: false,
+      reactions: false,
+      locale: "zh-CN",
+      createSession(id): FeishuSessionHost {
+        sessionId = id;
+        return {
+          subscribe: () => () => {},
+          abort() {},
+          async run(input) {
+            const text = extractText(input);
+            prompts.push(text);
+            if (prompts.length === 1) {
+              return { text: "**Step 1**\nPick one.\nOptions: Phase 2 | Revise", stopReason: "completed" };
+            }
+            if (prompts.length === 2) {
+              await secondTurn.promise;
+              return { text: "**Step 2**\nFollow-up.\nOptions: Ship | Pause", stopReason: "completed" };
+            }
+            return { text: "**Done**\nAll set.", stopReason: "completed" };
+          },
+        };
+      },
+    });
+
+    await bridge.handleMessage({ chatId: "oc_1", messageId: "om_u1", senderId: "ou_a", text: "start" });
+    expect(sentIds).toHaveLength(1);
+    const card1Id = sentIds[0]!;
+
+    const clickPayload = (actorId: string, label: string, cardMessageId = card1Id, eventId = "ev_1") => ({
+      header: { event_type: "card.action.trigger", event_id: eventId },
+      event: {
+        context: { open_chat_id: "oc_1", open_message_id: cardMessageId },
+        operator: { open_id: actorId },
+        action: { value: { kind: "reply_option", sessionId, label } },
+      },
+    });
+
+    const p1 = bridge.handleCardCallback(clickPayload("ou_a", "Phase 2", card1Id, "ev_1"));
+    const p2 = bridge.handleCardCallback(clickPayload("ou_b", "Revise", card1Id, "ev_2"));
+    const p3 = bridge.handleCardCallback(clickPayload("ou_a", "Phase 2", card1Id, "ev_3"));
+
+    // Concurrent clicks are rejected immediately even while patchCard is still in flight.
+    expect((await p2).toast).toEqual({ type: "error", content: "该选项已提交，请勿重复点击" });
+    expect((await p3).toast).toEqual({ type: "error", content: "该选项已提交，请勿重复点击" });
+    expect(patched).toHaveLength(1);
+    expect(patched[0]!.id).toBe(card1Id);
+
+    patchGate.resolve();
+    // First click resolves before the second turn completes.
+    expect((await p1).toast).toEqual({ type: "info", content: "Action received" });
+    expect(prompts).toEqual(["start", "Phase 2"]);
+
+    const locked1 = optionButtons(patched[0]!.card);
+    expect(locked1[0]).toMatchObject({ disabled: true, type: "primary", text: { content: "✓ Phase 2" }, disabled_tips: { content: "已选择" } });
+    expect(locked1[1]).toMatchObject({ disabled: true, type: "default", text: { content: "Revise" }, disabled_tips: { content: "已选择" } });
+
+    // Finish turn 2 -> Card 2 in the SAME session remains independently clickable.
+    secondTurn.resolve();
+    await bridge.waitForBackgroundTasks();
+    expect(sentIds).toHaveLength(2);
+    const card2Id = sentIds[1]!;
+    expect((await bridge.handleCardCallback(clickPayload("ou_b", "Pause", card2Id, "ev_4"))).toast.type).toBe("info");
+    await bridge.waitForBackgroundTasks();
+
+    expect(prompts).toEqual(["start", "Phase 2", "Pause"]);
+    expect(patched).toHaveLength(2);
+    expect(patched[1]!.id).toBe(card2Id);
+    const locked2 = optionButtons(patched[1]!.card);
+    expect(locked2[0]).toMatchObject({ disabled: true, type: "default", text: { content: "Ship" } });
+    expect(locked2[1]).toMatchObject({ disabled: true, type: "primary", text: { content: "✓ Pause" } });
+  });
+
+  it("never allows re-execution when patchCard rejects or throws synchronously", async () => {
+    for (const mode of ["reject", "throw"] as const) {
+      const prompts: string[] = [];
+      const errors: unknown[] = [];
+      let sessionId = "";
+      let cardId = "";
+      const messenger: FeishuMessenger = {
+        sendCard: vi.fn(async () => { cardId = "om_fail"; return cardId; }),
+        replyCard: vi.fn(async () => { cardId = "om_fail"; return cardId; }),
+        patchCard: vi.fn(() => {
+          if (mode === "throw") throw new Error("sync patch boom");
+          return Promise.reject(new Error("async patch boom"));
+        }),
+      };
+      const bridge = new FeishuSessionBridge({
+        messenger,
+        gate: new ApprovalGate(),
+        nativeCot: false,
+        reactions: false,
+        onError: e => errors.push(e),
+        createSession(id): FeishuSessionHost {
+          sessionId = id;
+          return {
+            subscribe: () => () => {},
+            abort() {},
+            async run(input) {
+              const text = extractText(input);
+              prompts.push(text);
+              return { text: prompts.length === 1 ? "**Pick**\nOptions: A | B" : "**Ok**", stopReason: "completed" };
+            },
+          };
+        },
+      });
+
+      await bridge.handleMessage({ chatId: "oc_f", messageId: "om_1", senderId: "ou_1", text: "go" });
+      const payload = (label: string) => ({
+        chat_id: "oc_f",
+        open_message_id: cardId,
+        operator: { open_id: "ou_1" },
+        action: { value: { kind: "reply_option", sessionId, label } },
+      });
+
+      expect((await bridge.handleCardCallback(payload("A"))).toast).toEqual({ type: "info", content: "Action received" });
+      expect((await bridge.handleCardCallback(payload("B"))).toast).toEqual({ type: "error", content: "Option already selected" });
+      await bridge.waitForBackgroundTasks();
+
+      expect(messenger.patchCard).toHaveBeenCalledOnce();
+      expect(errors).toHaveLength(1);
+      expect(String(errors[0])).toContain("patch boom");
+      expect(prompts).toEqual(["go", "A"]);
+    }
+  });
+
+  it("does not lock the card on unauthorized clicks, and prevents cross-session card claiming", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "onlyloops-opt-lock-"));
+    try {
+      const store = new ChatBindingStore(path.join(dir, "chats.json"));
+      store.set({
+        chatId: "oc_g",
+        wired: true,
+        cwd: dir,
+        requireMention: false,
+        collaborators: ["ou_allowed"],
+        sandboxMode: "best-effort",
+      });
+      const prompts: string[] = [];
+      const sessions: string[] = [];
+      let card1 = "";
+      const messenger: FeishuMessenger = {
+        sendCard: vi.fn(async () => "om_unused"),
+        replyCard: vi.fn(async () => {
+          const id = `om_g_${prompts.length}`;
+          if (!card1) card1 = id;
+          return id;
+        }),
+        patchCard: vi.fn(async () => {}),
+      };
+      const bridge = new FeishuSessionBridge({
+        messenger,
+        gate: new ApprovalGate(),
+        nativeCot: false,
+        reactions: false,
+        wiring: { ownerIds: ["ou_owner"], store },
+        createSession(id): FeishuSessionHost {
+          sessions.push(id);
+          return {
+            subscribe: () => () => {},
+            abort() {},
+            async run(input) {
+              prompts.push(extractText(input));
+              return { text: prompts.length <= 2 ? "**Pick**\nOptions: Run | Skip" : "**Done**", stopReason: "completed" };
+            },
+          };
+        },
+      });
+
+      await bridge.handleMessage({ chatId: "oc_g", chatType: "group", messageId: "om_t1", threadId: "omt_1", senderId: "ou_allowed", text: "t1" });
+      await bridge.handleMessage({ chatId: "oc_g", chatType: "group", messageId: "om_t2", threadId: "omt_2", senderId: "ou_allowed", text: "t2" });
+      expect(sessions).toHaveLength(2);
+
+      // Unauthorized user cannot lock card1.
+      const unauth = await bridge.handleCardCallback({
+        chat_id: "oc_g",
+        open_message_id: card1,
+        operator: { open_id: "ou_stranger" },
+        action: { value: { kind: "reply_option", sessionId: sessions[0], label: "Run" } },
+      });
+      expect(unauth.toast.type).toBe("error");
+      expect(messenger.patchCard).not.toHaveBeenCalled();
+
+      // Session mismatch cannot lock card1.
+      const mismatch = await bridge.handleCardCallback({
+        chat_id: "oc_g",
+        open_message_id: card1,
+        operator: { open_id: "ou_allowed" },
+        action: { value: { kind: "reply_option", sessionId: sessions[1], label: "Run" } },
+      });
+      expect(mismatch.toast).toEqual({ type: "error", content: "Invalid action" });
+      expect(messenger.patchCard).not.toHaveBeenCalled();
+
+      // Authorized user on matching session succeeds.
+      const ok = await bridge.handleCardCallback({
+        chat_id: "oc_g",
+        open_message_id: card1,
+        operator: { open_id: "ou_allowed" },
+        action: { value: { kind: "reply_option", sessionId: sessions[0], label: "Run" } },
+      });
+      expect(ok.toast.type).toBe("info");
+      await bridge.waitForBackgroundTasks();
+      expect(messenger.patchCard).toHaveBeenCalledOnce();
+      expect(prompts).toEqual(["t1", "t2", "Run"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("claims uncached cards without overwriting them with a blank patch", async () => {
+    const prompts: string[] = [];
+    let sessionId = "";
+    const messenger: FeishuMessenger = {
+      sendCard: vi.fn(async () => "om_new"),
+      replyCard: vi.fn(async () => "om_new"),
+      patchCard: vi.fn(async () => {}),
+    };
+    const bridge = new FeishuSessionBridge({
+      messenger,
+      gate: new ApprovalGate(),
+      nativeCot: false,
+      reactions: false,
+      createSession(id): FeishuSessionHost {
+        sessionId = id;
+        return {
+          subscribe: () => () => {},
+          abort() {},
+          async run(input) {
+            prompts.push(extractText(input));
+            return { text: "ok", stopReason: "completed" };
+          },
+        };
+      },
+    });
+
+    await bridge.handleMessage({ chatId: "oc_u", messageId: "om_1", senderId: "ou_1", text: "init" });
+    const click = (label: string) => bridge.handleCardCallback({
+      chat_id: "oc_u",
+      open_message_id: "om_pre_restart",
+      operator: { open_id: "ou_1" },
+      action: { value: { kind: "reply_option", sessionId, label } },
+    });
+    expect((await click("Option 1")).toast.type).toBe("info");
+    expect((await click("Option 2")).toast).toEqual({ type: "error", content: "Option already selected" });
+    await bridge.waitForBackgroundTasks();
+
+    expect(messenger.patchCard).not.toHaveBeenCalled();
+    expect(prompts).toEqual(["init", "Option 1"]);
+  });
+
+  it("deduplicates redelivered card callbacks via LarkCliEventSource with distinct event_ids", async () => {
+    let emitEvent!: (key: "im.message.receive_v1" | "card.action.trigger", payload: unknown) => void;
+    const prompts: string[] = [];
+    let sessionId = "";
+    const messenger: FeishuMessenger = {
+      sendCard: vi.fn(async () => "om_evt_card"),
+      replyCard: vi.fn(async () => "om_evt_card"),
+      patchCard: vi.fn(async () => {}),
+    };
+    const bridge = new FeishuSessionBridge({
+      messenger,
+      gate: new ApprovalGate(),
+      nativeCot: false,
+      reactions: false,
+      createSession(id): FeishuSessionHost {
+        sessionId = id;
+        return {
+          subscribe: () => () => {},
+          abort() {},
+          async run(input) {
+            prompts.push(extractText(input));
+            return { text: prompts.length === 1 ? "**Choose**\nOptions: Yes | No" : "**Done**", stopReason: "completed" };
+          },
+        };
+      },
+    });
+    const source = new LarkCliEventSource({
+      authorize: () => true,
+      subscribe(cbs) { emitEvent = cbs.event; cbs.ready(); return () => {}; },
+    });
+    bridge.attachEventSource(source);
+    try {
+      await bridge.handleMessage({ chatId: "oc_ev", messageId: "om_m1", senderId: "ou_1", text: "ask" });
+      for (const eventId of ["ev_r1", "ev_r2"]) {
+        emitEvent("card.action.trigger", {
+          header: { event_type: "card.action.trigger" },
+          event: {
+            event_id: eventId,
+            context: { open_chat_id: "oc_ev", open_message_id: "om_evt_card" },
+            operator: { open_id: "ou_1" },
+            action: { value: JSON.stringify({ kind: "reply_option", sessionId, label: "Yes" }) },
+          },
+        });
+      }
+      await bridge.waitForBackgroundTasks();
+      expect(messenger.patchCard).toHaveBeenCalledOnce();
+      expect(prompts).toEqual(["ask", "Yes"]);
+    } finally {
+      bridge.stop();
+    }
+  });
+
+  it("does not double-prefix checkmarks and clips long selected labels cleanly", () => {
+    const longLabel = "A".repeat(158) + "🚀";
+    const card = makeRichOptionCard("s1", ["✓ Already", longLabel]);
+    const lockedLong = lockFeishuOptionCard(card, { label: longLabel });
+    const btnsLong = optionButtons(lockedLong);
+    const content = String((btnsLong[1]!.text as { content: string }).content);
+    expect(content.startsWith("✓ ")).toBe(true);
+    expect(content.length).toBeLessThanOrEqual(160);
+    expect(content).not.toMatch(/[\uD800-\uDBFF]$/);
+
+    const lockedChecked = lockFeishuOptionCard(card, { label: "✓ Already" });
+    const btnsChecked = optionButtons(lockedChecked);
+    expect((btnsChecked[0]!.text as { content: string }).content).toBe("✓ Already");
+  });
+});
