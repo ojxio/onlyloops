@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { CliError } from "./ui/result.js";
 import type { ReasoningEffort } from "./core/types.js";
 
@@ -45,6 +47,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
         } else if (key === "extension") {
           if (!val.trim()) throw new Error("Missing value for --extension");
           extensions.push(val);
+        } else if (key === "append-system-prompt-file") {
+          if (!val.trim()) throw new Error("Missing value for --append-system-prompt-file");
+          flags[key] = val;
         } else flags[key] = val;
       } else {
         const key = token.slice(2);
@@ -52,6 +57,16 @@ export function parseArgs(argv: string[]): ParsedArgs {
         if (key === "image" || key === "extension") {
           if (!next || next.startsWith("-")) throw new Error(`Missing value for --${key}`);
           (key === "image" ? images : extensions).push(next);
+          i += 1;
+        } else if (key === "append-system-prompt") {
+          if (next === undefined) throw new Error("Missing value for --append-system-prompt");
+          flags[key] = next;
+          i += 1;
+        } else if (key === "append-system-prompt-file") {
+          if (!next || !next.trim() || next.startsWith("-")) {
+            throw new Error("Missing value for --append-system-prompt-file");
+          }
+          flags[key] = next;
           i += 1;
         } else if (next && !next.startsWith("-") && !["yes", "reuse", "full", "urgent", "no-report-back", "json", "im-json", "feishu-json", "no-net", "no-project-agents", "no-extensions", "allow-project-extensions", "approve", "no-approve", "continue", "schema", "help", "version", "list", "all", "force", "key-stdin", "no-browser", "from-start", "no-advance"].includes(key)) {
           flags[key] = next;
@@ -111,5 +126,27 @@ export function parseReasoningEffort(raw: string | boolean | undefined): Reasoni
   if (raw === undefined || raw === false) return undefined;
   if (raw === "off" || raw === "minimal" || raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh") return raw;
   throw new Error(`Invalid --reasoning-effort value "${String(raw)}": expected off | minimal | low | medium | high | xhigh.`);
+}
+
+export function resolveAppendSystemPrompt(
+  flags: Record<string, string | boolean>,
+  cwd: string,
+): string | undefined {
+  const parts: string[] = [];
+  const fileFlag = flags["append-system-prompt-file"];
+  if (fileFlag === true || (typeof fileFlag === "string" && !fileFlag.trim())) {
+    throw new Error("Missing value for --append-system-prompt-file");
+  }
+  if (typeof fileFlag === "string") {
+    const filePath = path.resolve(cwd, fileFlag);
+    const content = fs.readFileSync(filePath, "utf-8").trim();
+    if (content) parts.push(content);
+  }
+  const inlineFlag = flags["append-system-prompt"];
+  if (inlineFlag === true) throw new Error("Missing value for --append-system-prompt");
+  if (typeof inlineFlag === "string" && inlineFlag.trim()) {
+    parts.push(inlineFlag.trim());
+  }
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
 

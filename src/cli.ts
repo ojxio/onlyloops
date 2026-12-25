@@ -3,7 +3,7 @@ import "./cli-runtime.js";
 import { feishuCommand } from "./feishu-cli.js";
 import { upgradeCommand, startUpdateReminder } from "./cli-upgrade.js";
 import { buildVersion } from "./version.js";
-import { parseArgs, parsePositiveInt, parseReasoningEffort } from "./cli-args.js";
+import { parseArgs, parsePositiveInt, parseReasoningEffort, resolveAppendSystemPrompt } from "./cli-args.js";
 import { onboardingCommand } from "./cli-onboarding.js";
 import { sessionsCommand } from "./cli-sessions.js";
 import { CliError, reportFailure } from "./ui/result.js";
@@ -132,6 +132,7 @@ async function main(): Promise<void> {
   const maxTurns = parsePositiveInt(parsed.flags["max-turns"], "max-turns") ?? settings.maxTurns;
   const loadUserInstructionsFlag = settings.loadUserInstructions;
   const loadProjectInstructionsFlag = parsed.flags["no-project-agents"] ? false : settings.loadProjectInstructions;
+  const appendSystemPrompt = resolveAppendSystemPrompt(parsed.flags, cwd);
   const mcpConfigPath =
     typeof parsed.flags["mcp-config"] === "string"
       ? path.resolve(parsed.flags["mcp-config"])
@@ -265,7 +266,7 @@ async function main(): Promise<void> {
       onClose: async () => { await Promise.allSettled(cleanups.splice(0).map((fn) => fn())); },
       factory: {
         openStoredTitles: (dir, id) => new SessionTree(dir, id),
-        createSession: async ({ sessionId, cwd: sessionCwd, sessionDir, mcpServers }) => {
+        createSession: async ({ sessionId, cwd: sessionCwd, sessionDir, mcpServers, appendSystemPrompt: sessionPrompt }) => {
           const mcpRuntime = await startMcpSessionRuntime({
             cwd: sessionCwd,
             configPath: mcpConfigPath,
@@ -299,7 +300,7 @@ async function main(): Promise<void> {
             contextWindow,
             maxTurns,
             sandboxMode,
-            allowNetwork,
+            allowNetwork, appendSystemPrompt: sessionPrompt ?? appendSystemPrompt,
             extraModules: extRuntime ? [extRuntime.module] : undefined,
             extraEnv: mcpRuntime?.extraEnv,
             extraSecrets: mcpRuntime?.extraSecrets,
@@ -372,7 +373,7 @@ async function main(): Promise<void> {
             extraModules: extRuntime ? [extRuntime.module] : undefined,
             extraEnv: sessionEnv,
             extraSecrets: [...(sessionToken ? [sessionToken] : []), ...daemonMcpSecrets],
-            allowNetwork,
+            allowNetwork, appendSystemPrompt,
           }).kernel;
         },
       },
@@ -489,7 +490,7 @@ async function main(): Promise<void> {
     contextWindow,
     maxTurns,
     sandboxMode,
-    allowNetwork,
+    allowNetwork, appendSystemPrompt,
     loadUserInstructions: loadUserInstructionsFlag,
     loadProjectInstructions: loadProjectInstructionsFlag,
     extraModules,
