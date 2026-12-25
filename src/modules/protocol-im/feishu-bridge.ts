@@ -6,16 +6,9 @@ import { FeishuInputContext, feishuInput, type FeishuUnreadNotice } from "./feis
 import { createIMAdapterModule } from "./adapter.js";
 import { ApprovalGate, TurnSnapshotTracker, type IMCallbackAction } from "./primitives.js";
 import {
-  parseFeishuCardCallback,
-  renderFeishuFinalCard,
-  renderFeishuModelListCard,
-  renderFeishuNoticeCard,
-  renderFeishuApprovalCard,
-  renderFeishuProviderOptInCard,
-  sanitizeDisplayTitle,
-  type FeishuCard,
-  type FeishuCardMention,
-  type ProviderOptInCandidate,
+  parseFeishuCardCallback, renderFeishuFinalCard, renderFeishuModelListCard, renderFeishuNoticeCard,
+  renderFeishuApprovalCard, renderFeishuProviderOptInCard, sanitizeDisplayTitle,
+  type FeishuCard, type FeishuCardMention, type ProviderOptInCandidate,
 } from "./feishu-cards.js";
 import type { ChatBinding } from "./feishu-wiring.js";
 import { FeishuNativeCotSession } from "./feishu-cot.js";
@@ -29,16 +22,9 @@ import { FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, ty
 import { FeishuAnchorStore, addBounded, isFeishuAddressedElsewhere, type FeishuInboundMention } from "./feishu-anchors.js";
 import { FeishuInbox, isElsewhere, type AdmittedMessage, type FeishuMessage } from "./feishu-inbox.js";
 import { FeishuWiringController, type FeishuWiringOptions } from "./feishu-wiring-controller.js";
-export {
-  FeishuOpenApiClient,
-  isFeishuAddressedElsewhere,
-  type FeishuClientOptions,
-  type FeishuInboundMention,
-  type FeishuMessage,
-  type FeishuMessenger,
-  type FeishuQuotedMessage,
-  type FeishuWiringOptions,
-};
+import { FeishuOptionCardLock } from "./feishu-option-lock.js";
+export { FeishuOpenApiClient, isFeishuAddressedElsewhere };
+export type { FeishuClientOptions, FeishuInboundMention, FeishuMessage, FeishuMessenger, FeishuQuotedMessage, FeishuWiringOptions };
 
 export type FeishuInboundOutcome =
   | { status: "dispatched"; sessionId: string }
@@ -104,6 +90,7 @@ export class FeishuSessionBridge {
   private readonly reactions?: FeishuReactionStateMachine;
   private readonly personal?: PersonalSendGate;
   private readonly directory: FeishuMentionDirectory;
+  private readonly optionCards = new FeishuOptionCardLock();
   private source?: LarkCliEventSource;
 
   constructor(private readonly options: FeishuBridgeOptions) {
@@ -715,6 +702,7 @@ export class FeishuSessionBridge {
         const outId = await this.send(s, card, anchor, threadId);
         terminalDelivered = true;
         this.recordBotMessage(s, outId);
+        this.optionCards.record(outId, s.id, card);
         await this.reactions?.flush();
       } catch (error) {
         reportTerminalError(error);
@@ -765,7 +753,7 @@ export class FeishuSessionBridge {
         catch (error) { s?.offered.add(action.providerId); throw error; }
         return toast("info", "Provider enabled");
       }
-      if (!s || (s.stale && (action.kind === "pick_model" || action.kind === "reply_option"))) {
+      if (!s || ((this.closing || s.stale) && action.kind === "reply_option") || (s.stale && action.kind === "pick_model")) {
         return toast("error", "Session unavailable");
       }
       switch (action.kind) {
@@ -782,16 +770,14 @@ export class FeishuSessionBridge {
           s.active?.refresh?.();
           break;
         }
-        case "reply_option": {
-          const optText = action.value ?? action.label;
-          void this.trackBackground(this.enqueue(s, {
-            input: feishuInput({ chatId: s.chatId, text: optText, senderType: "user" }, optText),
-            displayTitle: sanitizeDisplayTitle(optText, 80, "Task"),
-            textSummary: optText,
-            senderId: action.actorId,
-          })).catch(e => this.options.onError?.(e));
-          break;
-        }
+        case "reply_option": return await this.optionCards.handle(action, {
+          messenger: this.messenger, locale: this.options.locale, onError: this.options.onError,
+          track: task => this.trackBackground(task),
+          enqueue: () => {
+            const optText = action.value ?? action.label;
+            return this.enqueue(s, { input: feishuInput({ chatId: s.chatId, text: optText, senderType: "user" }, optText), displayTitle: sanitizeDisplayTitle(optText, 80, "Task"), textSummary: optText, senderId: action.actorId });
+          },
+        });
       }
       return toast("info", "Action received");
     } catch (error) { this.options.onError?.(error); return toast("error", "Action failed"); }

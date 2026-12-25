@@ -179,18 +179,26 @@ describe("reloadable Feishu worker", () => {
     const sent = Promise.withResolvers<void>();
     const closed: string[] = [];
     let sessionId = "";
+    let turnCount = 0;
     const worker = await createReloadableWorker({
       hostHome: home, initialModule: { MARKER: "old" }, initialVersion: "old",
       async createRuntime(mod: { MARKER: string }) {
         const bridge = new FeishuSessionBridge({
           gate: new ApprovalGate(), nativeCot: false, reactions: false,
           messenger: { async sendCard(_chat, card) {
-            if (JSON.stringify(card).includes("onlyloops_final")) { writing.resolve(); await sent.promise; }
-            return "card";
+            if (JSON.stringify(card).includes("onlyloops_final") && (kind !== "button" || turnCount >= 2)) {
+              writing.resolve();
+              await sent.promise;
+            }
+            return kind === "button" && turnCount === 1 ? "opt-card" : "card";
           }, replyCard: async () => "card", async patchCard() {} },
           createSession(id) {
             sessionId = id;
-            return { subscribe: () => () => {}, abort() {}, run: async () => ({ text: "done", stopReason: "completed" }) };
+            return {
+              subscribe: () => () => {},
+              abort() {},
+              run: async () => ({ text: kind === "button" && ++turnCount === 1 ? "**Pick**\nOptions: Deploy" : "done", stopReason: "completed" }),
+            };
           },
         });
         return { bridge, close() { closed.push(mod.MARKER); } };
@@ -198,8 +206,8 @@ describe("reloadable Feishu worker", () => {
     });
     let run;
     if (kind === "button") {
-      await worker.handleMessage({ chatId: "chat", senderType: "user", text: "/model" });
-      const toast = await worker.handleCardCallback({ event: { operator: { open_id: "user" },
+      await worker.handleMessage({ chatId: "chat", senderType: "user", text: "prepare" });
+      const toast = await worker.handleCardCallback({ event: { context: { open_message_id: "opt-card" }, operator: { open_id: "user" },
         action: { value: { kind: "reply_option", sessionId, label: "Deploy" } } } });
       expect(toast.toast.type).toBe("info");
     } else run = worker.handleMessage({ chatId: "chat", text: "Deploy" });
