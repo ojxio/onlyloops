@@ -1,4 +1,5 @@
 import type { BashRunRequest, BashRunResult, OnlyLoopsModule } from "../../core/types.js";
+import type { CommandGuardian } from "../sandbox-guard/guard.js";
 import { parseStandaloneWsInvocation, runWsCommand, type WsApprovalRequest } from "./cli.js";
 import { canonicalWorkspaceUri, resolveWorkspacePaths } from "./registry.js";
 import type { FeishuDriveWorkspaceBinding, WorkspaceProvider } from "./types.js";
@@ -75,5 +76,36 @@ export function createWorkspaceModule(
       }
       return { request: { runBuiltin } };
     },
+  };
+}
+
+/**
+ * Strictly identify read-only standalone `onlyloops ws ...` commands using the quote-aware
+ * tokenizer (never regex heuristics). Compound or piped commands return false.
+ */
+export function isReadOnlyWsCommand(command: string): boolean {
+  const args = parseStandaloneWsInvocation(command);
+  if (!args) return false;
+  const cmd = args[0];
+  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") return true;
+  if (cmd === "inspect" || cmd === "doctor" || cmd === "ls" || cmd === "status") return true;
+  if (cmd === "doc") return args[1] === "fetch" || args[1] === "--help" || args[1] === "-h";
+  if (cmd === "sheet") return args[1] === "get" || args[1] === "search" || args[1] === "--help" || args[1] === "-h";
+  if (cmd === "board") return ["tables", "fields", "list", "search", "--help", "-h"].includes(args[1] ?? "");
+  return false;
+}
+
+/**
+ * Wrap a command-level guardian (e.g. `createIMApprovalGuardian`) when `createWorkspaceModule`
+ * is attached so read-only `onlyloops ws` commands never trigger spurious approval prompts and
+ * standalone `ws` writes delegate approval to structured post-parse `confirmAction` without
+ * double-prompting. Compound/piped commands and non-ws commands still hit `guardian`.
+ */
+export function wrapGuardianForWorkspace(guardian: CommandGuardian): CommandGuardian {
+  return (command, ctx) => {
+    if (parseStandaloneWsInvocation(command)) {
+      return { allow: true, riskLevel: "low" };
+    }
+    return guardian(command, ctx);
   };
 }
