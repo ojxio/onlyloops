@@ -98,6 +98,7 @@ export * from "./modules/user-instructions/index.js";
 export * from "./modules/multimodal/index.js";
 export * from "./modules/skills/index.js";
 export * from "./modules/extensions/index.js";
+export * from "./modules/workspace/index.js";
 export * from "./runtime.js";
 
 export {

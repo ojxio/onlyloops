@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveOnlyloopsHome } from "../user-instructions/index.js";
+import { validateWorkspaceBinding, type WorkspaceBinding } from "../workspace/index.js";
 
 export type ChatSandboxMode = "off" | "best-effort" | "strict";
 
@@ -8,6 +9,8 @@ export interface ChatBinding {
   chatId: string;
   wired: boolean;
   cwd: string;
+  /** Optional logical workspace binding; absent means local workspace at `cwd`. */
+  workspace?: WorkspaceBinding;
   /** Named profile under `<profilesDir>/<profile>.md` or `<profilesDir>/<profile>/AGENTS.md` (optional). */
   profile?: string;
   /** True = require @bot for unanchored group messages (anchored threads still admit without @). False = receive all group messages. */
@@ -153,10 +156,20 @@ export class ChatBindingStore {
       const chats = parsed?.chats ?? {};
       for (const [chatId, binding] of Object.entries(chats)) {
         if (!binding || typeof binding !== "object" || typeof binding.cwd !== "string") continue;
+        let workspace: WorkspaceBinding | undefined;
+        if (binding.workspace !== undefined) {
+          try {
+            workspace = validateWorkspaceBinding(binding.workspace);
+          } catch {
+            // Never silently drop a malformed workspace binding and widen scope to `cwd`.
+            continue;
+          }
+        }
         this.bindings.set(chatId, {
           chatId,
           wired: binding.wired !== false,
           cwd: binding.cwd,
+          ...(workspace ? { workspace } : {}),
           ...(typeof binding.profile === "string" && binding.profile ? { profile: binding.profile } : {}),
           requireMention: binding.requireMention !== false,
           collaborators: Array.isArray(binding.collaborators)
@@ -201,8 +214,10 @@ export class ChatBindingStore {
   }
 
   set(binding: Omit<ChatBinding, "updatedAt"> & { updatedAt?: string }): ChatBinding {
+    const workspace = binding.workspace !== undefined ? validateWorkspaceBinding(binding.workspace) : undefined;
     const next: ChatBinding = {
       ...binding,
+      ...(workspace ? { workspace } : {}),
       collaborators: [...new Set(binding.collaborators.map((id) => id.trim()).filter(Boolean))],
       updatedAt: binding.updatedAt ?? new Date().toISOString(),
     };

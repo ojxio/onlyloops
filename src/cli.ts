@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./cli-runtime.js";
-import { feishuCommand } from "./feishu-cli.js";
-import { upgradeCommand, startUpdateReminder } from "./cli-upgrade.js";
+import { startUpdateReminder } from "./cli-upgrade.js";
+import { dispatchDirectSubcommand } from "./cli-subcommands.js";
 import { buildVersion } from "./version.js";
 import { parseArgs, parsePositiveInt, parseReasoningEffort, resolveAppendSystemPrompt } from "./cli-args.js";
 import { onboardingCommand } from "./cli-onboarding.js";
@@ -75,18 +75,7 @@ async function main(): Promise<void> {
   if (special && argv.includes("--json") && (argv.includes("--help") || argv.includes("-h"))) {
     return printManifest(argv[0]);
   }
-  if (argv[0] === "feishu") {
-    const command = await feishuCommand(argv.slice(1));
-    if (command === "doctor") {
-      // Provider cleanup has finished, but SDK telemetry timers can outlive the probe.
-      // Flush both pipes before exiting with the diagnostic's original status.
-      await Promise.all([process.stdout, process.stderr].map(stream =>
-        new Promise<void>((resolve, reject) => stream.write("", error => error ? reject(error) : resolve()))));
-      process.exit();
-    }
-    return;
-  }
-  if (argv[0] === "upgrade") return upgradeCommand(argv.slice(1));
+  if (await dispatchDirectSubcommand(argv)) return;
   const parsed = parseArgs(argv);
   if (parsed.flags.help && parsed.flags.json) return printManifest(parsed.command);
   if (parsed.flags.help && parsed.command === "login") return void printSubcommandHelp("login");
