@@ -19,6 +19,7 @@ export interface OnlyloopsSettings {
   sessionsDir?: string;
   loadUserInstructions?: boolean;
   loadProjectInstructions?: boolean;
+  memorySearch?: boolean;
   mcpConfig?: string;
   mcpOAuthTokens?: string;
   /** User-global default trust policy for repository-local extensions ("ask" | "always" | "never"). Ignored in project settings. */
@@ -122,6 +123,7 @@ function readSettingsFile(
   }
   if (typeof obj.loadUserInstructions === "boolean") out.loadUserInstructions = obj.loadUserInstructions;
   if (typeof obj.loadProjectInstructions === "boolean") out.loadProjectInstructions = obj.loadProjectInstructions;
+  if (typeof obj.memorySearch === "boolean") out.memorySearch = obj.memorySearch;
   if (typeof obj.mcpConfig === "string" && obj.mcpConfig.trim()) out.mcpConfig = obj.mcpConfig.trim();
   if (typeof obj.mcpOAuthTokens === "string" && obj.mcpOAuthTokens.trim()) {
     out.mcpOAuthTokens = obj.mcpOAuthTokens.trim();
