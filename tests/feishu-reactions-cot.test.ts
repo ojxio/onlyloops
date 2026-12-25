@@ -433,9 +433,13 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
     expect(reactions).toContain("+om_s2:OK");
 
     // 2. Queued reply_option (no messageId) while busy must not react/withdraw on om_active
-    reactions.length = 0;
+    let optTurn = 0;
     const bridge = new FeishuSessionBridge({
-      messenger,
+      messenger: {
+        ...messenger,
+        sendCard: vi.fn(async () => "om_opt_card"),
+        replyCard: vi.fn(async () => "om_opt_card"),
+      },
       gate: new ApprovalGate(),
       createSession(id): FeishuSessionHost {
         sessionId = id;
@@ -443,6 +447,7 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
           subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
           abort() { firstTurn.resolve(); },
           async run() {
+            if (++optTurn === 1) return { text: "**Pick**\nOptions: Option A", stopReason: "completed" };
             listener?.({ type: "tool_start", sessionId: id, turn: 1, callId: "c1", command: "sleep 1" });
             await firstTurn.promise;
             return { text: "", stopReason: "cancelled" };
@@ -451,10 +456,13 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       },
     });
 
+    await bridge.handleMessage({ chatId: "oc_opt", messageId: "om_init", senderId: "ou_1", text: "init" });
+    reactions.length = 0;
     const p1 = bridge.handleMessage({ chatId: "oc_opt", messageId: "om_active", senderId: "ou_1", text: "first" });
     await Promise.resolve();
     await Promise.resolve();
     await bridge.handleCardCallback({
+      open_message_id: "om_opt_card",
       action: { value: { kind: "reply_option", sessionId, label: "Option A" } },
       operator: { open_id: "ou_1" },
     });

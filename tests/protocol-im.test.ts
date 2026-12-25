@@ -295,7 +295,8 @@ it("keeps a threaded turn quiet until approval, routes approvals, steers, stops 
   expect(JSON.stringify(end[1].body.elements[0])).toContain("**Answer**");
   expect(end[1].config.width_mode).toBe("fill");
   await vi.advanceTimersByTimeAsync(2000); expect(messenger.replyCard.mock.calls.at(-1)).toEqual(end);
-  await callback({ kind: "reply_option", sessionId, label: "Again" }); await tick();
+  const optPayload = actionPayload({ kind: "reply_option", sessionId, label: "Again" });
+  await bridge.handleCardCallback({ ...optPayload, event: { ...optPayload.event, open_message_id: "card" } }); await tick();
   expect(prompts).toEqual(["first", "Again"]);
   expect(model).toHaveBeenCalledWith("second");
   await message("/stop"); await tick();

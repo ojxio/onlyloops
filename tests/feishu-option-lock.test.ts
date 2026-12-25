@@ -207,15 +207,22 @@ describe("feishu reply_option locking", () => {
     expect(buttons[2]!.behaviors).toBeDefined();
   });
 
-  it("ignores record() for already-claimed IDs and remembers claims after card cache eviction", () => {
+  it("fails closed on missing IDs, unknown/evicted cards, and ignores record() for already-claimed IDs", () => {
     const lock = new FeishuOptionCardLock();
     const card = makeRichOptionCard("s1");
-    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_old" })).toEqual({
-      claimed: true,
-      cardMessageId: "om_old",
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current" })).toEqual({
+      claimed: false,
+      reason: "missing_id",
     });
-    lock.record("om_old", "s1", card);
-    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_old" })).toEqual({
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_missing" })).toEqual({
+      claimed: false,
+      reason: "expired",
+    });
+
+    lock.record("om_once", "s1", card);
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_once" }).claimed).toBe(true);
+    lock.record("om_once", "s1", card);
+    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_once" })).toEqual({
       claimed: false,
       reason: "duplicate",
     });
@@ -224,12 +231,8 @@ describe("feishu reply_option locking", () => {
       lock.record(`om_${i}`, "s1", card);
     }
     expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Keep current", cardMessageId: "om_0" })).toEqual({
-      claimed: true,
-      cardMessageId: "om_0",
-    });
-    expect(lock.claim({ kind: "reply_option", sessionId: "s1", label: "Adjust plan", cardMessageId: "om_0" })).toEqual({
       claimed: false,
-      reason: "duplicate",
+      reason: "expired",
     });
   });
 
@@ -461,45 +464,106 @@ describe("feishu reply_option locking", () => {
     }
   });
 
-  it("claims uncached cards without overwriting them with a blank patch", async () => {
-    const prompts: string[] = [];
-    let sessionId = "";
-    const messenger: FeishuMessenger = {
-      sendCard: vi.fn(async () => "om_new"),
-      replyCard: vi.fn(async () => "om_new"),
-      patchCard: vi.fn(async () => {}),
+  it("rejects callbacks without open_message_id and rejects redelivery after PATCH failure + restart while keeping new cards clickable", async () => {
+    const enqueuedOptions: string[] = [];
+    let patchCalls = 0;
+    let cardSeq = 0;
+    let lastCardId = "";
+    const errors: unknown[] = [];
+    const makeBridge = (failPatch: boolean) => {
+      let sessionId = "";
+      const messenger: FeishuMessenger = {
+        sendCard: vi.fn(async () => (lastCardId = `om_restart_${++cardSeq}`)),
+        replyCard: vi.fn(async () => (lastCardId = `om_restart_${++cardSeq}`)),
+        patchCard: vi.fn(async () => {
+          patchCalls += 1;
+          if (failPatch) throw new Error("patch unavailable");
+        }),
+      };
+      const bridge = new FeishuSessionBridge({
+        messenger,
+        gate: new ApprovalGate(),
+        nativeCot: false,
+        reactions: false,
+        locale: "zh-CN",
+        onError: e => errors.push(e),
+        createSession(id): FeishuSessionHost {
+          sessionId = id;
+          return {
+            subscribe: () => () => {},
+            abort() {},
+            async run(input) {
+              const text = extractText(input);
+              if (text.startsWith("opt:")) enqueuedOptions.push(text);
+              if (text === "init-1") return { text: "**Step 1**\nOptions: opt:A | opt:B", stopReason: "completed" };
+              if (text === "init-2") return { text: "**Step 2**\nOptions: opt:C | opt:D", stopReason: "completed" };
+              return { text: "**Done**", stopReason: "completed" };
+            },
+          };
+        },
+      });
+      return { bridge, messenger, getSessionId: () => sessionId };
     };
-    const bridge = new FeishuSessionBridge({
-      messenger,
-      gate: new ApprovalGate(),
-      nativeCot: false,
-      reactions: false,
-      createSession(id): FeishuSessionHost {
-        sessionId = id;
-        return {
-          subscribe: () => () => {},
-          abort() {},
-          async run(input) {
-            prompts.push(extractText(input));
-            return { text: "ok", stopReason: "completed" };
-          },
-        };
-      },
-    });
 
-    await bridge.handleMessage({ chatId: "oc_u", messageId: "om_1", senderId: "ou_1", text: "init" });
-    const click = (label: string) => bridge.handleCardCallback({
-      chat_id: "oc_u",
-      open_message_id: "om_pre_restart",
+    // Instance 1: PATCH fails; concurrent clicks only enqueue once.
+    const first = makeBridge(true);
+    await first.bridge.handleMessage({ chatId: "oc_r", messageId: "om_u1", senderId: "ou_1", text: "init-1" });
+    const oldCardId = lastCardId;
+    const missingId = await first.bridge.handleCardCallback({
+      chat_id: "oc_r",
       operator: { open_id: "ou_1" },
-      action: { value: { kind: "reply_option", sessionId, label } },
+      action: { value: { kind: "reply_option", sessionId: first.getSessionId(), label: "opt:A" } },
     });
-    expect((await click("Option 1")).toast.type).toBe("info");
-    expect((await click("Option 2")).toast).toEqual({ type: "error", content: "Option already selected" });
-    await bridge.waitForBackgroundTasks();
+    expect(missingId.toast).toEqual({ type: "error", content: "无法确认选项所属卡片，请直接回复" });
 
-    expect(messenger.patchCard).not.toHaveBeenCalled();
-    expect(prompts).toEqual(["init", "Option 1"]);
+    const [c1, c2] = await Promise.all([
+      first.bridge.handleCardCallback({
+        chat_id: "oc_r",
+        open_message_id: oldCardId,
+        operator: { open_id: "ou_1" },
+        action: { value: { kind: "reply_option", sessionId: first.getSessionId(), label: "opt:A" } },
+      }),
+      first.bridge.handleCardCallback({
+        chat_id: "oc_r",
+        open_message_id: oldCardId,
+        operator: { open_id: "ou_1" },
+        action: { value: { kind: "reply_option", sessionId: first.getSessionId(), label: "opt:B" } },
+      }),
+    ]);
+    await first.bridge.waitForBackgroundTasks();
+    expect(c1.toast).toEqual({ type: "info", content: "Action received" });
+    expect(c2.toast).toEqual({ type: "error", content: "该选项已提交，请勿重复点击" });
+    expect(patchCalls).toBe(1);
+    expect(enqueuedOptions).toEqual(["opt:A"]);
+    expect(errors).toHaveLength(1);
+
+    // Instance 2 simulates hot reload / restart (empty FeishuOptionCardLock).
+    const second = makeBridge(false);
+    await second.bridge.handleMessage({ chatId: "oc_r", messageId: "om_u2", senderId: "ou_1", text: "init-2" });
+    const newCardId = lastCardId;
+
+    // Redelivering the old card MUST fail closed without patching or enqueueing.
+    const replay = await second.bridge.handleCardCallback({
+      chat_id: "oc_r",
+      open_message_id: oldCardId,
+      operator: { open_id: "ou_1" },
+      action: { value: { kind: "reply_option", sessionId: second.getSessionId(), label: "opt:A" } },
+    });
+    expect(replay.toast).toEqual({ type: "error", content: "选项已过期，请直接回复" });
+    expect(patchCalls).toBe(1);
+    expect(enqueuedOptions).toEqual(["opt:A"]);
+
+    // New card emitted by Instance 2 remains independently selectable.
+    const fresh = await second.bridge.handleCardCallback({
+      chat_id: "oc_r",
+      open_message_id: newCardId,
+      operator: { open_id: "ou_1" },
+      action: { value: { kind: "reply_option", sessionId: second.getSessionId(), label: "opt:C" } },
+    });
+    await second.bridge.waitForBackgroundTasks();
+    expect(fresh.toast).toEqual({ type: "info", content: "Action received" });
+    expect(patchCalls).toBe(2);
+    expect(enqueuedOptions).toEqual(["opt:A", "opt:C"]);
   });
 
   it("deduplicates redelivered card callbacks via LarkCliEventSource with distinct event_ids", async () => {

@@ -102,8 +102,8 @@ export function lockFeishuOptionCard(
 }
 
 export type ReplyOptionClaimResult =
-  | { claimed: false; reason: "duplicate" | "mismatch" }
-  | { claimed: true; cardMessageId?: string; lockedCard?: FeishuCard };
+  | { claimed: false; reason: "duplicate" | "mismatch" | "missing_id" | "expired" }
+  | { claimed: true; cardMessageId: string; lockedCard: FeishuCard };
 
 /**
  * Tracks recently sent answer cards containing `reply_option` buttons and
@@ -120,13 +120,15 @@ export class FeishuOptionCardLock {
 
   claim(action: ReplyOptionAction, locale?: string): ReplyOptionClaimResult {
     const cardMessageId = action.cardMessageId;
-    if (!cardMessageId) return { claimed: true };
+    if (!cardMessageId) return { claimed: false, reason: "missing_id" };
     if (this.claimed.has(cardMessageId)) return { claimed: false, reason: "duplicate" };
     const entry = this.cards.get(cardMessageId);
-    if (entry && entry.sessionId !== action.sessionId) return { claimed: false, reason: "mismatch" };
+    // Fail closed when card state is absent (e.g. after hot reload, restart, or cache eviction)
+    // so an already-clicked card whose PATCH failed cannot execute again.
+    if (!entry) return { claimed: false, reason: "expired" };
+    if (entry.sessionId !== action.sessionId) return { claimed: false, reason: "mismatch" };
     addBounded(this.claimed, cardMessageId, MAX_CLAIMED_OPTION_CARDS);
     this.cards.delete(cardMessageId);
-    if (!entry) return { claimed: true, cardMessageId };
     const lockedCard = lockFeishuOptionCard(
       entry.card,
       { label: action.label, value: action.value },
@@ -147,20 +149,21 @@ export class FeishuOptionCardLock {
   ): Promise<{ toast: { type: "info" | "error"; content: string } }> {
     const claim = this.claim(action, deps.locale);
     if (!claim.claimed) {
-      return {
-        toast: {
-          type: "error",
-          content: claim.reason === "mismatch" ? "Invalid action" : getIMMessages(deps.locale).optionAlreadySelected,
-        },
-      };
+      const t = getIMMessages(deps.locale);
+      const content = claim.reason === "mismatch"
+        ? "Invalid action"
+        : claim.reason === "missing_id"
+          ? t.optionUnavailable
+          : claim.reason === "expired"
+            ? t.optionExpired
+            : t.optionAlreadySelected;
+      return { toast: { type: "error", content } };
     }
     // Start patching the original card and enqueueing the selected turn before awaiting
     // so a slow/failing card patch never delays task execution or allows duplicate claims.
-    const patchPromise = claim.cardMessageId && claim.lockedCard
-      ? deps.track(this.patch(deps.messenger, claim.cardMessageId, claim.lockedCard, deps.onError))
-      : undefined;
+    const patchPromise = deps.track(this.patch(deps.messenger, claim.cardMessageId, claim.lockedCard, deps.onError));
     void deps.track(deps.enqueue()).catch(e => deps.onError?.(e));
-    if (patchPromise) await patchPromise;
+    await patchPromise;
     return { toast: { type: "info", content: "Action received" } };
   }
 

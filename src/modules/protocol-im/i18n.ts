@@ -62,6 +62,8 @@ const EN_MESSAGES = {
   wiringToastSaved: "Settings saved",
   optionAlreadySelected: "Option already selected",
   optionDisabledTip: "Already selected",
+  optionExpired: "Options expired; please reply directly",
+  optionUnavailable: "Option unavailable; please reply directly",
 } as const;
 
 export type IMMessages = {
@@ -119,6 +121,8 @@ const ZH_CN_MESSAGES: IMMessages = {
   wiringToastSaved: "设置已保存",
   optionAlreadySelected: "该选项已提交，请勿重复点击",
   optionDisabledTip: "已选择",
+  optionExpired: "选项已过期，请直接回复",
+  optionUnavailable: "无法确认选项所属卡片，请直接回复",
 };
 
 const CATALOGS: Record<IMLocale, IMMessages> = {
