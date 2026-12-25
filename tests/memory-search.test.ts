@@ -91,6 +91,33 @@ describe("memory-search fts-core helpers", () => {
 
     expect(buildSearchQuery("飞书卡片怎么锁定|无关词")?.andFtsQuery).toBeUndefined();
     expect(buildSearchQuery("飞书卡片怎么锁定|无关词")?.relaxedFtsQuery).toBeUndefined();
+
+    // P2: spaced multi-token queries strip short Han stopwords/glued stops in Tier 2/3 while keeping Tier 1 verbatim
+    const spacedQ1 = buildSearchQuery("什么 是 记忆方案");
+    expect(spacedQ1?.ftsQuery).toBe('"什么" "是"* "记忆 忆方 方案"');
+    expect(spacedQ1?.andFtsQuery).toBe('"记忆" "方案"');
+    expect(spacedQ1?.relaxedFtsQuery).toBe('"记忆" OR "方案"');
+
+    const spacedQ2 = buildSearchQuery("飞书 怎么 锁定");
+    expect(spacedQ2?.andFtsQuery).toBe('"飞书" "锁定"');
+    expect(spacedQ2?.relaxedFtsQuery).toBe('"飞书" OR "锁定"');
+
+    const spacedQ3 = buildSearchQuery("的 飞书");
+    expect(spacedQ3?.ftsQuery).toBe('"的"* "飞书"');
+    expect(spacedQ3?.andFtsQuery).toBe('"飞书"');
+    expect(spacedQ3?.relaxedFtsQuery).toBeUndefined();
+
+    const spacedGlued = buildSearchQuery("的是 记忆");
+    expect(spacedGlued?.andFtsQuery).toBe('"记忆"');
+    expect(spacedGlued?.relaxedFtsQuery).toBeUndefined();
+
+    const spacedAllStops = buildSearchQuery("什么 是 的");
+    expect(spacedAllStops?.andFtsQuery).toBeUndefined();
+    expect(spacedAllStops?.relaxedFtsQuery).toBe('"什么" OR "是"* OR "的"*');
+
+    expect(buildSearchQuery("的")?.ftsQuery).toBe('"的"*');
+    expect(buildSearchQuery("的")?.andFtsQuery).toBeUndefined();
+    expect(buildSearchQuery("的")?.relaxedFtsQuery).toBeUndefined();
     expect(buildSearchQuery("ol-trace-v1")?.ftsQuery).toBe('"ol trace v1"');
     expect(buildSearchQuery("--contract")?.ftsQuery).toBe('"contract"');
 
@@ -608,5 +635,44 @@ describe("memory-search indexing and retrieval", () => {
     expect(rebuilt.backend).toBe("sqlite-fts5");
     expect(rebuilt.items.map((i) => i.session_id)).toEqual(["card"]);
     expect(getSearchStatus(root).schema_version).toBe("4");
+
+    // 9. P1: readOnly search against a populated legacy v3 unigram DB must fall back to jsonl-fallback
+    const roRoot = makeTempDir("ol-search-v3-ro-");
+    const roSessDir = path.join(roRoot, "legacy_v3");
+    fs.mkdirSync(roSessDir, { recursive: true });
+    const roTree = new SessionTree(roSessDir, "legacy_v3");
+    roTree.append("session_meta", { cwd: "/work/ol", sessionId: "legacy_v3" });
+    roTree.append("user_message", { text: "飞书卡片需要在首次点击时锁定。" });
+    const roDbPath = resolveSearchDbPath(roRoot);
+    const roDb = new sqlite!.DatabaseSync(roDbPath);
+    roDb.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta(key, value) VALUES ('schema_version', '3');
+      CREATE TABLE sessions (
+        session_id TEXT PRIMARY KEY, session_dir TEXT NOT NULL, scope_key TEXT NOT NULL DEFAULT '',
+        cwd TEXT, name TEXT, committed_bytes INTEGER NOT NULL, file_mtime_ms REAL NOT NULL,
+        head_id TEXT, entry_count INTEGER NOT NULL, updated_at_ms REAL NOT NULL
+      );
+      CREATE TABLE entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+        parent_id TEXT, seq INTEGER NOT NULL, type TEXT NOT NULL, ts_ms REAL NOT NULL, cwd TEXT,
+        is_active INTEGER NOT NULL, byte_offset INTEGER NOT NULL, byte_len INTEGER NOT NULL,
+        UNIQUE(session_id, entry_id)
+      );
+      CREATE VIRTUAL TABLE entries_fts USING fts5(text, content='', contentless_delete=1, tokenize="porter unicode61 tokenchars '_'");
+    `);
+    const rawFile = path.join(roSessDir, "session.jsonl");
+    const stat = fs.statSync(rawFile);
+    roDb.prepare("INSERT INTO sessions VALUES (?, ?, '', '/work/ol', NULL, ?, ?, NULL, 2, ?)").run("legacy_v3", roSessDir, stat.size, stat.mtimeMs, stat.mtimeMs);
+    roDb.prepare("INSERT INTO entries(id, session_id, entry_id, parent_id, seq, type, ts_ms, cwd, is_active, byte_offset, byte_len) VALUES (1, 'legacy_v3', 'e1', NULL, 1, 'user_message', ?, '/work/ol', 1, 0, ?)").run(stat.mtimeMs, stat.size);
+    // Insert legacy v3 unigram-padded tokens (would silently return 0 hits under v4 bigram queries)
+    roDb.prepare("INSERT INTO entries_fts(rowid, text) VALUES (1, ?)").run(" 飞  书  卡  片  需  要  在  首  次  点  击  时  锁  定 ");
+    roDb.close();
+
+    expect(getSearchStatus(roRoot).schema_version).toBe("3");
+    const roHit = searchSessions(roRoot, { query: "飞书卡片", readOnly: true, includeCurrent: true });
+    expect(roHit.backend).toBe("jsonl-fallback");
+    expect(roHit.items.map((i) => i.session_id)).toEqual(["legacy_v3"]);
+    expect(getSearchStatus(roRoot).schema_version).toBe("3");
   });
 });

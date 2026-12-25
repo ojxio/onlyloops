@@ -369,7 +369,7 @@ function populateFullDatabase(db: SqliteDatabase, states: SessionDiskState[]): {
   return { entries };
 }
 
-function hasValidSchema(db: SqliteDatabase): boolean {
+export function hasValidSchema(db: SqliteDatabase): boolean {
   try {
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get("schema_version") as { value?: string } | undefined;
     return row?.value === SEARCH_SCHEMA_VERSION;

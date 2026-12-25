@@ -446,9 +446,14 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
     let hasLongHan = false;
     let hasIncompleteHanRun = false;
 
+    const isMultiToken = singleBranchPieces.length >= 2;
     for (const piece of singleBranchPieces) {
       if (piece.isHan && piece.rawHan) {
-        const isLong = Array.from(piece.rawHan).length >= 4;
+        const charLen = Array.from(piece.rawHan).length;
+        if (isMultiToken && charLen <= 3 && (ZH_STOPWORDS.has(piece.rawHan) || ZH_GLUED_STOPS.has(piece.rawHan))) {
+          continue;
+        }
+        const isLong = charLen >= 4;
         if (isLong) hasLongHan = true;
         const seg = segmentHanForQuery(piece.rawHan);
         // If ICU fragmented >=3 consecutive chars in this run (e.g. a domain noun or entity name),
@@ -472,7 +477,7 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
       }
     }
 
-    if (hasLongHan && !hasIncompleteHanRun && t2RawFts.length) {
+    if ((hasLongHan || t2RawFts.length < singleBranchFtsTokens.length) && !hasIncompleteHanRun && t2RawFts.length) {
       const dedupedT2 = dedupTokens(t2RawFts, t2RawPlain);
       const q2 = dedupedT2.fts.join(" ");
       if (q2 && q2 !== ftsQuery) {

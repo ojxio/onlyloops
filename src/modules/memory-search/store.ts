@@ -23,6 +23,7 @@ import {
 import {
   computeActiveEntryIds,
   extractEntryText,
+  hasValidSchema,
   inspectSessionDiskState,
   isValidSessionId,
   listSessionDiskStates,
@@ -361,24 +362,31 @@ export function searchSessions(sessionsRoot: string, options: SearchOptions): Se
     let db: SqliteDatabase | undefined;
     try {
       db = openSqliteDb(sqlite, dbPath, true);
-      let candidates = querySqlitePool(db, compiled.ftsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
-      if (!candidates.length && compiled.andFtsQuery) {
-        candidates = querySqlitePool(db, compiled.andFtsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
-        if (candidates.length) { tier = "and"; ftsQueryUsed = compiled.andFtsQuery; }
+      if (!hasValidSchema(db)) {
+        // Older or incompatible FTS5 token schemas (e.g. v3 unigram vs v4 bigram+tail)
+        // silently return 0 hits on read-only queries instead of throwing.
+        db.close(); db = undefined;
+        backend = "jsonl-fallback";
+      } else {
+        let candidates = querySqlitePool(db, compiled.ftsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
+        if (!candidates.length && compiled.andFtsQuery) {
+          candidates = querySqlitePool(db, compiled.andFtsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
+          if (candidates.length) { tier = "and"; ftsQueryUsed = compiled.andFtsQuery; }
+        }
+        if (!candidates.length && compiled.relaxedFtsQuery) {
+          candidates = querySqlitePool(db, compiled.relaxedFtsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
+          if (candidates.length) { tier = "relaxed"; relaxed = true; ftsQueryUsed = compiled.relaxedFtsQuery; }
+        }
+        db.close(); db = undefined;
+        const snippetTerms = activeTermsForTier(compiled, tier);
+        const { totalSessions, items } = toResultItems(candidates, limit, Boolean(options.flat), (row) => {
+          const state = inspectSessionDiskState(root, row.session_id);
+          if (!state) return "";
+          const entry = readEntryAt(state.filePath, row.byte_offset, row.byte_len, state.committedBytes);
+          return entry ? buildSnippet(extractEntryText(entry, false), snippetTerms, DEFAULT_SNIPPET_MAX_CHARS) : "";
+        });
+        return { sessions_dir: root, query: options.query, fts_query: ftsQueryUsed, backend, relaxed, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: totalSessions, items };
       }
-      if (!candidates.length && compiled.relaxedFtsQuery) {
-        candidates = querySqlitePool(db, compiled.relaxedFtsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
-        if (candidates.length) { tier = "relaxed"; relaxed = true; ftsQueryUsed = compiled.relaxedFtsQuery; }
-      }
-      db.close(); db = undefined;
-      const snippetTerms = activeTermsForTier(compiled, tier);
-      const { totalSessions, items } = toResultItems(candidates, limit, Boolean(options.flat), (row) => {
-        const state = inspectSessionDiskState(root, row.session_id);
-        if (!state) return "";
-        const entry = readEntryAt(state.filePath, row.byte_offset, row.byte_len, state.committedBytes);
-        return entry ? buildSnippet(extractEntryText(entry, false), snippetTerms, DEFAULT_SNIPPET_MAX_CHARS) : "";
-      });
-      return { sessions_dir: root, query: options.query, fts_query: ftsQueryUsed, backend, relaxed, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: totalSessions, items };
     } catch {
       try { db?.close(); } catch { /* ignore */ }
       backend = "jsonl-fallback";
