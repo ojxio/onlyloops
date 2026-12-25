@@ -10,6 +10,7 @@ import {
   WorkspaceError,
   WorkspaceRegistry,
   appendJournalEntry,
+  buildFeishuWorkspaceKernelOptions,
   canonicalWorkspaceUri,
   computeBindingId,
   createWorkspaceModule,
@@ -20,6 +21,7 @@ import {
   resolveWorkspacePaths,
   runWsCommand,
   saveManifest,
+  withWorkspaceLock,
   validateWorkspaceBinding,
   type FeishuDriveWorkspaceBinding,
   type WorkspaceDocSnapshot,
@@ -574,5 +576,116 @@ describe("workspace Gate 0: host proxy, strict CLI, and fake Feishu Drive contra
 
     const sheetErr = await runWsCommand(["sheet", "search", "--token", "sht_1", "--query", "x"], provider);
     expect(JSON.parse(sheetErr.output).error.code).toBe("CAPABILITY_UNAVAILABLE");
+  });
+});
+
+describe("workspace Gate 0: PR #22 review hardening", () => {
+  it("forces loadProjectInstructions=false and exposes discovery env for feishu-drive bindings", () => {
+    const home = makeTmpDir();
+    const binding = validateWorkspaceBinding({ kind: "feishu-drive", folderToken: "fld_sec_1", profile: "default", identity: "bot" });
+    if (binding.kind !== "feishu-drive") throw new Error("unexpected");
+    const opts = buildFeishuWorkspaceKernelOptions(binding, { onlyloopsHome: home });
+    expect(opts.loadProjectInstructions).toBe(false);
+    expect(opts.extraEnv.ONLYLOOPS_WORKSPACE_URI).toBe("feishu-drive://folder/fld_sec_1");
+    expect(opts.extraEnv.ONLYLOOPS_WORKSPACE_COMMAND).toBe("onlyloops ws");
+    expect(opts.cwd).toBe(resolveWorkspacePaths(binding, { onlyloopsHome: home }).stagingDir);
+  });
+
+  it("rejects --revision-id -1 and loads --body-file strictly from staging", async () => {
+    const staging = makeTmpDir();
+    const outside = makeTmpDir();
+    fs.writeFileSync(path.join(staging, "draft.md"), "large body with spaces");
+    fs.writeFileSync(path.join(outside, "secret.md"), "nope");
+    fs.symlinkSync(path.join(outside, "secret.md"), path.join(staging, "link.md"));
+
+    const provider = makeFakeFeishuDriveProvider({
+      kind: "feishu-drive",
+      folderToken: "fld_root_1",
+      sheetTokens: ["sht_allowed"],
+      baseTokens: ["bas_allowed"],
+      profile: "default",
+      identity: "bot",
+    });
+
+    const minusOne = await runWsCommand(["doc", "update", "dox_in_scope", "--content", "x", "--revision-id", "-1"], provider);
+    expect(minusOne.exitCode).toBe(2);
+    expect(JSON.parse(minusOne.output).error.code).toBe("INVALID_REQUEST");
+
+    const fromFile = await runWsCommand(
+      ["doc", "update", "dox_in_scope", "--body-file", "draft.md", "--revision-id", "3"],
+      provider,
+      { stagingDir: staging },
+    );
+    expect(fromFile.exitCode).toBe(0);
+    expect(provider.remoteDocs.get("dox_in_scope")?.content).toBe("large body with spaces");
+
+    const escapeBody = await runWsCommand(
+      ["doc", "update", "dox_in_scope", "--body-file", "link.md", "--revision-id", "4"],
+      provider,
+      { stagingDir: staging },
+    );
+    expect(JSON.parse(escapeBody.output).error.code).toBe("OUT_OF_SCOPE");
+
+    const both = await runWsCommand(
+      ["doc", "update", "dox_in_scope", "--content", "a", "--body-file", "draft.md", "--revision-id", "4"],
+      provider,
+      { stagingDir: staging },
+    );
+    expect(both.exitCode).toBe(2);
+  });
+
+  it("gates sheet_overwrite and multi-file bulk_push via structured confirmAction without prompting reads", async () => {
+    const provider = makeFakeFeishuDriveProvider({
+      kind: "feishu-drive",
+      folderToken: "fld_root_1",
+      sheetTokens: ["sht_allowed"],
+      profile: "default",
+      identity: "bot",
+    });
+    const prompts: string[] = [];
+    const deny = async (req: { action: string }) => {
+      prompts.push(req.action);
+      return false;
+    };
+
+    expect((await runWsCommand(["ls"], provider, { confirmAction: deny })).exitCode).toBe(0);
+    expect((await runWsCommand(["doc", "fetch", "dox_in_scope"], provider, { confirmAction: deny })).exitCode).toBe(0);
+    expect(prompts).toEqual([]);
+
+    const owDenied = await runWsCommand(
+      ["sheet", "set", "--token", "sht_allowed", "--sheet", "Sheet1", "--range", "A1:B1", "--values", '[["x","y"]]', "--allow-overwrite"],
+      provider,
+      { confirmAction: deny },
+    );
+    expect(JSON.parse(owDenied.output).error.code).toBe("PERMISSION_DENIED");
+    expect(prompts).toEqual(["sheet_overwrite"]);
+
+    provider.files.set("a.txt", { token: "fil_a", content: "v1", baseSha: sha256("v1"), localContent: "v2" });
+    provider.files.set("b.txt", { token: "fil_b", content: "v1", baseSha: sha256("v1"), localContent: "v2" });
+    const bulkDenied = await runWsCommand(["push"], provider, { confirmAction: deny });
+    expect(JSON.parse(bulkDenied.output).error.code).toBe("PERMISSION_DENIED");
+    expect(prompts).toEqual(["sheet_overwrite", "bulk_push"]);
+  });
+
+  it("serializes concurrent operations with per-bindingId lockfile and rejects timed-out contention", async () => {
+    const metaDir = path.join(makeTmpDir(), ".onlyloops-ws");
+    const order: string[] = [];
+    await Promise.all([
+      withWorkspaceLock(metaDir, async () => {
+        order.push("a:start");
+        await new Promise((r) => setTimeout(r, 40));
+        order.push("a:end");
+      }),
+      withWorkspaceLock(metaDir, async () => {
+        order.push("b:start");
+        order.push("b:end");
+      }),
+    ]);
+    expect(order[0] === "a:start" ? order[1] === "a:end" : order[1] === "b:end").toBe(true);
+
+    // Active lock timeout returns CONFLICT
+    fs.mkdirSync(metaDir, { recursive: true });
+    fs.writeFileSync(path.join(metaDir, "workspace.lock"), JSON.stringify({ token: "held", pid: process.pid, createdAtMs: Date.now() }));
+    await expect(withWorkspaceLock(metaDir, () => "never", { timeoutMs: 60, pollMs: 15 })).rejects.toMatchObject({ code: "CONFLICT" });
   });
 });

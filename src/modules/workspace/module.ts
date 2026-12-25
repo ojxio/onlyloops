@@ -1,16 +1,40 @@
 import type { BashRunRequest, BashRunResult, OnlyLoopsModule } from "../../core/types.js";
-import { parseStandaloneWsInvocation, runWsCommand } from "./cli.js";
-import type { WorkspaceProvider } from "./types.js";
+import { parseStandaloneWsInvocation, runWsCommand, type WsApprovalRequest } from "./cli.js";
+import { canonicalWorkspaceUri, resolveWorkspacePaths } from "./registry.js";
+import type { FeishuDriveWorkspaceBinding, WorkspaceProvider } from "./types.js";
 
 export interface WorkspaceModuleOptions {
+  stagingDir?: string;
+  confirmAction?: (req: WsApprovalRequest) => Promise<boolean>;
   confirmDelete?: (target: string) => Promise<boolean>;
   redact?: (text: string) => string;
 }
 
 /**
+ * Mandatory kernel options when assembling a session bound to a Feishu Drive workspace.
+ * Forces `loadProjectInstructions: false` so untrusted Drive `AGENTS.md` files staged under
+ * `execCwd` are never injected into the system prompt (`src/runtime.ts:86-90`).
+ */
+export function buildFeishuWorkspaceKernelOptions(
+  binding: FeishuDriveWorkspaceBinding,
+  options: { onlyloopsHome?: string; homeDir?: string; env?: NodeJS.ProcessEnv } = {},
+): { cwd: string; loadProjectInstructions: false; extraEnv: Record<string, string> } {
+  const paths = resolveWorkspacePaths(binding, options);
+  return {
+    cwd: paths.stagingDir,
+    loadProjectInstructions: false,
+    extraEnv: {
+      ONLYLOOPS_WORKSPACE_URI: canonicalWorkspaceUri(binding),
+      ONLYLOOPS_WORKSPACE_COMMAND: "onlyloops ws",
+    },
+  };
+}
+
+/**
  * Host module that intercepts standalone `onlyloops ws ...` invocations in `beforeBash`
  * and executes them via `runBuiltin` inside the host process (supporting `--no-net` sandboxes).
- * Intentionally defines NO `promptFragment` to preserve zero resident prompt delta.
+ * Approvals run here after structured parsing because `sandboxGuard` precedes `extraModules`.
+ * Intentionally defines NO `promptFragment` to preserve zero resident prompt delta until approved.
  */
 export function createWorkspaceModule(
   provider: WorkspaceProvider,
@@ -32,6 +56,8 @@ export function createWorkspaceModule(
         const result = await runWsCommand(args!, provider, {
           signal,
           maxOutputChars: run.maxOutputChars,
+          stagingDir: options.stagingDir ?? run.cwd,
+          confirmAction: options.confirmAction,
           confirmDelete: options.confirmDelete,
         });
         const output = options.redact ? options.redact(result.output) : result.output;

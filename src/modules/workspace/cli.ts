@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import { LocalWorkspaceProvider } from "./local.js";
+import { resolveSafeStagingPath } from "./registry.js";
 import { WorkspaceError, type WorkspaceProvider } from "./types.js";
 
 const WS_HELP = `Usage: onlyloops ws <command> [options]
@@ -11,8 +13,8 @@ Commands
   pull [--path <rel>] [--dry-run] [--json]
   push [--path <rel>] [--dry-run] [--json]
   doc fetch <target> [--json]
-  doc create --title <name> --content <text> [--kind docx|markdown|file] [--dry-run] [--json]
-  doc update <target> --content <text> [--revision-id <n>] [--sha256 <hex>] [--dry-run] [--json]
+  doc create --title <name> (--content <text> | --body-file <rel>) [--kind docx|markdown|file] [--dry-run] [--json]
+  doc update <target> (--content <text> | --body-file <rel>) [--revision-id <n>=0..] [--sha256 <hex>] [--dry-run] [--json]
   sheet get --token <tok> --sheet <name> --range <A1:B2> [--json]
   sheet set --token <tok> --sheet <name> --range <A1:B2> --values <json> [--allow-overwrite] [--dry-run] [--json]
   sheet search --token <tok> --query <text> [--json]
@@ -169,10 +171,48 @@ function parseJsonMatrix(raw: string): unknown[][] {
   return parsed as unknown[][];
 }
 
+export interface WsApprovalRequest {
+  action: "delete" | "bulk_push" | "sheet_overwrite";
+  target: string;
+  detail: string;
+}
+
 export interface WsCommandContext {
   signal?: AbortSignal;
   maxOutputChars?: number;
+  stagingDir?: string;
+  confirmAction?: (req: WsApprovalRequest) => Promise<boolean>;
   confirmDelete?: (target: string) => Promise<boolean>;
+}
+
+function readBodyContent(
+  flags: Map<string, string | boolean>,
+  provider: WorkspaceProvider,
+  stagingDir?: string,
+): string {
+  const inline = flags.get("content");
+  const bodyFile = flags.get("body-file");
+  if (typeof inline === "string" && typeof bodyFile === "string") {
+    throw new WorkspaceError("INVALID_REQUEST", "Cannot combine --content and --body-file");
+  }
+  if (typeof bodyFile === "string") {
+    const baseDir = stagingDir ?? (provider.binding.kind === "local" ? provider.binding.rootPath : undefined);
+    if (!baseDir) {
+      throw new WorkspaceError("INVALID_REQUEST", "--body-file requires a bound staging directory");
+    }
+    const safePath = resolveSafeStagingPath(baseDir, bodyFile);
+    if (!fs.existsSync(safePath) || !fs.statSync(safePath).isFile()) {
+      throw new WorkspaceError("NOT_FOUND", `Body file not found in staging: ${bodyFile}`);
+    }
+    return fs.readFileSync(safePath, "utf-8");
+  }
+  return requireFlag(flags, "content");
+}
+
+async function requestApproval(ctx: WsCommandContext, req: WsApprovalRequest): Promise<boolean> {
+  if (ctx.confirmAction) return ctx.confirmAction(req);
+  if (req.action === "delete" && ctx.confirmDelete) return ctx.confirmDelete(req.target);
+  return false;
 }
 
 export interface WsCommandResult {
@@ -246,6 +286,19 @@ export async function runWsCommand(
       if (flags.get("help")) return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
       if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
       const relPath = typeof flags.get("path") === "string" ? (flags.get("path") as string) : undefined;
+      if (cmd === "push" && !flags.get("dry-run") && !relPath && provider.binding.kind === "feishu-drive") {
+        const preview = await provider.push({ signal: ctx.signal, dryRun: true });
+        if (preview.affected.length > 1) {
+          const ok = await requestApproval(ctx, {
+            action: "bulk_push",
+            target: provider.uri,
+            detail: `Push ${preview.affected.length} files to ${provider.uri}`,
+          });
+          if (!ok) {
+            throw new WorkspaceError("PERMISSION_DENIED", "Multi-file bulk push requires explicit host approval");
+          }
+        }
+      }
       const result = cmd === "pull"
         ? await provider.pull({ ...dryRunOpts(flags), relPath })
         : await provider.push({ ...dryRunOpts(flags), relPath });
@@ -261,28 +314,28 @@ export async function runWsCommand(
         return formatResult(await provider.docFetch(positionals[0]!, { signal: ctx.signal }), maxOutputChars);
       }
       if (sub === "create") {
-        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["title", "content", "kind"]), new Set(["json", "dry-run"]));
+        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["title", "content", "body-file", "kind"]), new Set(["json", "dry-run"]));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         const kindRaw = flags.get("kind");
         const kind = kindRaw === undefined ? undefined : (kindRaw === "docx" || kindRaw === "markdown" || kindRaw === "file" ? kindRaw : undefined);
         if (kindRaw !== undefined && !kind) throw new WorkspaceError("INVALID_REQUEST", `Invalid --kind: ${String(kindRaw)}`);
         return formatResult(
-          await provider.docCreate({ title: requireFlag(flags, "title"), content: requireFlag(flags, "content"), kind }, dryRunOpts(flags)),
+          await provider.docCreate({ title: requireFlag(flags, "title"), content: readBodyContent(flags, provider, ctx.stagingDir), kind }, dryRunOpts(flags)),
           maxOutputChars,
         );
       }
       if (sub === "update") {
-        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["content", "revision-id", "sha256"]), new Set(["json", "dry-run"]));
+        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["content", "body-file", "revision-id", "sha256"]), new Set(["json", "dry-run"]));
         if (positionals.length !== 1) throw new WorkspaceError("INVALID_REQUEST", "doc update requires <target>");
         const revRaw = flags.get("revision-id");
         const expectedRevisionId = typeof revRaw === "string" ? Number.parseInt(revRaw, 10) : undefined;
-        if (revRaw !== undefined && !Number.isInteger(expectedRevisionId)) {
-          throw new WorkspaceError("INVALID_REQUEST", "--revision-id must be an integer");
+        if (revRaw !== undefined && (!Number.isInteger(expectedRevisionId) || (expectedRevisionId ?? -1) < 0)) {
+          throw new WorkspaceError("INVALID_REQUEST", "--revision-id must be a non-negative integer (-1 is forbidden)");
         }
         const expectedSha256 = typeof flags.get("sha256") === "string" ? (flags.get("sha256") as string) : undefined;
         return formatResult(
           await provider.docUpdate(
-            { target: positionals[0]!, content: requireFlag(flags, "content"), expectedRevisionId, expectedSha256 },
+            { target: positionals[0]!, content: readBodyContent(flags, provider, ctx.stagingDir), expectedRevisionId, expectedSha256 },
             dryRunOpts(flags),
           ),
           maxOutputChars,
@@ -305,17 +358,23 @@ export async function runWsCommand(
       if (sub === "set") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "sheet", "range", "values"]), new Set(["json", "dry-run", "allow-overwrite"]));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
+        const allowOverwrite = Boolean(flags.get("allow-overwrite"));
+        const token = requireFlag(flags, "token");
+        const sheet = requireFlag(flags, "sheet");
+        const range = requireFlag(flags, "range");
+        const values = parseJsonMatrix(requireFlag(flags, "values"));
+        if (allowOverwrite && !flags.get("dry-run") && provider.binding.kind === "feishu-drive") {
+          const ok = await requestApproval(ctx, {
+            action: "sheet_overwrite",
+            target: `${token}:${sheet}!${range}`,
+            detail: `Allow overwriting non-empty cells in ${sheet}!${range}`,
+          });
+          if (!ok) {
+            throw new WorkspaceError("PERMISSION_DENIED", "Overwriting non-empty Sheet cells requires explicit host approval");
+          }
+        }
         return formatResult(
-          await provider.sheetSet(
-            {
-              token: requireFlag(flags, "token"),
-              sheet: requireFlag(flags, "sheet"),
-              range: requireFlag(flags, "range"),
-              values: parseJsonMatrix(requireFlag(flags, "values")),
-              allowOverwrite: Boolean(flags.get("allow-overwrite")),
-            },
-            dryRunOpts(flags),
-          ),
+          await provider.sheetSet({ token, sheet, range, values, allowOverwrite }, dryRunOpts(flags)),
           maxOutputChars,
         );
       }
@@ -409,7 +468,7 @@ export async function runWsCommand(
       if (dryRun) {
         return formatResult(await provider.deleteEntry(positionals[0]!, { signal: ctx.signal, dryRun: true, approved: false }), maxOutputChars);
       }
-      const approved = ctx.confirmDelete ? await ctx.confirmDelete(positionals[0]!) : false;
+      const approved = await requestApproval(ctx, { action: "delete", target: positionals[0]!, detail: `Delete ${positionals[0]!}` });
       if (!approved) {
         throw new WorkspaceError("PERMISSION_DENIED", "Workspace delete requires explicit host approval");
       }

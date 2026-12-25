@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { WorkspaceJournalEntry, WorkspaceManifest } from "./types.js";
+import { WorkspaceError, type WorkspaceJournalEntry, type WorkspaceManifest } from "./types.js";
 
 export function createManifest(bindingId: string, profileIdentityDigest?: string): WorkspaceManifest {
   return {
@@ -80,4 +80,64 @@ export function readJournalEntries(journalPath: string): WorkspaceJournalEntry[]
     }
   }
   return out;
+}
+
+export interface WorkspaceLockOptions {
+  timeoutMs?: number;
+  pollMs?: number;
+  staleMs?: number;
+}
+
+/**
+ * Per-binding host-side mutex protecting shared Decision 2A `staging/` and `.onlyloops-ws/`
+ * across concurrent turns or threads (for example, Feishu `replyInThread: true` topics).
+ */
+export async function withWorkspaceLock<T>(
+  metaDir: string,
+  fn: () => Promise<T> | T,
+  options: WorkspaceLockOptions = {},
+): Promise<T> {
+  fs.mkdirSync(metaDir, { recursive: true });
+  const lockPath = path.join(metaDir, "workspace.lock");
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  const pollMs = options.pollMs ?? 25;
+  const staleMs = options.staleMs ?? 60_000;
+  const deadline = Date.now() + timeoutMs;
+  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      fs.writeFileSync(fd, JSON.stringify({ token, pid: process.pid, createdAtMs: Date.now() }) + "\n", "utf-8");
+      fs.closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") throw err;
+      try {
+        const raw = JSON.parse(fs.readFileSync(lockPath, "utf-8")) as { createdAtMs?: number };
+        if (typeof raw.createdAtMs === "number" && Date.now() - raw.createdAtMs > staleMs) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        /* lock may be mid-write or already released */
+      }
+      if (Date.now() >= deadline) {
+        throw new WorkspaceError("CONFLICT", "Workspace is busy with another operation; retry after it completes");
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      const raw = JSON.parse(fs.readFileSync(lockPath, "utf-8")) as { token?: string };
+      if (raw.token === token) fs.unlinkSync(lockPath);
+    } catch {
+      /* already removed */
+    }
+  }
 }
