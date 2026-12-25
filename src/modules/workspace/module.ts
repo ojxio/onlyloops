@@ -5,7 +5,7 @@ import type { FeishuDriveWorkspaceBinding, WorkspaceProvider } from "./types.js"
 
 export interface WorkspaceModuleOptions {
   stagingDir?: string;
-  confirmAction?: (req: WsApprovalRequest) => Promise<boolean>;
+  confirmAction?: (req: WsApprovalRequest, opts?: { signal?: AbortSignal }) => Promise<boolean>;
   confirmDelete?: (target: string) => Promise<boolean>;
   redact?: (text: string) => string;
 }
@@ -47,14 +47,16 @@ export function createWorkspaceModule(
       if (!args) return;
       async function runBuiltin(run: BashRunRequest): Promise<BashRunResult> {
         const start = Date.now();
-        const timeout = AbortSignal.timeout(Math.max(1, Math.min(30_000, Math.floor(run.timeoutSeconds * 1000))));
-        const signal = AbortSignal.any([
-          timeout,
+        const timeout = AbortSignal.timeout(Math.max(1, Math.floor(run.timeoutSeconds * 1000)));
+        const callerSignals = [
           ...(run.signal ? [run.signal] : []),
           ...(run.detachSignal ? [run.detachSignal] : []),
-        ]);
+        ];
+        const approvalSignal = callerSignals.length > 0 ? AbortSignal.any(callerSignals) : undefined;
+        const signal = AbortSignal.any([timeout, ...callerSignals]);
         const result = await runWsCommand(args!, provider, {
           signal,
+          approvalSignal,
           maxOutputChars: run.maxOutputChars,
           stagingDir: options.stagingDir ?? run.cwd,
           confirmAction: options.confirmAction,
@@ -65,8 +67,8 @@ export function createWorkspaceModule(
           output: output.slice(0, run.maxOutputChars),
           truncated: result.truncated || output.length > run.maxOutputChars,
           exitCode: result.exitCode,
-          aborted: signal.aborted,
-          timedOut: timeout.aborted,
+          aborted: approvalSignal?.aborted ?? false,
+          timedOut: timeout.aborted && !result.output,
           durationMs: Date.now() - start,
           backend: "workspace",
         };

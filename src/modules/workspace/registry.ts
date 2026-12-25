@@ -59,7 +59,8 @@ export function validateWorkspaceBinding(raw: unknown): WorkspaceBinding {
       );
     }
     const folderToken = assertSafeToken(rec.folderToken, "folderToken");
-    if (typeof rec.profile !== "string" || !SAFE_PROFILE_RE.test(rec.profile.trim()) || rec.profile.includes("..")) {
+    const profile = typeof rec.profile === "string" ? rec.profile.trim() : "";
+    if (!profile || profile === "." || !SAFE_PROFILE_RE.test(profile) || profile.includes("..")) {
       throw new WorkspaceError("INVALID_REQUEST", "Invalid workspace profile");
     }
     const sheetTokens = normalizeTokenList(rec.sheetTokens, "sheetTokens");
@@ -69,7 +70,7 @@ export function validateWorkspaceBinding(raw: unknown): WorkspaceBinding {
     const binding: FeishuDriveWorkspaceBinding = {
       kind: "feishu-drive",
       folderToken,
-      profile: rec.profile.trim(),
+      profile,
       identity: "bot",
       ...(sheetTokens ? { sheetTokens } : {}),
       ...(baseTokens ? { baseTokens } : {}),
@@ -94,12 +95,8 @@ export function computeBindingId(binding: WorkspaceBinding): string {
       : JSON.stringify({
           kind: "feishu-drive",
           folderToken: binding.folderToken,
-          sheetTokens: [...(binding.sheetTokens ?? [])].sort(),
-          baseTokens: [...(binding.baseTokens ?? [])].sort(),
           profile: binding.profile,
           identity: binding.identity,
-          allowDelete: Boolean(binding.allowDelete),
-          allowExternalLinks: Boolean(binding.allowExternalLinks),
         });
   return crypto.createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }

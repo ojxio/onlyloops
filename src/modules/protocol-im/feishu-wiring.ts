@@ -214,12 +214,13 @@ export class ChatBindingStore {
   }
 
   set(binding: Omit<ChatBinding, "updatedAt"> & { updatedAt?: string }): ChatBinding {
-    const workspace = binding.workspace !== undefined ? validateWorkspaceBinding(binding.workspace) : undefined;
+    const { workspace: rawWorkspace, ...rest } = binding;
+    const workspace = rawWorkspace !== undefined ? validateWorkspaceBinding(rawWorkspace) : undefined;
     const next: ChatBinding = {
-      ...binding,
+      ...rest,
       ...(workspace ? { workspace } : {}),
-      collaborators: [...new Set(binding.collaborators.map((id) => id.trim()).filter(Boolean))],
-      updatedAt: binding.updatedAt ?? new Date().toISOString(),
+      collaborators: [...new Set(rest.collaborators.map((id) => id.trim()).filter(Boolean))],
+      updatedAt: rest.updatedAt ?? new Date().toISOString(),
     };
     this.save(next);
     return next;

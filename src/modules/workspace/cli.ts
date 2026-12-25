@@ -16,14 +16,14 @@ Commands
   doc create --title <name> (--content <text> | --body-file <rel>) [--kind docx|markdown|file] [--dry-run] [--json]
   doc update <target> (--content <text> | --body-file <rel>) [--revision-id <n>=0..] [--sha256 <hex>] [--dry-run] [--json]
   sheet get --token <tok> --sheet <name> --range <A1:B2> [--json]
-  sheet set --token <tok> --sheet <name> --range <A1:B2> --values <json> [--allow-overwrite] [--dry-run] [--json]
+  sheet set --token <tok> --sheet <name> --range <A1:B2> (--values <json> | --values-file <rel>) [--allow-overwrite] [--dry-run] [--json]
   sheet search --token <tok> --query <text> [--json]
   board tables --token <tok> [--json]
   board fields --token <tok> --table <id_or_name> [--json]
   board list --token <tok> --table <id_or_name> [--limit <n>] [--json]
   board search --token <tok> --table <id_or_name> --filter <json> [--limit <n>] [--json]
-  board create --token <tok> --table <id_or_name> --fields <json> [--dry-run] [--json]
-  board update --token <tok> --table <id_or_name> --record-id <id> --fields <json> [--modified <ts>] [--dry-run] [--json]
+  board create --token <tok> --table <id_or_name> (--fields <json> | --fields-file <rel>) [--dry-run] [--json]
+  board update --token <tok> --table <id_or_name> --record-id <id> (--fields <json> | --fields-file <rel>) [--modified <ts>] [--dry-run] [--json]
   delete <target> [--dry-run] [--json]
 `;
 
@@ -179,10 +179,66 @@ export interface WsApprovalRequest {
 
 export interface WsCommandContext {
   signal?: AbortSignal;
+  approvalSignal?: AbortSignal;
   maxOutputChars?: number;
   stagingDir?: string;
-  confirmAction?: (req: WsApprovalRequest) => Promise<boolean>;
+  confirmAction?: (req: WsApprovalRequest, opts?: { signal?: AbortSignal }) => Promise<boolean>;
   confirmDelete?: (target: string) => Promise<boolean>;
+}
+
+const NON_NEGATIVE_INT_RE = /^\d+$/;
+const POSITIVE_INT_RE = /^[1-9]\d*$/;
+
+function parseStrictNonNegativeInt(raw: string, flag: string): number {
+  if (!NON_NEGATIVE_INT_RE.test(raw)) {
+    throw new WorkspaceError("INVALID_REQUEST", `--${flag} must be a non-negative integer (-1 and decimals/suffixes are forbidden)`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new WorkspaceError("INVALID_REQUEST", `--${flag} is out of safe integer range`);
+  }
+  return value;
+}
+
+function parseStrictPositiveInt(raw: string, flag: string): number {
+  if (!POSITIVE_INT_RE.test(raw)) {
+    throw new WorkspaceError("INVALID_REQUEST", `--${flag} must be a positive integer`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new WorkspaceError("INVALID_REQUEST", `--${flag} is out of safe integer range`);
+  }
+  return value;
+}
+
+function readStagingText(relPath: string, provider: WorkspaceProvider, stagingDir: string | undefined, flag: string): string {
+  const baseDir = stagingDir ?? (provider.binding.kind === "local" ? provider.binding.rootPath : undefined);
+  if (!baseDir) {
+    throw new WorkspaceError("INVALID_REQUEST", `--${flag} requires a bound staging directory`);
+  }
+  const safePath = resolveSafeStagingPath(baseDir, relPath);
+  if (!fs.existsSync(safePath) || !fs.statSync(safePath).isFile()) {
+    throw new WorkspaceError("NOT_FOUND", `File not found in staging for --${flag}: ${relPath}`);
+  }
+  return fs.readFileSync(safePath, "utf-8");
+}
+
+function readInlineOrFile(
+  flags: Map<string, string | boolean>,
+  inlineFlag: string,
+  fileFlag: string,
+  provider: WorkspaceProvider,
+  stagingDir?: string,
+): string {
+  const inline = flags.get(inlineFlag);
+  const fileRel = flags.get(fileFlag);
+  if (typeof inline === "string" && typeof fileRel === "string") {
+    throw new WorkspaceError("INVALID_REQUEST", `Cannot combine --${inlineFlag} and --${fileFlag}`);
+  }
+  if (typeof fileRel === "string") {
+    return readStagingText(fileRel, provider, stagingDir, fileFlag);
+  }
+  return requireFlag(flags, inlineFlag);
 }
 
 function readBodyContent(
@@ -190,29 +246,29 @@ function readBodyContent(
   provider: WorkspaceProvider,
   stagingDir?: string,
 ): string {
-  const inline = flags.get("content");
-  const bodyFile = flags.get("body-file");
-  if (typeof inline === "string" && typeof bodyFile === "string") {
-    throw new WorkspaceError("INVALID_REQUEST", "Cannot combine --content and --body-file");
-  }
-  if (typeof bodyFile === "string") {
-    const baseDir = stagingDir ?? (provider.binding.kind === "local" ? provider.binding.rootPath : undefined);
-    if (!baseDir) {
-      throw new WorkspaceError("INVALID_REQUEST", "--body-file requires a bound staging directory");
-    }
-    const safePath = resolveSafeStagingPath(baseDir, bodyFile);
-    if (!fs.existsSync(safePath) || !fs.statSync(safePath).isFile()) {
-      throw new WorkspaceError("NOT_FOUND", `Body file not found in staging: ${bodyFile}`);
-    }
-    return fs.readFileSync(safePath, "utf-8");
-  }
-  return requireFlag(flags, "content");
+  return readInlineOrFile(flags, "content", "body-file", provider, stagingDir);
 }
 
 async function requestApproval(ctx: WsCommandContext, req: WsApprovalRequest): Promise<boolean> {
-  if (ctx.confirmAction) return ctx.confirmAction(req);
+  const approvalSignal = ctx.approvalSignal ?? ctx.signal;
+  if (ctx.confirmAction) return ctx.confirmAction(req, approvalSignal ? { signal: approvalSignal } : undefined);
   if (req.action === "delete" && ctx.confirmDelete) return ctx.confirmDelete(req.target);
   return false;
+}
+
+function helpResult(wantJson: boolean): WsCommandResult {
+  if (wantJson) {
+    return {
+      exitCode: 0,
+      output: JSON.stringify({
+        command: "ws",
+        commands: ["inspect", "doctor", "ls", "status", "pull", "push", "doc", "sheet", "board", "delete"],
+        usage: WS_HELP.trim(),
+      }),
+      truncated: false,
+    };
+  }
+  return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
 }
 
 export interface WsCommandResult {
@@ -224,12 +280,20 @@ export interface WsCommandResult {
 function formatResult(data: unknown, maxOutputChars: number): WsCommandResult {
   const raw = JSON.stringify({ source: "untrusted workspace content", ok: true, data });
   if (raw.length <= maxOutputChars) return { exitCode: 0, output: raw, truncated: false };
-  const budget = Math.max(0, maxOutputChars - 120);
-  return {
-    exitCode: 0,
-    output: JSON.stringify({ source: "untrusted workspace content", ok: true, truncated: true, preview: raw.slice(0, budget) }),
-    truncated: true,
-  };
+  let lo = 0;
+  let hi = Math.min(raw.length, maxOutputChars);
+  let best = JSON.stringify({ source: "untrusted workspace content", ok: true, truncated: true, preview: "" });
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = JSON.stringify({ source: "untrusted workspace content", ok: true, truncated: true, preview: raw.slice(0, mid) });
+    if (candidate.length <= maxOutputChars) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return { exitCode: 0, output: best, truncated: true };
 }
 
 function formatError(code: string, message: string, exitCode: number, details?: Record<string, unknown>): WsCommandResult {
@@ -247,8 +311,9 @@ export async function runWsCommand(
 ): Promise<WsCommandResult> {
   const maxOutputChars = ctx.maxOutputChars ?? 40_000;
   const cmd = args[0];
+  const wantJson = args.includes("--json");
   if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
-    return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+    return helpResult(wantJson);
   }
   const rest = args.slice(1);
   const dryRunOpts = (flags: Map<string, string | boolean>) => ({
@@ -259,40 +324,47 @@ export async function runWsCommand(
   try {
     if (cmd === "inspect") {
       const { positionals, flags } = parseStrictArgs(rest, new Set(), new Set(["json"]));
-      if (flags.get("help")) return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
       if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
       return formatResult(await provider.inspect({ signal: ctx.signal }), maxOutputChars);
     }
     if (cmd === "doctor") {
       const { positionals, flags } = parseStrictArgs(rest, new Set(), new Set(["json"]));
-      if (flags.get("help")) return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
       if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
       return formatResult(await provider.doctor({ signal: ctx.signal }), maxOutputChars);
     }
     if (cmd === "ls") {
       const { positionals, flags } = parseStrictArgs(rest, new Set(), new Set(["json"]));
-      if (flags.get("help")) return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
       if (positionals.length > 1) throw new WorkspaceError("INVALID_REQUEST", "ls accepts at most one path argument");
       return formatResult(await provider.ls(positionals[0], { signal: ctx.signal }), maxOutputChars);
     }
     if (cmd === "status") {
       const { positionals, flags } = parseStrictArgs(rest, new Set(), new Set(["json", "quick"]));
-      if (flags.get("help")) return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
       if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
       return formatResult(await provider.status({ signal: ctx.signal, quick: Boolean(flags.get("quick")) }), maxOutputChars);
     }
     if (cmd === "pull" || cmd === "push") {
       const { positionals, flags } = parseStrictArgs(rest, new Set(["path"]), new Set(["json", "dry-run"]));
-      if (flags.get("help")) return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
       if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
       const relPath = typeof flags.get("path") === "string" ? (flags.get("path") as string) : undefined;
       if (cmd === "push" && !flags.get("dry-run") && !relPath && provider.binding.kind === "feishu-drive") {
         const preview = await provider.push({ signal: ctx.signal, dryRun: true });
+        if (preview.conflicts.length > 0) {
+          throw new WorkspaceError(
+            "CONFLICT",
+            `Remote and local both changed: ${preview.conflicts.map((c) => c.relPath).join(", ")}`,
+            { conflicts: preview.conflicts },
+          );
+        }
         if (preview.affected.length > 1) {
           const ok = await requestApproval(ctx, {
             action: "bulk_push",
             target: provider.uri,
-            detail: `Push ${preview.affected.length} files to ${provider.uri}`,
+            detail: `Push ${preview.affected.length} files (${preview.affected.join(", ")}) to ${provider.uri}`,
           });
           if (!ok) {
             throw new WorkspaceError("PERMISSION_DENIED", "Multi-file bulk push requires explicit host approval");
@@ -306,15 +378,17 @@ export async function runWsCommand(
     }
     if (cmd === "doc") {
       const sub = rest[0];
-      if (!sub || sub === "--help" || sub === "-h") return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (!sub || sub === "--help" || sub === "-h") return helpResult(wantJson);
       const subArgs = rest.slice(1);
       if (sub === "fetch") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(), new Set(["json"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length !== 1) throw new WorkspaceError("INVALID_REQUEST", "doc fetch requires <target>");
         return formatResult(await provider.docFetch(positionals[0]!, { signal: ctx.signal }), maxOutputChars);
       }
       if (sub === "create") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["title", "content", "body-file", "kind"]), new Set(["json", "dry-run"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         const kindRaw = flags.get("kind");
         const kind = kindRaw === undefined ? undefined : (kindRaw === "docx" || kindRaw === "markdown" || kindRaw === "file" ? kindRaw : undefined);
@@ -326,12 +400,10 @@ export async function runWsCommand(
       }
       if (sub === "update") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["content", "body-file", "revision-id", "sha256"]), new Set(["json", "dry-run"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length !== 1) throw new WorkspaceError("INVALID_REQUEST", "doc update requires <target>");
         const revRaw = flags.get("revision-id");
-        const expectedRevisionId = typeof revRaw === "string" ? Number.parseInt(revRaw, 10) : undefined;
-        if (revRaw !== undefined && (!Number.isInteger(expectedRevisionId) || (expectedRevisionId ?? -1) < 0)) {
-          throw new WorkspaceError("INVALID_REQUEST", "--revision-id must be a non-negative integer (-1 is forbidden)");
-        }
+        const expectedRevisionId = typeof revRaw === "string" ? parseStrictNonNegativeInt(revRaw, "revision-id") : undefined;
         const expectedSha256 = typeof flags.get("sha256") === "string" ? (flags.get("sha256") as string) : undefined;
         return formatResult(
           await provider.docUpdate(
@@ -345,10 +417,11 @@ export async function runWsCommand(
     }
     if (cmd === "sheet") {
       const sub = rest[0];
-      if (!sub || sub === "--help" || sub === "-h") return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (!sub || sub === "--help" || sub === "-h") return helpResult(wantJson);
       const subArgs = rest.slice(1);
       if (sub === "get") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "sheet", "range"]), new Set(["json"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         return formatResult(
           await provider.sheetGet({ token: requireFlag(flags, "token"), sheet: requireFlag(flags, "sheet"), range: requireFlag(flags, "range") }, { signal: ctx.signal }),
@@ -356,13 +429,14 @@ export async function runWsCommand(
         );
       }
       if (sub === "set") {
-        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "sheet", "range", "values"]), new Set(["json", "dry-run", "allow-overwrite"]));
+        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "sheet", "range", "values", "values-file"]), new Set(["json", "dry-run", "allow-overwrite"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         const allowOverwrite = Boolean(flags.get("allow-overwrite"));
         const token = requireFlag(flags, "token");
         const sheet = requireFlag(flags, "sheet");
         const range = requireFlag(flags, "range");
-        const values = parseJsonMatrix(requireFlag(flags, "values"));
+        const values = parseJsonMatrix(readInlineOrFile(flags, "values", "values-file", provider, ctx.stagingDir));
         if (allowOverwrite && !flags.get("dry-run") && provider.binding.kind === "feishu-drive") {
           const ok = await requestApproval(ctx, {
             action: "sheet_overwrite",
@@ -380,6 +454,7 @@ export async function runWsCommand(
       }
       if (sub === "search") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "query"]), new Set(["json"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         return formatResult(
           await provider.sheetSearch({ token: requireFlag(flags, "token"), query: requireFlag(flags, "query") }, { signal: ctx.signal }),
@@ -390,36 +465,34 @@ export async function runWsCommand(
     }
     if (cmd === "board") {
       const sub = rest[0];
-      if (!sub || sub === "--help" || sub === "-h") return { exitCode: 0, output: WS_HELP.trim(), truncated: false };
+      if (!sub || sub === "--help" || sub === "-h") return helpResult(wantJson);
       const subArgs = rest.slice(1);
       if (sub === "tables") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token"]), new Set(["json"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         return formatResult(await provider.boardTables(requireFlag(flags, "token"), { signal: ctx.signal }), maxOutputChars);
       }
       if (sub === "fields") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "table"]), new Set(["json"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         return formatResult(await provider.boardFields({ token: requireFlag(flags, "token"), table: requireFlag(flags, "table") }, { signal: ctx.signal }), maxOutputChars);
       }
       if (sub === "list") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "table", "limit"]), new Set(["json"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         const limitRaw = flags.get("limit");
-        const limit = typeof limitRaw === "string" ? Number.parseInt(limitRaw, 10) : undefined;
-        if (limitRaw !== undefined && (!Number.isInteger(limit) || (limit ?? 0) <= 0)) {
-          throw new WorkspaceError("INVALID_REQUEST", "--limit must be a positive integer");
-        }
+        const limit = typeof limitRaw === "string" ? parseStrictPositiveInt(limitRaw, "limit") : undefined;
         return formatResult(await provider.boardList({ token: requireFlag(flags, "token"), table: requireFlag(flags, "table"), limit }, { signal: ctx.signal }), maxOutputChars);
       }
       if (sub === "search") {
         const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "table", "filter", "limit"]), new Set(["json"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         const limitRaw = flags.get("limit");
-        const limit = typeof limitRaw === "string" ? Number.parseInt(limitRaw, 10) : undefined;
-        if (limitRaw !== undefined && (!Number.isInteger(limit) || (limit ?? 0) <= 0)) {
-          throw new WorkspaceError("INVALID_REQUEST", "--limit must be a positive integer");
-        }
+        const limit = typeof limitRaw === "string" ? parseStrictPositiveInt(limitRaw, "limit") : undefined;
         const filterJson = requireFlag(flags, "filter");
         parseJsonObject(filterJson, "--filter");
         return formatResult(
@@ -428,15 +501,17 @@ export async function runWsCommand(
         );
       }
       if (sub === "create") {
-        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "table", "fields"]), new Set(["json", "dry-run"]));
+        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "table", "fields", "fields-file"]), new Set(["json", "dry-run"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         return formatResult(
-          await provider.boardCreate({ token: requireFlag(flags, "token"), table: requireFlag(flags, "table"), fields: parseJsonObject(requireFlag(flags, "fields"), "--fields") }, dryRunOpts(flags)),
+          await provider.boardCreate({ token: requireFlag(flags, "token"), table: requireFlag(flags, "table"), fields: parseJsonObject(readInlineOrFile(flags, "fields", "fields-file", provider, ctx.stagingDir), "--fields") }, dryRunOpts(flags)),
           maxOutputChars,
         );
       }
       if (sub === "update") {
-        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "table", "record-id", "fields", "modified"]), new Set(["json", "dry-run"]));
+        const { positionals, flags } = parseStrictArgs(subArgs, new Set(["token", "table", "record-id", "fields", "fields-file", "modified"]), new Set(["json", "dry-run"]));
+        if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
         if (positionals.length) throw new WorkspaceError("INVALID_REQUEST", `Unexpected arguments: ${positionals.join(" ")}`);
         const expectedModifiedTime = typeof flags.get("modified") === "string" ? (flags.get("modified") as string) : undefined;
         return formatResult(
@@ -445,7 +520,7 @@ export async function runWsCommand(
               token: requireFlag(flags, "token"),
               table: requireFlag(flags, "table"),
               recordId: requireFlag(flags, "record-id"),
-              fields: parseJsonObject(requireFlag(flags, "fields"), "--fields"),
+              fields: parseJsonObject(readInlineOrFile(flags, "fields", "fields-file", provider, ctx.stagingDir), "--fields"),
               expectedModifiedTime,
             },
             dryRunOpts(flags),
@@ -457,6 +532,7 @@ export async function runWsCommand(
     }
     if (cmd === "delete") {
       const { positionals, flags } = parseStrictArgs(rest, new Set(), new Set(["json", "dry-run"]));
+      if (flags.get("help")) return helpResult(Boolean(flags.get("json")));
       if (positionals.length !== 1) throw new WorkspaceError("INVALID_REQUEST", "delete requires <target>");
       if (provider.binding.kind === "feishu-drive" && !provider.binding.allowDelete) {
         throw new WorkspaceError("PERMISSION_DENIED", "Workspace delete is disabled (allowDelete=false)");

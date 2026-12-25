@@ -308,7 +308,12 @@ describe("workspace Gate 0: binding validation and paths", () => {
       identity: "bot",
     });
     expect(canonicalWorkspaceUri(drive)).toBe("feishu-drive://folder/fldcn12345");
-    expect(computeBindingId(drive)).toBe(computeBindingId(validateWorkspaceBinding({ ...drive, sheetTokens: ["sht_b", "sht_a"] })));
+    expect(computeBindingId(drive)).toBe(
+      computeBindingId(validateWorkspaceBinding({ ...drive, sheetTokens: ["sht_other"], baseTokens: ["bas_other"], allowDelete: true, allowExternalLinks: true })),
+    );
+    expect(() =>
+      validateWorkspaceBinding({ kind: "feishu-drive", folderToken: "fldcn12345", profile: ".", identity: "bot" }),
+    ).toThrow(WorkspaceError);
 
     expect(() =>
       validateWorkspaceBinding({ kind: "feishu-drive", folderToken: "fldcn12345", profile: "default", identity: "user" }),
@@ -687,5 +692,144 @@ describe("workspace Gate 0: PR #22 review hardening", () => {
     fs.mkdirSync(metaDir, { recursive: true });
     fs.writeFileSync(path.join(metaDir, "workspace.lock"), JSON.stringify({ token: "held", pid: process.pid, createdAtMs: Date.now() }));
     await expect(withWorkspaceLock(metaDir, () => "never", { timeoutMs: 60, pollMs: 15 })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+});
+
+describe("workspace Gate 0: PR #23 CR regression fixes", () => {
+  it("reclaims empty/corrupt stale lockfiles safely and avoids leaving workspace: undefined on reset", async () => {
+    const dir = makeTmpDir();
+    const metaDir = path.join(dir, ".onlyloops-ws");
+    fs.mkdirSync(metaDir, { recursive: true });
+    const lockPath = path.join(metaDir, "workspace.lock");
+    // Simulate crash leaving 0-byte lockfile older than staleMs
+    fs.writeFileSync(lockPath, "");
+    const past = new Date(Date.now() - 120_000);
+    fs.utimesSync(lockPath, past, past);
+
+    const ran = await withWorkspaceLock(metaDir, () => "recovered", { staleMs: 60_000, timeoutMs: 200 });
+    expect(ran).toBe("recovered");
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    // ChatBindingStore.set omits own workspace key when undefined
+    const file = path.join(dir, "chats.json");
+    const store = new ChatBindingStore({ filePath: file });
+    const saved = store.set({
+      chatId: "oc_reset",
+      wired: true,
+      cwd: dir,
+      workspace: undefined,
+      requireMention: true,
+      collaborators: [],
+      sandboxMode: "strict",
+    });
+    expect("workspace" in saved).toBe(false);
+  });
+
+  it("enforces strict integers, subcommand --help, --help --json, --values-file, --fields-file, and bounded truncation", async () => {
+    const staging = makeTmpDir();
+    fs.writeFileSync(path.join(staging, "values.json"), '[["k","v"]]');
+    fs.writeFileSync(path.join(staging, "fields.json"), '{"Title":"FromFile"}');
+
+    const provider = makeFakeFeishuDriveProvider({
+      kind: "feishu-drive",
+      folderToken: "fld_root_1",
+      sheetTokens: ["sht_allowed"],
+      baseTokens: ["bas_allowed"],
+      profile: "default",
+      identity: "bot",
+    });
+
+    // Strict integer validation
+    for (const bad of [
+      ["doc", "update", "dox_in_scope", "--content", "x", "--revision-id", "1.5"],
+      ["doc", "update", "dox_in_scope", "--content", "x", "--revision-id", "2abc"],
+      ["board", "list", "--token", "bas_allowed", "--table", "tbl_custom", "--limit", "10abc"],
+      ["board", "list", "--token", "bas_allowed", "--table", "tbl_custom", "--limit", "0"],
+    ]) {
+      expect((await runWsCommand(bad, provider)).exitCode, bad.join(" ")).toBe(2);
+    }
+
+    // Subcommand --help and --help --json
+    for (const h of [
+      ["doc", "update", "--help"],
+      ["sheet", "set", "--help"],
+      ["board", "create", "--help"],
+      ["delete", "--help"],
+    ]) {
+      expect((await runWsCommand(h, provider)).exitCode, h.join(" ")).toBe(0);
+    }
+    const helpJson = await runWsCommand(["--help", "--json"], provider);
+    expect(helpJson.exitCode).toBe(0);
+    expect(JSON.parse(helpJson.output).command).toBe("ws");
+
+    // --values-file and --fields-file inside staging
+    const setRes = await runWsCommand(
+      ["sheet", "set", "--token", "sht_allowed", "--sheet", "Sheet1", "--range", "A2:B2", "--values-file", "values.json"],
+      provider,
+      { stagingDir: staging },
+    );
+    expect(setRes.exitCode).toBe(0);
+    const boardRes = await runWsCommand(
+      ["board", "create", "--token", "bas_allowed", "--table", "tbl_custom", "--fields-file", "fields.json"],
+      provider,
+      { stagingDir: staging },
+    );
+    expect(boardRes.exitCode).toBe(0);
+    expect(JSON.parse(boardRes.output).data.record.fields.Title).toBe("FromFile");
+
+    // Bounded truncation even when JSON contains many quotes to escape
+    const hugeDoc = await provider.docCreate({ title: "quoted", content: '"'.repeat(400) });
+    const trunc = await runWsCommand(["doc", "fetch", hugeDoc.token], provider, { maxOutputChars: 180 });
+    expect(trunc.truncated).toBe(true);
+    expect(trunc.output.length).toBeLessThanOrEqual(180);
+    expect(JSON.parse(trunc.output).truncated).toBe(true);
+  });
+
+  it("halts on bulk_push conflicts before prompting and forwards approvalSignal without 30s hard cap", async () => {
+    const provider = makeFakeFeishuDriveProvider({
+      kind: "feishu-drive",
+      folderToken: "fld_root_1",
+      profile: "default",
+      identity: "bot",
+    });
+    provider.files.set("a.txt", { token: "fil_a", content: "remote-v2", baseSha: sha256("base"), localContent: "local-v2" });
+    provider.files.set("b.txt", { token: "fil_b", content: "v1", baseSha: sha256("v1"), localContent: "v2" });
+
+    let prompted = false;
+    const bulkConflict = await runWsCommand(["push"], provider, {
+      confirmAction: async () => {
+        prompted = true;
+        return true;
+      },
+    });
+    expect(JSON.parse(bulkConflict.output).error.code).toBe("CONFLICT");
+    expect(prompted).toBe(false);
+
+    // Confirm module forwards approvalSignal to confirmAction and respects >30s timeoutSeconds
+    let receivedSignal: AbortSignal | undefined;
+    const deletable = makeFakeFeishuDriveProvider({
+      kind: "feishu-drive",
+      folderToken: "fld_root_1",
+      profile: "default",
+      identity: "bot",
+      allowDelete: true,
+    });
+    const mod = createWorkspaceModule(deletable, {
+      confirmAction: async (_req, opts) => {
+        receivedSignal = opts?.signal;
+        return true;
+      },
+    });
+    const ac = new AbortController();
+    const dec = await mod.beforeBash!(
+      { callId: "c2", command: "onlyloops ws delete a.txt", cwd: "/tmp", sessionDir: "/tmp/s", timeoutSeconds: 120, maxOutputChars: 10000, env: {}, signal: ac.signal },
+      { sessionId: "s1", sessionDir: "/tmp/s", transcriptPath: "/tmp/s/transcript.json", cwd: "/tmp", turn: 1 },
+    );
+    const res = await dec!.request!.runBuiltin!({
+      callId: "c2", command: "onlyloops ws delete a.txt", cwd: "/tmp", sessionDir: "/tmp/s", timeoutSeconds: 120, maxOutputChars: 10000, env: {}, signal: ac.signal,
+    });
+    expect(res.exitCode).toBe(0);
+    expect(receivedSignal).toBeDefined();
+    expect(res.timedOut).toBe(false);
   });
 });

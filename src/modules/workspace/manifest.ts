@@ -1,6 +1,11 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { WorkspaceError, type WorkspaceJournalEntry, type WorkspaceManifest } from "./types.js";
+
+function randomSuffix(): string {
+  return crypto.randomBytes(6).toString("hex");
+}
 
 export function createManifest(bindingId: string, profileIdentityDigest?: string): WorkspaceManifest {
   return {
@@ -57,9 +62,18 @@ export function loadManifest(
 export function saveManifest(manifestPath: string, manifest: WorkspaceManifest): void {
   fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
   const next: WorkspaceManifest = { ...manifest, updatedAt: new Date().toISOString() };
-  const tmp = `${manifestPath}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf-8");
-  fs.renameSync(tmp, manifestPath);
+  const tmp = `${manifestPath}.tmp.${process.pid}.${randomSuffix()}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf-8");
+    fs.renameSync(tmp, manifestPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      /* ignore cleanup error */
+    }
+    throw err;
+  }
 }
 
 export function appendJournalEntry(journalPath: string, entry: WorkspaceJournalEntry): void {
@@ -88,6 +102,39 @@ export interface WorkspaceLockOptions {
   staleMs?: number;
 }
 
+function isLockStale(lockPath: string, staleMs: number): boolean {
+  try {
+    const raw = JSON.parse(fs.readFileSync(lockPath, "utf-8")) as { createdAtMs?: number };
+    if (typeof raw.createdAtMs === "number") {
+      return Date.now() - raw.createdAtMs > staleMs;
+    }
+  } catch {
+    /* empty or partial lock file after crash; fall back to mtime */
+  }
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs > staleMs;
+  } catch {
+    return false;
+  }
+}
+
+function tryReclaimStaleLock(lockPath: string, staleMs: number, token: string): boolean {
+  if (!isLockStale(lockPath, staleMs)) return false;
+  const tombstone = `${lockPath}.stale.${token}`;
+  try {
+    fs.renameSync(lockPath, tombstone);
+  } catch {
+    return false;
+  }
+  // Only the caller whose atomic rename succeeded deletes the tombstone, never a live lock.
+  try {
+    fs.unlinkSync(tombstone);
+  } catch {
+    /* already removed */
+  }
+  return true;
+}
+
 /**
  * Per-binding host-side mutex protecting shared Decision 2A `staging/` and `.onlyloops-ws/`
  * across concurrent turns or threads (for example, Feishu `replyInThread: true` topics).
@@ -103,27 +150,22 @@ export async function withWorkspaceLock<T>(
   const pollMs = options.pollMs ?? 25;
   const staleMs = options.staleMs ?? 60_000;
   const deadline = Date.now() + timeoutMs;
-  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+  const token = `${process.pid}-${Date.now()}-${randomSuffix()}`;
 
   let acquired = false;
   while (!acquired) {
     try {
       const fd = fs.openSync(lockPath, "wx", 0o600);
-      fs.writeFileSync(fd, JSON.stringify({ token, pid: process.pid, createdAtMs: Date.now() }) + "\n", "utf-8");
-      fs.closeSync(fd);
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ token, pid: process.pid, createdAtMs: Date.now() }) + "\n", "utf-8");
+      } finally {
+        fs.closeSync(fd);
+      }
       acquired = true;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") throw err;
-      try {
-        const raw = JSON.parse(fs.readFileSync(lockPath, "utf-8")) as { createdAtMs?: number };
-        if (typeof raw.createdAtMs === "number" && Date.now() - raw.createdAtMs > staleMs) {
-          fs.unlinkSync(lockPath);
-          continue;
-        }
-      } catch {
-        /* lock may be mid-write or already released */
-      }
+      if (tryReclaimStaleLock(lockPath, staleMs, token)) continue;
       if (Date.now() >= deadline) {
         throw new WorkspaceError("CONFLICT", "Workspace is busy with another operation; retry after it completes");
       }
@@ -137,7 +179,7 @@ export async function withWorkspaceLock<T>(
       const raw = JSON.parse(fs.readFileSync(lockPath, "utf-8")) as { token?: string };
       if (raw.token === token) fs.unlinkSync(lockPath);
     } catch {
-      /* already removed */
+      /* already removed or replaced */
     }
   }
 }
