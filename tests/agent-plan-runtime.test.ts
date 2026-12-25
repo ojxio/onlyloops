@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { OnlyLoopsKernel } from "../src/core/kernel.js";
 import { AuthStorage, discoverLocalProviders, logoutProvider, ProviderRouter } from "../src/modules/discovery-router/index.js";
-import { agentPlanFile, authorizeAgentPlan } from "../src/modules/discovery-router/agent-plan.js";
+import { agentPlanFile, authorizeAgentPlan, normalizeAgentPlanLink } from "../src/modules/discovery-router/agent-plan.js";
 import { HttpModelTransport } from "../src/providers/http-transport.js";
 
 let home: string;
@@ -175,4 +175,53 @@ it.each([
     await result;
   }
   expect(calls).toHaveLength(expectedCalls);
+});
+
+it("preserves provider image input capabilities while defaulting legacy links to text", async () => {
+  const visionFile = path.join(home, "vision-driver.js");
+  fs.writeFileSync(visionFile, `
+    export async function AgentPlanPlugin() {
+      return {
+        provider: {
+          id: "agent-plan",
+          async models() {
+            return {
+              "vision-chat": { id: "vision-chat", capabilities: { toolcall: true, reasoning: true, input: { text: true, image: true } } },
+              "text-only": { id: "text-only", capabilities: { toolcall: true, input: { text: true, image: false } } },
+              "legacy": { id: "legacy" },
+              "image-gen": { id: "image-gen", capabilities: { toolcall: false, input: { text: true, image: true } } },
+            };
+          },
+        },
+        auth: {
+          methods: [{ type: "oauth", async authorize() {
+            return { method: "auto", callback: async () => ({ type: "success", key: "local" }) };
+          }}],
+          async loader() { return { async fetch() { return new Response("", { status: 200 }); } }; },
+        },
+      };
+    }
+  `);
+  const link = await authorizeAgentPlan(visionFile, { noBrowser: true });
+  expect(link.models).toEqual([
+    expect.objectContaining({ id: "agent-plan/vision-chat", input: ["text", "image"], reasoning: true }),
+    expect.objectContaining({ id: "agent-plan/text-only", input: ["text"], reasoning: false }),
+    expect.objectContaining({ id: "agent-plan/legacy", input: ["text"], reasoning: false }),
+  ]);
+
+  const digest = "a".repeat(64);
+  expect(normalizeAgentPlanLink({
+    digest,
+    models: [
+      { id: "agent-plan/old" },
+      { id: "agent-plan/bad", input: ["audio", "pdf"] },
+      { id: "agent-plan/dedup", input: ["text", "image", "image", "video"] },
+      { id: "agent-plan/img-only", input: ["image"] },
+    ],
+  })?.models.map(m => ({ id: m.id, input: m.input }))).toEqual([
+    { id: "agent-plan/old", input: ["text"] },
+    { id: "agent-plan/bad", input: ["text"] },
+    { id: "agent-plan/dedup", input: ["text", "image"] },
+    { id: "agent-plan/img-only", input: ["image"] },
+  ]);
 });
