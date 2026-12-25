@@ -1,12 +1,12 @@
 # RFC · Workspace Abstraction and Feishu Drive Backend
 
-**Draft for discussion.** Baseline: `d48b9c3` (`origin/main`). CLI behavior documented below was verified directly against the installed `lark-cli` binary; every `onlyloops ws` command and `WorkspaceBinding` field below is **proposed** and does not exist yet.
+**Draft for discussion (includes Amendment 1).** Baseline: `d48b9c3` (`origin/main`), stacked on #22 (`a628b46`). CLI behavior documented below was verified directly against the installed `lark-cli` binary. **Current status:** Gate 0 exists as open PR #23 (`b27cfba`, not yet merged); live Feishu Drive wiring, `ws init`, pinned remote-instruction opt-in, and sync exclusion filters described in Amendment 1 (Section 12) are **proposed** and not implemented yet.
 
 **Decision requested (Round 1 — two questions).**
 1. Should OnlyLoops keep a real local `execCwd` and model remote collaboration state (starting with Feishu Drive) as a separate optional `WorkspaceBinding`—and does this justify a thin host abstraction over calling `lark-cli` directly?
 2. For v1, who may read/write which Drive objects (scope and sandbox proxy; default identity is decided as `--as bot`, human identity gated via `sendAsMe`), and which concurrent-edit or destructive operations must halt and ask the user?
 
-Implementation details in Sections 4 and 11 (package placement, command verb, staging lifetime, built-in blackboard template) are intentionally deferrable until Round 1 converges.
+All five implementation-detail questions from Section 11 are decided (2026-12-25). Amendment 1 (Section 12) defines explicit workspace initialization, pinned remote `AGENTS.md` opt-in vs. staging, bidirectional sync boundaries, machine-swap recovery, and reconciled contradictions from `a628b46`.
 
 ## 1. Motivation and Product Test
 
@@ -72,7 +72,7 @@ Keep v1 intentionally lean—with a single remote backend (`feishu-drive`), `Wor
 ```text
 src/modules/workspace/
   types.ts              # WorkspaceBinding, capabilities, result envelopes, error codes
-  registry.ts           # Provider registry, canonical binding hash, config validation
+  registry.ts           # Provider registry, root-identity bindingId hash (`{kind, folderToken, profile, identity}`), config validation
   manifest.ts           # Local atomic staging manifest (.onlyloops-ws/manifest.json)
   local.ts              # Default provider wrapping local POSIX paths
   cli.ts                # `onlyloops ws ...` progressive-disclosure CLI
@@ -262,8 +262,8 @@ Outside Feishu, a user can pass `--workspace <file-or-uri>` in a later phase or 
 - FUSE / WebDAV / kernel-level filesystem mounting of Drive.
 - Replacing Git for codebases, builds, or CI workflows.
 - Using Sheets as an ACID / transactional database or lock manager.
-- Treating Drive docs as trusted instruction/code sources (`AGENTS.md`, skills, hooks, extensions).
-- Expanding `src/core/`, adding a second model tool, or adding resident system-prompt text.
+- Auto-loading Drive docs as trusted instructions (`AGENTS.md` / `APPEND_SYSTEM.md`) or **ever** loading Drive-staged skills, prompts, hooks, or extensions. *(Amendment 1 permits only an explicit, Owner-approved, version-pinned single-file remote `AGENTS.md` opt-in; see Section 12.2.)*
+- Expanding `src/core/`, adding a second model tool, or adding unapproved resident system-prompt text (any conditional single-line non-`local` discovery fragment requires explicit maintainer sign-off per `AGENTS.md`).
 - Unscoped crawling or modification of a user's entire Feishu Drive.
 
 ## 10. Phased Delivery & Acceptance Gates
@@ -279,20 +279,118 @@ Outside Feishu, a user can pass `--workspace <file-or-uri>` in a later phase or 
 - Verify: online docs are clearly listed in `ws ls` and skipped by `pull`/`push`; `docx` update passes `--revision-id` and rejects stale revisions; `markdown` conflict check detects drift; sandboxed `workspace-write` + `--no-net` session succeeds solely through `runBuiltin` proxy; crash after staging write leaves recoverable `journal.jsonl` + `status`.
 
 ### Gate 2 — Sheets & Base (Blackboard)
-- Implement `ws sheet` (default `--allow-overwrite=false` for append/create) and `ws board` (explicit `--record-id`, schema discovery via `+field-list`, optional `board init --dry-run` template).
+- Implement `ws sheet` (default `--allow-overwrite=false` for append/create) and `ws board` (strictly schema-agnostic: explicit `--record-id` and dynamic schema discovery via `+table-list` / `+field-list`; any table template is documentation only, not required by the adapter).
 - Verify concurrent-write tests prove honest conflict reporting (no silent clobbering, no false claim of business-key atomic upsert or strict CAS mutual exclusion).
 
 ### Gate 3 — Group Wiring & Approval UX
 - Expose `workspace` configuration via CLI flags and owner-only setup/wiring cards (no regex parsing of natural language).
-- Wire destructive remote ops (`delete`, permission changes, bulk overwrite) through `createIMApprovalGuardian`.
+- Wire destructive/escalated remote ops (`delete`, permission changes, bulk `push`, non-empty Sheet overwrite) through structured post-parse `confirmAction` inside `createWorkspaceModule` (not regex matching in `sandboxGuard`'s `guardian`), and verify `createIMApprovalGuardian` does not prompt on read-only or standalone `onlyloops ws` invocations (Section 6.5).
 - Publish concise operator documentation.
 
 ## 11. Recorded Design Decisions (5/5 Decided)
 
-All five implementation-detail questions have been resolved (2026-12-25); formal Round 1 sign-off on starting Gate 0 or publishing a Draft PR remains with the maintainer:
+All five implementation-detail questions have been resolved (2026-12-25). PR #22 is ready for maintainer merge and PR #23 (Gate 0) is open under review; Section 12 adds Amendment 1:
 
 1. ~~**Default identity**~~ — **Decided (2026-12-25):** Always `--as bot` (`identity: "bot"`). Any action that needs to act as the human user must go through a `sendAsMe` / `PersonalSendGate`-style owner confirmation flow (`src/modules/protocol-im/personal-send.ts`); never fall back silently to `--as user`.
 2. ~~**Local working copy lifetime**~~ — **Decided (2026-12-25, 2A):** Reuse one persistent per-binding cache folder (`$ONLYLOOPS_HOME/workspaces/<bindingId>/staging`, with `.onlyloops-ws/` kept outside `staging/`) and enforce pre-write conflict checks so concurrent edits stop and surface `CONFLICT` instead of silently overwriting.
 3. ~~**Sandboxed command name**~~ — **Decided (2026-12-25, 3A):** Use the unified `onlyloops ws ...` command surface for both humans and agents (intercepted via `beforeBash` + `runBuiltin` inside no-network sandboxes, invoked directly outside sandboxes).
 4. ~~**Package boundary**~~ — **Decided (2026-12-25):** Place `providers/feishu-drive/` directly inside `src/modules/workspace/`, reusing `lark-cli` with zero new npm dependencies.
 5. ~~**Blackboard schema**~~ — **Decided (2026-12-25):** Keep `ws board` strictly **schema-agnostic**—discover tables/fields dynamically via `+table-list` and `+field-list`; do not hard-code a built-in table schema.
+
+## 12. Amendment 1 — Explicit Initialization, Pinned Remote Instructions, and Bidirectional Sync Boundaries
+
+**Status:** **Proposed amendment** (stacked on #22 @ `a628b46`). **No implementation code changes in this PR.**
+
+**Current baseline vs. proposed behavior:**
+- *Current (`origin/main` `d48b9c3`):* No workspace abstraction exists yet; `src/runtime.ts:86-90` defaults `loadProjectInstructions: true`, loading `<cwd>/AGENTS.md` automatically. Global `~/.onlyloops/AGENTS.md` and `~/.onlyloops/APPEND_SYSTEM.md` always load locally (`src/modules/user-instructions/index.ts:193-196`).
+- *Current (open Gate 0 PR #23 @ `b27cfba`, not yet merged):* Provides `src/modules/workspace/` offline contracts, `buildFeishuWorkspaceKernelOptions` (forcing `loadProjectInstructions: false`), `.onlyloops-ws/` outside `staging/`, `withWorkspaceLock`, and strict `onlyloops ws` parsing. Does **not** implement `ws init`, remote-instruction trust pinning, exclusion rules, or live `feishu-cli.ts` wiring.
+- *Proposed below:* Adds explicit `ws init`, strict separation between staging bytes and activating a single pinned remote `AGENTS.md`, unified bidirectional sync exclusion rules, and machine-swap recovery semantics.
+
+### 12.1 Explicit Workspace Initialization (`ws init`, Proposed)
+
+Nothing is ever copied automatically from local directories into Feishu Drive. Initializing a `feishu-drive` workspace is an explicit, opt-in action:
+
+```text
+onlyloops ws init (--empty | --from-file <localPath> | --template <name>)
+                  [--target <relPath>] [--target-kind file|markdown|docx] [--dry-run] [--json]
+```
+
+| Aspect | Proposed rule |
+|---|---|
+| **Sources** | `--empty` (default): initialize local `staging/` and `.onlyloops-ws/` only, creating zero remote files.<br>`--from-file <localPath>`: explicitly seed one local project `AGENTS.md` (resolved via `realpath`).<br>`--template <name>`: seed a neutral built-in starter file containing zero host-specific or personal data. |
+| **Hard-blocked sources (always stay local)** | Global `~/.onlyloops/AGENTS.md`, `~/.onlyloops/APPEND_SYSTEM.md`, `auth.json`, `oauth-tokens.json`, `models.json`, `trust.json`, `chats.json`, `profiles/`, `memos/`, `sessions/` (`transcript.json`), and `.onlyloops-ws/`. Any `--from-file` resolving inside those paths fails with `PERMISSION_DENIED`. |
+| **Target & format** | Explicit destination strictly inside the bound `folderToken` (default target `AGENTS.md` with `--target-kind file` when seeding from file/template; explicit `--target-kind markdown\|docx` creates the corresponding online doc instead of a raw file). Hidden/traversal paths are rejected. |
+| **Existing-file conflict** | If the target already exists remotely (or differs locally in `staging/`), `ws init` **halts** with `CONFLICT` (or `DUPLICATE_NAME` when multiple remote entries share that name). Zero silent overwrite. |
+| **Repeated initialization** | Idempotent: if `.onlyloops-ws/manifest.json` already matches `bindingId` and any requested target matches the existing remote hash, `ws init` exits `0` with `status: "already_initialized"` and performs zero writes. If the requested source/template differs from the existing target, it returns `CONFLICT`. |
+| **Preview (`--dry-run`)** | Emits `{ source, target, targetKind, bytes, sha256, conflictState, excludedPaths, status }` with zero local or remote mutations. |
+
+### 12.2 File Staging vs. Instruction Activation (Proposed)
+
+Two independent gates prevent shared Drive documents from becoming silent prompt-injection vectors:
+
+1. **Staging gate (`ws pull`):** Downloading a remote `AGENTS.md` (`type=file`) into `staging/AGENTS.md` treats it strictly as **untrusted data bytes**. With `loadProjectInstructions: false`, it is **never** injected into the system prompt and **never** executed.
+2. **Activation gate (`ws instructions trust`, Owner-only opt-in):** Disabled by default. Only after explicit Owner authorization on a **single named file** and **exact pinned version** may that one file be loaded:
+
+```text
+onlyloops ws instructions <list | trust <token-or-relPath> --sha256 <hex> [--revision-id <n>] | revoke <token-or-relPath>> [--dry-run] [--json]
+```
+
+| Lifecycle rule | Exact semantics |
+|---|---|
+| **Binding of trust** | Stored **strictly locally** in `$ONLYLOOPS_HOME/workspaces/<bindingId>/.onlyloops-ws/trusted-instructions.json` (never in Drive, never in `staging/`). Entry pins `{ bindingId, fileToken, relPath, pinnedSha256, pinnedRevisionId?, approvedBy, approvedAt }`. |
+| **Content change (drift)** | If the remote/staged file's `sha256` (or `docx` `revisionId`) differs by even 1 byte from the pinned record, loading **fails closed**: the file is **not** injected, a diagnostic warns the Owner that the pinned instruction drifted, and fresh explicit review + `trust` is required. Trust never auto-upgrades. |
+| **Revocation** | `ws instructions revoke <target>` (or deleting the local trust record, or changing bot `profile` identity digest) immediately removes trust for subsequent sessions. |
+| **Cross-machine semantics** | Trust grants are **machine-local and non-syncing**. Binding the same Drive folder on another machine pulls `AGENTS.md` as untrusted data until the Owner explicitly approves that pinned hash locally on the new machine. |
+| **Session snapshot semantics** | Mirroring `createUserInstructionsModule` (`src/modules/user-instructions/index.ts:216-222`), an approved remote instruction is read and snapshotted **once at session start** (preserving prompt-cache stability), wrapped in an explicit origin tag (`<remote_workspace_instructions token="..." sha256="...">`) with bounded `maxChars` budget and **strictly lower precedence** than host/user-global instructions. Mid-session edits, drift, or revocation do not mutate an active session's prompt prefix; they emit a notice and take effect on the next session. |
+| **Other remote executable/instruction surfaces** | Drive-staged `<execCwd>/.onlyloops/AGENTS.md`, `APPEND_SYSTEM.md`, `<execCwd>/.onlyloops/skills`, `<execCwd>/.onlyloops/prompts`, `<execCwd>/.onlyloops/extensions`, project `settings.json`, and hooks remain **unconditionally disabled** for `feishu-drive` workspaces and cannot be opted in via `ws instructions trust`. Only explicitly reviewed local installations/copies outside `staging/` may enable them. |
+
+### 12.3 Bidirectional Sync Boundaries (`ws` ↔ `execCwd`), Exclusions, and Machine-Swap Recovery (Proposed)
+
+| Asset class | Examples | Sync direction | Default rule |
+|---|---|---|---|
+| **Shared files** | Drive `type=file` under bound `folderToken` (docs, CSV, PDF, images, `.md` files) | `ws` ↔ `staging/` (explicit `ws pull` / `ws push` only) | Manifest-tracked SHA-256 baseline; halts on `CONFLICT` or `DUPLICATE_NAME`. |
+| **Local scratch, secrets & private config** | `.env*`, `*.key`, `*.pem`, `*.p12`, `*.tmp`, `*.swp`, `.git/`, `node_modules/`, `dist/`, `.onlyloops/`, `transcript.json`, `auth.json`, `~/.onlyloops/*`, symlinks & dangling symlinks | **Never synced** | Hard-excluded on both `pull` and `push` (including explicit `--path`!). |
+| **Sync & trust metadata** | `.onlyloops-ws/` (`manifest.json`, `journal.jsonl`, `ancestry-cache.json`, `workspace.lock`, `trusted-instructions.json`) | **Never synced** | Stored outside `staging/` so neither `ws push` nor sandboxed writes touch it. |
+| **Online structured objects** | `docx`, cloud `markdown`, `sheets`, `base`, shortcuts | **Never mirrored into `staging/`** | Accessed solely via `ws doc` / `ws sheet` / `ws board` (JSON tagged `untrusted workspace content`). External shortcuts skipped unless `allowExternalLinks: true`. |
+
+**Unified consistency rules across exclusions, explicit `--path`, and bulk operations:**
+1. **No bypass via explicit `--path`:** Default hard exclusions (`.env*`, private keys, `.git/`, `.onlyloops/`, `.onlyloops-ws/`, symlinks, dangling symlinks) apply identically to bulk `ws push`/`ws pull` and explicit `--path <rel>`. Passing `--path .env` or `--path link-to-outside` fails with `PERMISSION_DENIED` / `OUT_OF_SCOPE`.
+2. **Unified preview (`--dry-run`):** Both single-path and bulk ops return `{ dryRun: true, willSync[], excluded: [{ path, reason }], skippedOnline[], conflicts[], duplicates[] }` with zero writes.
+3. **Conflict-before-approval:** Bulk `ws push` checks `conflicts[]` and `duplicates[]` **before** calling `confirmAction("bulk_push")`; any conflict or duplicate halts immediately without prompting for approval. Only clean multi-file sets (`willSync.length > 1`) trigger approval listing exact paths.
+4. **Identical conflict policy:** Single-path and bulk ops share the same halt policy (`CONFLICT`, `DUPLICATE_NAME`, `CAPABILITY_UNAVAILABLE`); zero silent overwrites.
+
+**Machine-swap recovery example.** An operator replaces their laptop and binds the same `feishu-drive` folder token on the new machine:
+
+| Category | Status on new machine | Action needed |
+|---|---|---|
+| Shared `type=file` assets, `docx`/`markdown` history, `sheets`, `base` | **Recoverable from Drive** | Run `ws doctor`, `ws ls`, `ws pull --dry-run`, then `ws pull`. |
+| `staging/`, `manifest.json`, `ancestry-cache.json`, `workspace.lock` | **Rebuilt locally** | Recreated automatically on first `ws doctor` / `ws pull` (no old-machine copy required). |
+| `lark-cli` bot profile credentials & collaborator access | **Stays on old machine** | Re-authenticate bot profile locally (never stored in Drive). |
+| Global `~/.onlyloops/AGENTS.md`, `APPEND_SYSTEM.md`, `profiles/`, `memos/`, `chats.json` | **Stays on old machine** | Reconfigure locally (or restore from operator's private backup). |
+| Prior session `transcript.json` & uncommitted `journal.jsonl` | **Stays on old machine** | Cannot resume old conversation automatically; run `ws status` to inspect Drive vs. local state before retrying interrupted writes. |
+| Pinned remote `AGENTS.md` approvals (`trusted-instructions.json`) | **Requires fresh local approval** | Remote `AGENTS.md` lands in `staging/` as **untrusted data** until the Owner reviews its hash and runs `ws instructions trust` on the new machine. |
+
+### 12.4 Acceptance Scenarios (Proposed for Gate 1–3)
+
+1. `ws init --from-file ./AGENTS.md --dry-run` previews target, `sha256`, and `conflictState` with zero remote/local writes; running without `--dry-run` seeds Drive once.
+2. `ws init --from-file ~/.onlyloops/AGENTS.md` (and `auth.json`, `memos/*`, `profiles/*`) fails with `PERMISSION_DENIED`.
+3. Repeating `ws init` with the same source returns `already_initialized` (exit 0, zero writes); repeating with different content returns `CONFLICT`.
+4. `ws init` targeting an existing remote file or duplicate name halts with `CONFLICT` / `DUPLICATE_NAME`.
+5. `ws pull` downloads remote `AGENTS.md` into `staging/AGENTS.md` with `loadProjectInstructions: false`; starting a session confirms zero bytes from it enter the system prompt.
+6. Owner runs `ws instructions trust AGENTS.md --sha256 <pin>`; the next session snapshots it once with lower precedence and `<remote_workspace_instructions>` origin tag.
+7. Remote `AGENTS.md` changes by 1 byte after approval; next session refuses to load the drifted bytes and emits a drift warning.
+8. Owner runs `ws instructions revoke AGENTS.md`; an active session keeps its immutable snapshot and warns, while the next session loads zero remote instruction bytes.
+9. Even with `AGENTS.md` trusted, Drive-staged `.onlyloops/AGENTS.md`, `APPEND_SYSTEM.md`, `.onlyloops/skills`, `.onlyloops/prompts`, `.onlyloops/extensions`, and hooks remain ignored/blocked.
+10. Bulk `ws push` and explicit `ws push --path .env` (and symlink targets) both fail consistently under hard exclusions; bulk `ws push` containing a conflict halts before `confirmAction`.
+11. Machine swap restores `type=file` assets and online docs/sheets/base cleanly, while forcing fresh bot-profile auth and fresh Owner approval for pinned remote `AGENTS.md`.
+
+### 12.5 Contradictions Reconciled from PR #22 (`a628b46`)
+
+| Location in `a628b46` | Contradiction found | Resolution in this amendment |
+|---|---|---|
+| Intro (line 9) | Stated Section 11 decisions were still "deferrable until Round 1 converges" | Updated to reflect 5/5 decisions resolved (2026-12-25) and reference Amendment 1. |
+| Section 4 (`registry.ts`) | Described `bindingId` broadly as "canonical binding hash" | Clarified root-identity hash (`{kind, folderToken, profile, identity}`), matching PR #23 `b27cfba`. |
+| Section 9 (Non-Goals) | Broadly banned treating Drive `AGENTS.md` as trusted instructions, plus banned any resident prompt text | Narrowed to ban **auto-loading** `AGENTS.md` and unconditionally ban Drive-staged skills/prompts/hooks/extensions, while referencing Amendment 1's single-file pinned opt-in and `AGENTS.md`-gated conditional discovery line. |
+| Section 10 (Gate 2) | Mentioned optional `board init --dry-run` template | Clarified schema-agnostic contract per Decision #5 (templates are docs only). |
+| Section 10 (Gate 3) | Directed wiring destructive ops through `createIMApprovalGuardian`, contradicting Section 6.5 (`sandboxGuard` runs before `extraModules`) | Updated to use structured post-parse `confirmAction` inside `createWorkspaceModule` and verify read-only/standalone `ws` commands do not trigger spurious guardian prompts. |
+| Section 11 intro | Still said Round 1 sign-off to start Gate 0 / Draft PR was pending | Updated to reflect PR #22 Ready and PR #23 open under review. |
