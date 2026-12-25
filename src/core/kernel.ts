@@ -388,7 +388,7 @@ export async function runBashProcess(req: BashRunRequest): Promise<BashRunResult
     const timeoutMs = Math.min(2_147_483_647, Math.max(1, req.timeoutSeconds) * 1000);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const armTimeout = () => { if (!timer && !settled) timer = setTimeout(() => { timedOut = true; killGroup(); }, Math.max(1, timeoutMs - (Date.now() - start))); };
-    const onAbort = () => { aborted = true; killGroup(); };
+    const onAbort = () => { aborted = true; killGroup(); if (settled) child.unref(); };
     const releaseProcess = () => { clearTimeout(timer); req.signal?.removeEventListener("abort", onAbort); };
     const cleanupListeners = () => { clearTimeout(foregroundTimer); if (pollTimer) clearInterval(pollTimer); if (exitDrainTimer) clearTimeout(exitDrainTimer); req.detachSignal?.removeEventListener("abort", onDetach); };
     const pumpTo = (endPos: number, holdUtf8: boolean, done: () => void) => {

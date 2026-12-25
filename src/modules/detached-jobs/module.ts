@@ -1,15 +1,25 @@
 import type { OnlyLoopsModule } from "../../core/types.js";
 
 /** Per-session policy. Idle sessions never make a model request just to report an exit. */
-export function createDetachedJobsModule(foregroundMs = 60_000): OnlyLoopsModule {
+export function createDetachedJobsModule(foregroundMs = 60_000, closeTimeoutMs = 5_000): OnlyLoopsModule {
   const shutdown = new AbortController();
   const pending = new Set<Promise<void>>();
   const notices: string[] = [];
+  const boundedCloseMs = Number.isFinite(closeTimeoutMs) && closeTimeoutMs >= 0 ? closeTimeoutMs : 5_000;
   return {
     name: "detached-jobs",
     async onSessionClose() {
       shutdown.abort();
-      await Promise.all(pending);
+      if (!pending.size || boundedCloseMs === 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, boundedCloseMs); }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
     beforeBash(req) {
       const wait = req.yieldSeconds;

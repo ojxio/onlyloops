@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  buildBashToolSpecs, createDetachedJobsModule, listDetachedJobs, OnlyLoopsKernel, pollDetachedJob,
+  buildBashToolSpecs, createDetachedJobsModule, createSessionCloser, listDetachedJobs, OnlyLoopsKernel, pollDetachedJob,
   readDetachedJob, runBashProcess, type BashRunRequest, type ProviderConfig,
 } from "../src/index.js";
 import { parseBashToolCall } from "../src/providers/wire-format.js";
@@ -246,5 +246,56 @@ describe("automatic Bash background jobs", () => {
     });
     await kernel.run("run");
     expect(turn).toBe(2);
+  });
+
+  it("bounds onSessionClose when a tracked auto job never settles", async () => {
+    const req = request("true");
+    const jobs = createDetachedJobsModule(100, 120);
+    const decision = await jobs.beforeBash?.(req, {
+      sessionId: "test", sessionDir: req.cwd, transcriptPath: "", cwd: req.cwd, turn: 1,
+    });
+    expect(decision?.request?.trackAutoJob?.(new Promise<void>(() => {}))).toBe(true);
+    const started = Date.now();
+    await jobs.onSessionClose?.();
+    const elapsed = Date.now() - started;
+    expect(decision?.request?.signal?.aborted).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(90);
+    expect(elapsed).toBeLessThan(1500);
+  });
+
+  it("closes kernel before extension/MCP teardown and deduplicates concurrent close calls", async () => {
+    const order: string[] = [];
+    let kernelCalls = 0;
+    let extCalls = 0;
+    let mcpCalls = 0;
+    const closeSession = createSessionCloser({
+      kernel: {
+        async close() {
+          kernelCalls++;
+          order.push("kernel:start");
+          await new Promise((r) => setTimeout(r, 20));
+          order.push("kernel:end");
+        },
+      },
+      extensionRegistry: {
+        async dispose() {
+          extCalls++;
+          order.push("ext");
+          throw new Error("dispose failure should not skip mcp close");
+        },
+      },
+      mcpRuntime: {
+        async close() {
+          mcpCalls++;
+          order.push("mcp");
+        },
+      },
+    });
+    await Promise.all([closeSession(), closeSession()]);
+    expect(kernelCalls).toBe(1);
+    expect(extCalls).toBe(1);
+    expect(mcpCalls).toBe(1);
+    expect(order.slice(0, 2)).toEqual(["kernel:start", "kernel:end"]);
+    expect(order.slice(2).sort()).toEqual(["ext", "mcp"]);
   });
 });

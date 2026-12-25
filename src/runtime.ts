@@ -270,3 +270,89 @@ export function createSessionExtensionsRuntime(
     close: () => registry.dispose(),
   };
 }
+
+export interface SessionCloserResources {
+  kernel: Pick<OnlyLoopsKernel, "close">;
+  extensionRegistry?: { dispose: () => Promise<void> };
+  mcpRuntime?: { close: () => Promise<void> };
+}
+
+/** Idempotent session teardown: closes the kernel before disposing extension/MCP runtimes. */
+export function createSessionCloser(resources: SessionCloserResources): () => Promise<void> {
+  let closing: Promise<void> | undefined;
+  return () => (closing ??= (async () => {
+    try {
+      await resources.kernel.close();
+    } finally {
+      await Promise.allSettled([
+        resources.extensionRegistry?.dispose(),
+        resources.mcpRuntime?.close(),
+      ]);
+    }
+  })());
+}
+
+/** Close a CLI session cleanly on SIGINT/SIGTERM and preserve POSIX signal exit codes. */
+export function installSessionSignalHandlers(
+  closeSession: () => Promise<void>,
+  onBeforeClose?: (signal: NodeJS.Signals) => void,
+): () => void {
+  const onSignal = (signal: NodeJS.Signals) => {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    const code = signal === "SIGINT" ? 130 : 143;
+    process.exitCode = code;
+    onBeforeClose?.(signal);
+    void closeSession().finally(() => process.exit(code));
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  return () => {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  };
+}
+
+export interface ReplLifecycle {
+  finishIfClosed: () => boolean;
+  runTurn: <T>(fn: () => Promise<T>) => Promise<T>;
+}
+
+/** Coordinate REPL readline EOF, /exit, and process signals with session teardown. */
+export function createReplLifecycle(
+  rl: { once: (event: "close", listener: () => void) => unknown; close: () => void },
+  closeSession: () => Promise<void>,
+  input?: { unref?: () => void },
+): ReplLifecycle {
+  let closed = false;
+  let running = false;
+  const finish = () => {
+    clearSignals();
+    void closeSession().finally(() => {
+      input?.unref?.();
+    });
+  };
+  const clearSignals = installSessionSignalHandlers(closeSession, () => {
+    closed = true;
+    rl.close();
+  });
+  rl.once("close", () => {
+    closed = true;
+    if (!running) finish();
+  });
+  return {
+    finishIfClosed: () => {
+      if (!closed) return false;
+      finish();
+      return true;
+    },
+    async runTurn<T>(fn: () => Promise<T>): Promise<T> {
+      running = true;
+      try {
+        return await fn();
+      } finally {
+        running = false;
+      }
+    },
+  };
+}
