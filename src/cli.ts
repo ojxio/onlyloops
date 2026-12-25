@@ -6,6 +6,7 @@ import { buildVersion } from "./version.js";
 import { parseArgs, parsePositiveInt, parseReasoningEffort, resolveAppendSystemPrompt } from "./cli-args.js";
 import { onboardingCommand } from "./cli-onboarding.js";
 import { sessionsCommand } from "./cli-sessions.js";
+import { searchCommand } from "./modules/memory-search/cli.js";
 import { CliError, reportFailure } from "./ui/result.js";
 import { printManifest, printHelp, printSubcommandHelp } from "./cli-help.js";
 import { peerCommand } from "./modules/peer-exchange/cli.js";
@@ -90,7 +91,7 @@ async function main(): Promise<void> {
   const parsed = parseArgs(argv);
   if (parsed.flags.help && parsed.flags.json) return printManifest(parsed.command);
   if (parsed.flags.help && parsed.command === "login") return void printSubcommandHelp("login");
-  if (parsed.flags.version && parsed.command !== "sessions") {
+  if (parsed.flags.version && parsed.command !== "sessions" && parsed.command !== "search") {
     console.log(buildVersion());
     return;
   }
@@ -112,14 +113,10 @@ async function main(): Promise<void> {
 
   const cwd = typeof parsed.flags.cwd === "string" ? path.resolve(parsed.flags.cwd) : process.cwd();
   // For listings --cwd only filters records, never the project selecting the store.
-  const { settings } = loadOnlyloopsSettings({ cwd: parsed.command === "sessions" ? process.cwd() : cwd });
-  const sessionsRoot =
-    typeof parsed.flags["sessions-dir"] === "string"
-      ? path.resolve(parsed.flags["sessions-dir"])
-      : settings.sessionsDir
-        ? path.resolve(settings.sessionsDir)
-        : DEFAULT_SESSIONS_ROOT;
+  const { settings } = loadOnlyloopsSettings({ cwd: parsed.command === "sessions" || parsed.command === "search" ? process.cwd() : cwd });
+  const sessionsRoot = typeof parsed.flags["sessions-dir"] === "string" ? path.resolve(parsed.flags["sessions-dir"]) : settings.sessionsDir ? path.resolve(settings.sessionsDir) : DEFAULT_SESSIONS_ROOT;
   if (parsed.command === "sessions") return sessionsCommand(sessionsRoot, parsed);
+  if (parsed.command === "search") return searchCommand(sessionsRoot, parsed);
   const sandboxMode = (typeof parsed.flags.sandbox === "string" ? parsed.flags.sandbox : (settings.sandbox ?? "off")) as SandboxMode;
   const allowNetwork = parsed.flags["no-net"] ? false : (settings.allowNetwork ?? true);
   const model = typeof parsed.flags.model === "string" ? parsed.flags.model : settings.model;

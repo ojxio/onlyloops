@@ -29,6 +29,7 @@ const groups: Record<string, [string, string][]> = {
   ],
   "Sessions and jobs": [
     ["sessions [--limit N] [--cwd DIR]", "Browse recent sessions and search their files"],
+    ["search \"<query>\" [options]", "Search past session history (FTS5 + CJK)"],
     ["jobs [list|poll|kill]", "Inspect, poll, or stop steer-detached bash jobs"],
     ["tree <sessionId>", "Render JSONL tree of branches in a session"],
     ["fork <sessionId> [entryId]", "Fork a session branch into a new session"],
@@ -226,6 +227,26 @@ Subcommands:
   poll <jobId> [--offset <bytes>]         Read incremental output (also: show, logs)
                [--from-start] [--max-bytes <n>] [--wait <sec>] [--no-advance] [--json]
   kill <jobId> [--signal TERM|KILL]       Stop a detached job process group (also: stop)`,
+    search: `Usage: onlyloops search "<query>" [options]
+       onlyloops search show <session_id> --around <entry_id> [-C N] [--full]
+       onlyloops search reindex [--sessions-dir <dir>]
+       onlyloops search status [--sessions-dir <dir>]
+
+Options
+  --cwd <dir|current|all>  Hard-filter by working directory (default boosts current cwd)
+  --type <kind>            user | assistant | tool_call | tool_result
+  --since <dur|iso>        Relative duration (e.g. 24h, 7d, 30d) or ISO timestamp
+  --session <id>           Restrict search to a single session
+  --scope <key>            Filter by scopeKey (locked when ONLYLOOPS_SEARCH_SCOPE is set)
+  --include-abandoned      Include checkout-abandoned branch entries
+  --include-current        Include the current session (default excluded)
+  --flat                   Return individual entries instead of aggregating by session
+  --limit <n>              Max results (default 10, max 100)
+  --around <entry_id>      Target entry for search show
+  -C, --context <n>        Entries before/after target for search show (default 3, max 50)
+  --full                   Show full untruncated entry text in search show
+  --sessions-dir <dir>     Override settings.sessionsDir or ~/.onlyloops/sessions
+  --json                   Emit NDJSON structured result (schema_version 1)`,
     sessions: `Usage: onlyloops sessions [options]
 
 Browse recent sessions, newest first
