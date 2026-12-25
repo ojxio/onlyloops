@@ -4,8 +4,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildSearchQuery,
+  loadSqliteModule,
   buildSnippet,
   getSearchStatus,
+  listSessions,
   INDEX_TOOL_RESULT_HEAD_BYTES,
   INDEX_TOOL_RESULT_TAIL_BYTES,
   parseSinceMs,
@@ -69,9 +71,18 @@ describe("memory-search fts-core helpers", () => {
     expect(buildSearchQuery("not found")?.ftsQuery).toBe('"not" "found"');
     expect(buildSearchQuery('""" ... !!!')).toBeNull();
 
-    // Caps alternation at 12 branches
-    const many = Array.from({ length: 20 }, (_, i) => `t${i}`).join("|");
-    expect(buildSearchQuery(many)?.branches).toHaveLength(12);
+    // Caps alternation at 24 branches
+    const many = Array.from({ length: 30 }, (_, i) => `t${i}`).join("|");
+    expect(buildSearchQuery(many)?.branches).toHaveLength(24);
+
+    // Relaxed fallback works beyond 6 terms and strips English stopwords
+    const longQ = buildSearchQuery("What was the name of the graduate program I finished in California?");
+    expect(longQ?.relaxedFtsQuery).toBe('"name" OR "graduate" OR "program" OR "finished" OR "California"');
+    expect(longQ?.relaxedTerms).toEqual(["name", "graduate", "program", "finished", "california"]);
+
+    // All-stopword query retains tokens instead of producing an empty relaxed query
+    const stopQ = buildSearchQuery("what is this that");
+    expect(stopQ?.relaxedFtsQuery).toBe('"what" OR "is" OR "this" OR "that"');
   });
 
   it("truncates large UTF-8 text cleanly at head and tail without splitting code points", () => {
@@ -353,5 +364,93 @@ describe("memory-search indexing and retrieval", () => {
     expect(corruptStatus.exists).toBe(true);
     expect(corruptStatus.backend).toBe("jsonl-fallback");
     expect(corruptStatus.sessions).toBe(1);
+  });
+
+  it("stems English words with Porter, rebuilds schema v2 indexes, and lists sessions safely", () => {
+    const root = makeTempDir("ol-opt-");
+    const s1 = path.join(root, "s1");
+    fs.mkdirSync(s1, { recursive: true });
+    const t1 = new SessionTree(s1, "s1");
+    t1.append("session_meta", { cwd: "/work/a", sessionId: "s1", scopeKey: "chat_a", name: "alpha" });
+    t1.append("user_message", { text: "I am graduating from college and visiting doctors about foo_bar_baz 会话搜索" });
+
+    const s2 = path.join(root, "s2");
+    fs.mkdirSync(s2, { recursive: true });
+    const t2 = new SessionTree(s2, "s2");
+    t2.append("session_meta", { cwd: "/work/b", sessionId: "s2", scopeKey: "chat_b", name: "beta" });
+    t2.append("user_message", { text: "completely unrelated beta record" });
+
+    // Porter stemming matches inflections while keeping underscore identifiers and CJK exact
+    const stemHit = searchSessions(root, { query: "graduated doctor", includeCurrent: true });
+    expect(stemHit.items.map((i) => i.session_id)).toEqual(["s1"]);
+    const idExact = searchSessions(root, { query: "foo_bar_baz", includeCurrent: true });
+    expect(idExact.items.map((i) => i.session_id)).toEqual(["s1"]);
+    expect(searchSessions(root, { query: "foo_bar", includeCurrent: true }).items).toEqual([]);
+    expect(searchSessions(root, { query: "会话", includeCurrent: true }).items.map((i) => i.session_id)).toEqual(["s1"]);
+
+    // >6-term natural question relaxes with stopwords stripped
+    const longHit = searchSessions(root, {
+      query: "What did I tell you about graduating from the college doctors?",
+      includeCurrent: true,
+    });
+    expect(longHit.relaxed).toBe(true);
+    expect(longHit.items[0]?.session_id).toBe("s1");
+
+    // listSessions respects scope hard-lock and current-session exclusion
+    const scoped = listSessions(root, { env: { ONLYLOOPS_SEARCH_SCOPE: "chat_a" } });
+    expect(scoped.items.map((i) => i.session_id)).toEqual(["s1"]);
+    const noCurrent = listSessions(root, { excludeSessionId: "s1", env: {} });
+    expect(noCurrent.items.map((i) => i.session_id)).toEqual(["s2"]);
+
+    // Real schema v2 (non-Porter unicode61) -> v3 auto-rebuild check
+    const dbPath = resolveSearchDbPath(root);
+    const sqlite = loadSqliteModule();
+    expect(sqlite).not.toBeNull();
+    fs.rmSync(dbPath, { force: true });
+    fs.rmSync(`${dbPath}-wal`, { force: true });
+    fs.rmSync(`${dbPath}-shm`, { force: true });
+    const v2 = new sqlite!.DatabaseSync(dbPath);
+    v2.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta(key, value) VALUES ('schema_version', '2');
+      CREATE TABLE sessions (
+        session_id TEXT PRIMARY KEY, session_dir TEXT NOT NULL, scope_key TEXT NOT NULL DEFAULT '',
+        cwd TEXT, name TEXT, committed_bytes INTEGER NOT NULL, file_mtime_ms REAL NOT NULL,
+        head_id TEXT, entry_count INTEGER NOT NULL, updated_at_ms REAL NOT NULL
+      );
+      CREATE TABLE entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+        parent_id TEXT, seq INTEGER NOT NULL, type TEXT NOT NULL, ts_ms REAL NOT NULL, cwd TEXT,
+        is_active INTEGER NOT NULL, byte_offset INTEGER NOT NULL, byte_len INTEGER NOT NULL,
+        UNIQUE(session_id, entry_id)
+      );
+      CREATE VIRTUAL TABLE entries_fts USING fts5(text, content='', contentless_delete=1, tokenize="unicode61 tokenchars '_'");
+    `);
+    v2.close();
+    expect(getSearchStatus(root).schema_version).toBe("2");
+    const rebuiltHit = searchSessions(root, { query: "graduated", includeCurrent: true });
+    expect(rebuiltHit.items.map((i) => i.session_id)).toEqual(["s1"]);
+    expect(getSearchStatus(root).schema_version).toBe("3");
+
+    // jsonl-fallback relaxed OR scoring must ignore stripped English stopwords
+    const fbRoot = makeTempDir("ol-fb-stop-");
+    const fbGood = path.join(fbRoot, "good");
+    fs.mkdirSync(fbGood, { recursive: true });
+    const tGood = new SessionTree(fbGood, "good");
+    tGood.append("session_meta", { cwd: "/work/a", sessionId: "good" });
+    tGood.append("user_message", { text: "alpha_needle beta_needle" });
+    const fbNoisy = path.join(fbRoot, "noisy");
+    fs.mkdirSync(fbNoisy, { recursive: true });
+    const tNoisy = new SessionTree(fbNoisy, "noisy");
+    tNoisy.append("session_meta", { cwd: "/work/a", sessionId: "noisy" });
+    tNoisy.append("user_message", { text: "what is the of in and for with to a alpha_needle" });
+    const fbRes = searchSessions(fbRoot, {
+      query: "what is the of in and for with to a alpha_needle beta_needle missing_gamma",
+      readOnly: true,
+      includeCurrent: true,
+    });
+    expect(fbRes.backend).toBe("jsonl-fallback");
+    expect(fbRes.relaxed).toBe(true);
+    expect(fbRes.items.map((i) => i.session_id)).toEqual(["good", "noisy"]);
   });
 });

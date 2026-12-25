@@ -42,6 +42,13 @@ describe("onlyloops search CLI", () => {
     expect(reindexJson.code).toBe("search_reindexed");
     expect(reindexJson.data.backend).toBe("sqlite-fts5");
 
+    const listed = runCli(["search", "list", "--sessions-dir", root, "--json"]);
+    expect(listed.status).toBe(0);
+    expect(listed.stderr).toBe("");
+    const listedJson = JSON.parse(listed.stdout.trim());
+    expect(listedJson.code).toBe("search_listed");
+    expect(listedJson.data.items.map((x: { session_id: string }) => x.session_id)).toEqual(["sess_a"]);
+
     const status = runCli(["search", "status", "--sessions-dir", root, "--json"]);
     expect(status.status).toBe(0);
     expect(status.stderr).toBe("");

@@ -14,7 +14,7 @@ import {
   type SqliteModule,
 } from "./fts-core.js";
 
-export const SEARCH_SCHEMA_VERSION = "2";
+export const SEARCH_SCHEMA_VERSION = "3";
 export const SEARCH_DB_FILENAME = "search.db";
 
 const INDEXED_ENTRY_TYPES = new Set([
@@ -287,7 +287,7 @@ function createSchema(db: SqliteDatabase): void {
     CREATE INDEX idx_entries_type_ts ON entries(type, ts_ms);
     CREATE INDEX idx_entries_cwd_ts ON entries(cwd, ts_ms);
     CREATE VIRTUAL TABLE entries_fts USING fts5(
-      text, content='', contentless_delete=1, tokenize="unicode61 tokenchars '_'"
+      text, content='', contentless_delete=1, tokenize="porter unicode61 tokenchars '_'"
     );
   `);
   db.prepare("INSERT INTO meta(key, value) VALUES (?, ?)").run("schema_version", SEARCH_SCHEMA_VERSION);

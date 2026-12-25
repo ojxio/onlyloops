@@ -28,10 +28,27 @@ const DAY_MS = 86_400_000;
 
 const HAN_CHAR_RE = /\p{Script=Han}/gu;
 const HAN_RUN_RE = /\p{Script=Han}+/gu;
-const MAX_OR_BRANCHES = 12;
+const MAX_OR_BRANCHES = 24;
 const MAX_QUERY_TOKENS = 64;
 const DURATION_RE = /^(\d+)([mhdw])$/i;
 const UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+
+// Standard English grammar/question stopwords dropped ONLY during zero-hit relaxed OR fallback.
+const RELAX_STOPWORDS = new Set([
+  "a", "an", "the", "and", "or", "but", "if", "then", "else", "when", "at", "by", "for",
+  "with", "about", "against", "between", "into", "through", "during", "before", "after",
+  "above", "below", "to", "from", "up", "down", "in", "out", "on", "off", "over", "under",
+  "again", "further", "once", "here", "there", "where", "why", "how", "all", "any", "both",
+  "each", "few", "more", "most", "other", "some", "such", "no", "nor", "not", "only", "own",
+  "same", "so", "than", "too", "very", "s", "t", "can", "will", "just", "don", "should",
+  "now", "i", "me", "my", "myself", "we", "our", "ours", "ourselves", "you", "your", "yours",
+  "yourself", "yourselves", "he", "him", "his", "himself", "she", "her", "hers", "herself",
+  "it", "its", "itself", "they", "them", "their", "theirs", "themselves", "what", "which",
+  "who", "whom", "this", "that", "these", "those", "am", "is", "are", "was", "were", "be",
+  "been", "being", "have", "has", "had", "having", "do", "does", "did", "doing", "would",
+  "could", "ought", "of", "as", "until", "while", "also", "tell", "know",
+  "give", "please",
+]);
 
 export interface SqliteStatement {
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
@@ -154,6 +171,7 @@ export function segmentCjk(text: string): string {
 export interface CompiledSearchQuery {
   ftsQuery: string;
   relaxedFtsQuery?: string;
+  relaxedTerms?: string[];
   hasExplicitOr: boolean;
   terms: string[];
   branches: string[][];
@@ -248,6 +266,7 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
   const termSet = new Set<string>();
   let totalTokens = 0;
   let singleBranchFtsTokens: string[] | undefined;
+  let singleBranchPlainTerms: string[] | undefined;
   for (const rawBranch of rawBranches) {
     if (ftsBranches.length >= MAX_OR_BRANCHES || totalTokens >= MAX_QUERY_TOKENS) break;
     const { ftsTokens, plainTerms } = tokenizeBranch(rawBranch);
@@ -258,15 +277,49 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
     totalTokens += boundedFts.length;
     ftsBranches.push(boundedFts.join(" "));
     branches.push(boundedPlain);
-    if (ftsBranches.length === 1) singleBranchFtsTokens = boundedFts;
+    if (ftsBranches.length === 1) {
+      singleBranchFtsTokens = boundedFts;
+      singleBranchPlainTerms = boundedPlain;
+    }
     for (const term of boundedPlain) termSet.add(term);
   }
   if (!ftsBranches.length) return null;
   const hasExplicitOr = hadExplicitOr || expandedGroup;
-  const canRelax = !hasExplicitOr && ftsBranches.length === 1 && singleBranchFtsTokens !== undefined && singleBranchFtsTokens.length >= 2 && singleBranchFtsTokens.length <= 6;
+  const canRelax = !hasExplicitOr && ftsBranches.length === 1 && singleBranchFtsTokens !== undefined && singleBranchFtsTokens.length >= 2;
+  let relaxedFtsQuery: string | undefined;
+  let relaxedTerms: string[] | undefined;
+  if (canRelax && singleBranchFtsTokens && singleBranchPlainTerms) {
+    const contentFts: string[] = [];
+    const contentPlain: string[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < singleBranchFtsTokens.length; i += 1) {
+      const plain = singleBranchPlainTerms[i]!;
+      const fts = singleBranchFtsTokens[i]!;
+      if (RELAX_STOPWORDS.has(plain) || seen.has(plain)) continue;
+      seen.add(plain);
+      contentFts.push(fts);
+      contentPlain.push(plain);
+    }
+    if (contentFts.length > 0) {
+      relaxedFtsQuery = contentFts.join(" OR ");
+      relaxedTerms = contentPlain;
+    } else {
+      const dedupFts: string[] = [];
+      const dedupPlain: string[] = [];
+      for (let i = 0; i < singleBranchFtsTokens.length; i += 1) {
+        const plain = singleBranchPlainTerms[i]!;
+        if (seen.has(plain)) continue;
+        seen.add(plain);
+        dedupFts.push(singleBranchFtsTokens[i]!);
+        dedupPlain.push(plain);
+      }
+      relaxedFtsQuery = dedupFts.join(" OR ");
+      relaxedTerms = dedupPlain;
+    }
+  }
   return {
     ftsQuery: ftsBranches.join(" OR "),
-    ...(canRelax ? { relaxedFtsQuery: singleBranchFtsTokens!.join(" OR ") } : {}),
+    ...(relaxedFtsQuery ? { relaxedFtsQuery, relaxedTerms } : {}),
     hasExplicitOr,
     terms: [...termSet],
     branches,
@@ -275,7 +328,7 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
 
 export function matchesCompiledQuery(text: string, query: CompiledSearchQuery, relaxed = false): boolean {
   const lower = text.toLowerCase();
-  if (relaxed) return query.terms.some((term) => lower.includes(term));
+  if (relaxed) return (query.relaxedTerms ?? query.terms).some((term) => lower.includes(term));
   return query.branches.some((branch) => branch.every((term) => lower.includes(term)));
 }
 
