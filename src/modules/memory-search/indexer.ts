@@ -14,7 +14,7 @@ import {
   type SqliteModule,
 } from "./fts-core.js";
 
-export const SEARCH_SCHEMA_VERSION = "3";
+export const SEARCH_SCHEMA_VERSION = "4";
 export const SEARCH_DB_FILENAME = "search.db";
 
 const INDEXED_ENTRY_TYPES = new Set([

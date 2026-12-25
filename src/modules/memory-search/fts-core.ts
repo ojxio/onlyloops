@@ -26,8 +26,8 @@ const MULTI_HIT_FACTOR = 0.12;
 const MULTI_HIT_CAP = 16;
 const DAY_MS = 86_400_000;
 
-const HAN_CHAR_RE = /\p{Script=Han}/gu;
 const HAN_RUN_RE = /\p{Script=Han}+/gu;
+const HAN_FULL_RE = /^\p{Script=Han}+$/u;
 const MAX_OR_BRANCHES = 24;
 const MAX_QUERY_TOKENS = 64;
 const DURATION_RE = /^(\d+)([mhdw])$/i;
@@ -49,6 +49,48 @@ const RELAX_STOPWORDS = new Set([
   "could", "ought", "of", "as", "until", "while", "also", "tell", "know",
   "give", "please",
 ]);
+
+// Common Chinese function/question words (ASCII \uXXXX escapes keep src/ free of literal CJK copy).
+// Matched only against whole Intl.Segmenter tokens on Han runs of length >= 4.
+const ZH_STOPWORDS = new Set([
+  "\u7684", "\u4e86", "\u5728", "\u662f", "\u6211", "\u4f60", // de, le, zai, shi, wo, ni
+  "\u4ed6", "\u5979", "\u5b83", "\u6211\u4eec", "\u4f60\u4eec", "\u4ed6\u4eec", // ta(m/f/it), women, nimen, tamen
+  "\u8fd9", "\u90a3", "\u8fd9\u4e2a", "\u90a3\u4e2a", "\u8fd9\u4e9b", "\u90a3\u4e9b", // zhe, na, zhege, nage, zhexie, naxie
+  "\u6709", "\u548c", "\u4e0e", "\u53ca", "\u5c31", "\u90fd", // you, he, yu, ji, jiu, dou
+  "\u4e5f", "\u5f88", "\u8fd8", "\u8981", "\u4f1a", "\u80fd", // ye, hen, hai, yao, hui, neng
+  "\u53ef\u4ee5", "\u628a", "\u88ab", "\u7ed9", "\u5bf9", "\u4ece", // keyi, ba, bei, gei, dui, cong
+  "\u5230", "\u4e3a", "\u4ee5", "\u4e8e", "\u800c", "\u4f46", // dao, wei, yi, yu, er, dan
+  "\u4f46\u662f", "\u5982\u679c", "\u56e0\u4e3a", "\u6240\u4ee5", "\u867d\u7136", "\u6216\u8005", // danshi, ruguo, yinwei, suoyi, suiran, huozhe
+  "\u8fd8\u662f", "\u5417", "\u5462", "\u5427", "\u554a", "\u5440", // haishi, ma, ne, ba, a, ya
+  "\u54e6", "\u561b", "\u5566", "\u54c8", "\u4e48", "\u600e\u4e48", // o, ma, la, ha, me, zenme
+  "\u4ec0\u4e48", "\u54ea\u91cc", "\u54ea\u513f", "\u54ea\u4e2a", "\u54ea\u4e9b", "\u591a\u5c11", // shenme, nali, nar, nage, naxie, duoshao
+  "\u51e0", "\u5982\u4f55", "\u4e3a\u4ec0\u4e48", "\u662f\u5426", "\u600e\u6837", "\u600e\u4e48\u6837", // ji, ruhe, weishenme, shifou, zenyang, zenmeyang
+  "\u4e00\u4e0b", "\u4e00\u4e2a", "\u4e00\u4e9b", "\u4e00\u79cd", "\u4e4b", "\u91cc", // yixia, yige, yixie, yizhong, zhi, li
+  "\u4e2a", "\u79cd", "\u6b21", "\u7740", "\u8fc7", // ge, zhong, ci, zhe, guo
+  "\u5f97", "\u5730", "\u53bb", "\u6765", "\u8bf7\u95ee", "\u544a\u8bc9", // de, di, qu, lai, qingwen, gaosu
+  "\u77e5\u9053", // zhidao
+]);
+
+// Glued function-word pairs occasionally emitted by ICU zh-CN segmentation.
+const ZH_GLUED_STOPS = new Map<string, [string, string]>([
+  ["\u7684\u662f", ["\u7684", "\u662f"]], // de-shi
+  ["\u4e0a\u7684", ["\u4e0a", "\u7684"]], // shang-de
+  ["\u4e2d\u7684", ["\u4e2d", "\u7684"]], // zhong-de
+  ["\u91cc\u7684", ["\u91cc", "\u7684"]], // li-de
+  ["\u4e0b\u7684", ["\u4e0b", "\u7684"]], // xia-de
+  ["\u524d\u7684", ["\u524d", "\u7684"]], // qian-de
+  ["\u540e\u7684", ["\u540e", "\u7684"]], // hou-de
+  ["\u4e5f\u662f", ["\u4e5f", "\u662f"]], // ye-shi
+  ["\u5c31\u662f", ["\u5c31", "\u662f"]], // jiu-shi
+  ["\u90fd\u662f", ["\u90fd", "\u662f"]], // dou-shi
+]);
+
+let cachedZhSegmenter: Intl.Segmenter | null | undefined;
+function getZhSegmenter(): Intl.Segmenter | null {
+  if (cachedZhSegmenter !== undefined) return cachedZhSegmenter;
+  cachedZhSegmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh-CN", { granularity: "word" }) : null;
+  return cachedZhSegmenter;
+}
 
 export interface SqliteStatement {
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
@@ -164,12 +206,32 @@ export function truncateHeadTailUtf8(
   };
 }
 
-export function segmentCjk(text: string): string {
-  return text.replace(HAN_CHAR_RE, " $& ");
+function hanBigrams(run: string): string[] {
+  const chars = Array.from(run);
+  if (chars.length <= 1) return chars;
+  const grams: string[] = [];
+  for (let i = 0; i < chars.length - 1; i += 1) grams.push(chars[i]! + chars[i + 1]!);
+  return grams;
 }
+
+/** Index-side Han tokenization: overlapping 2-grams plus trailing character for 100% single-char prefix recall. */
+export function segmentCjk(text: string): string {
+  return text.replace(HAN_RUN_RE, (run) => {
+    const chars = Array.from(run);
+    if (chars.length === 1) return ` ${chars[0]!} `;
+    const tokens = hanBigrams(run);
+    tokens.push(chars[chars.length - 1]!);
+    return ` ${tokens.join(" ")} `;
+  });
+}
+
+export type QueryTier = "strict" | "and" | "relaxed";
 
 export interface CompiledSearchQuery {
   ftsQuery: string;
+  andFtsQuery?: string;
+  andTerms?: string[];
+  andBranches?: string[][];
   relaxedFtsQuery?: string;
   relaxedTerms?: string[];
   hasExplicitOr: boolean;
@@ -211,7 +273,65 @@ function expandSingleLevelGroup(branch: string, limit: number): { expanded: stri
   return { expanded: alternatives.map((alt) => `${before} ${alt} ${after}`.trim()), hadGroup: true };
 }
 
-function tokenizeBranch(rawBranch: string): { ftsTokens: string[]; plainTerms: string[] } {
+function hanToBigramFts(piece: string): string {
+  const chars = Array.from(piece);
+  if (chars.length === 1) return `"${chars[0]!}"*`;
+  return `"${hanBigrams(piece).join(" ")}"`;
+}
+
+function segmentHanForQuery(piece: string): { andWords: string[]; orWords: string[]; hadLongSingleRun: boolean } {
+  if (Array.from(piece).length <= 3) return { andWords: [piece], orWords: [piece], hadLongSingleRun: false };
+  const segmenter = getZhSegmenter();
+  if (!segmenter) return { andWords: [piece], orWords: hanBigrams(piece), hadLongSingleRun: false };
+
+  const rawWords: string[] = [];
+  for (const seg of segmenter.segment(piece)) {
+    if (!seg.isWordLike || !HAN_FULL_RE.test(seg.segment)) continue;
+    const split = ZH_GLUED_STOPS.get(seg.segment);
+    if (split) rawWords.push(split[0], split[1]);
+    else rawWords.push(seg.segment);
+  }
+
+  const andWords: string[] = [];
+  const orWords: string[] = [];
+  let singleRun: string[] = [];
+  let hadLongSingleRun = false;
+  const flushSingles = () => {
+    if (singleRun.length === 2) {
+      const merged = singleRun[0]! + singleRun[1]!;
+      andWords.push(merged);
+      orWords.push(merged);
+    } else if (singleRun.length >= 3) {
+      hadLongSingleRun = true;
+      for (let i = 0; i < singleRun.length - 1; i += 1) orWords.push(singleRun[i]! + singleRun[i + 1]!);
+    }
+    singleRun = [];
+  };
+  for (const word of rawWords) {
+    if (ZH_STOPWORDS.has(word)) {
+      flushSingles();
+      continue;
+    }
+    if (Array.from(word).length === 1) singleRun.push(word);
+    else {
+      flushSingles();
+      andWords.push(word);
+      orWords.push(word);
+    }
+  }
+  flushSingles();
+  if (!orWords.length) return { andWords: [piece], orWords: hanBigrams(piece), hadLongSingleRun: false };
+  return { andWords, orWords, hadLongSingleRun };
+}
+
+interface BranchPiece {
+  isHan: boolean;
+  fts: string;
+  plain: string;
+  rawHan?: string;
+}
+
+function tokenizeBranch(rawBranch: string): { ftsTokens: string[]; plainTerms: string[]; pieces: BranchPiece[] } {
   const cleaned = rawBranch
     .replace(/\\b/g, " ")
     .replace(/\.\{\d+(?:,\d*)?\}/g, " ")
@@ -220,30 +340,54 @@ function tokenizeBranch(rawBranch: string): { ftsTokens: string[]; plainTerms: s
     .replace(/[^\p{L}\p{N}_-]+/gu, " ");
   const ftsTokens: string[] = [];
   const plainTerms: string[] = [];
+  const pieces: BranchPiece[] = [];
   for (const part of cleaned.split(/\s+/)) {
     const token = part.replace(/^[-]+|[-]+$/g, "");
     if (!token) continue;
-    const pieces = token.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? [];
-    for (const rawPiece of pieces) {
+    const chunks = token.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? [];
+    for (const rawPiece of chunks) {
       const piece = rawPiece.replace(/^[-]+|[-]+$/g, "");
       if (!piece) continue;
       if (HAN_RUN_RE.test(piece)) {
         HAN_RUN_RE.lastIndex = 0;
-        ftsTokens.push(`"${Array.from(piece).join(" ")}"`);
-        plainTerms.push(piece.toLowerCase());
+        const fts = hanToBigramFts(piece);
+        const plain = piece.toLowerCase();
+        ftsTokens.push(fts);
+        plainTerms.push(plain);
+        pieces.push({ isHan: true, fts, plain, rawHan: piece });
       } else if (piece.includes("-")) {
         const sub = piece.split(/-+/).filter(Boolean).join(" ");
         if (sub) {
-          ftsTokens.push(`"${sub}"`);
-          plainTerms.push(piece.toLowerCase());
+          const fts = `"${sub}"`;
+          const plain = piece.toLowerCase();
+          ftsTokens.push(fts);
+          plainTerms.push(plain);
+          pieces.push({ isHan: false, fts, plain });
         }
       } else {
-        ftsTokens.push(`"${piece}"`);
-        plainTerms.push(piece.toLowerCase());
+        const fts = `"${piece}"`;
+        const plain = piece.toLowerCase();
+        ftsTokens.push(fts);
+        plainTerms.push(plain);
+        pieces.push({ isHan: false, fts, plain });
       }
     }
   }
-  return { ftsTokens, plainTerms };
+  return { ftsTokens, plainTerms, pieces };
+}
+
+function dedupTokens(ftsList: string[], plainList: string[], limit = MAX_QUERY_TOKENS): { fts: string[]; plain: string[] } {
+  const fts: string[] = [];
+  const plain: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < ftsList.length && fts.length < limit; i += 1) {
+    const p = plainList[i]!;
+    if (seen.has(p)) continue;
+    seen.add(p);
+    fts.push(ftsList[i]!);
+    plain.push(p);
+  }
+  return { fts, plain };
 }
 
 export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
@@ -265,11 +409,12 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
   const branches: string[][] = [];
   const termSet = new Set<string>();
   let totalTokens = 0;
+  let singleBranchPieces: BranchPiece[] | undefined;
   let singleBranchFtsTokens: string[] | undefined;
   let singleBranchPlainTerms: string[] | undefined;
   for (const rawBranch of rawBranches) {
     if (ftsBranches.length >= MAX_OR_BRANCHES || totalTokens >= MAX_QUERY_TOKENS) break;
-    const { ftsTokens, plainTerms } = tokenizeBranch(rawBranch);
+    const { ftsTokens, plainTerms, pieces } = tokenizeBranch(rawBranch);
     if (!ftsTokens.length) continue;
     const remaining = MAX_QUERY_TOKENS - totalTokens;
     const boundedFts = ftsTokens.slice(0, remaining);
@@ -280,45 +425,77 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
     if (ftsBranches.length === 1) {
       singleBranchFtsTokens = boundedFts;
       singleBranchPlainTerms = boundedPlain;
+      singleBranchPieces = pieces.slice(0, remaining);
     }
     for (const term of boundedPlain) termSet.add(term);
   }
   if (!ftsBranches.length) return null;
+  const ftsQuery = ftsBranches.join(" OR ");
   const hasExplicitOr = hadExplicitOr || expandedGroup;
-  const canRelax = !hasExplicitOr && ftsBranches.length === 1 && singleBranchFtsTokens !== undefined && singleBranchFtsTokens.length >= 2;
+  let andFtsQuery: string | undefined;
+  let andTerms: string[] | undefined;
+  let andBranches: string[][] | undefined;
   let relaxedFtsQuery: string | undefined;
   let relaxedTerms: string[] | undefined;
-  if (canRelax && singleBranchFtsTokens && singleBranchPlainTerms) {
-    const contentFts: string[] = [];
-    const contentPlain: string[] = [];
-    const seen = new Set<string>();
-    for (let i = 0; i < singleBranchFtsTokens.length; i += 1) {
-      const plain = singleBranchPlainTerms[i]!;
-      const fts = singleBranchFtsTokens[i]!;
-      if (RELAX_STOPWORDS.has(plain) || seen.has(plain)) continue;
-      seen.add(plain);
-      contentFts.push(fts);
-      contentPlain.push(plain);
-    }
-    if (contentFts.length > 0) {
-      relaxedFtsQuery = contentFts.join(" OR ");
-      relaxedTerms = contentPlain;
-    } else {
-      const dedupFts: string[] = [];
-      const dedupPlain: string[] = [];
-      for (let i = 0; i < singleBranchFtsTokens.length; i += 1) {
-        const plain = singleBranchPlainTerms[i]!;
-        if (seen.has(plain)) continue;
-        seen.add(plain);
-        dedupFts.push(singleBranchFtsTokens[i]!);
-        dedupPlain.push(plain);
+
+  if (!hasExplicitOr && ftsBranches.length === 1 && singleBranchPieces && singleBranchFtsTokens && singleBranchPlainTerms) {
+    const t2RawFts: string[] = [];
+    const t2RawPlain: string[] = [];
+    const t3ContentFts: string[] = [];
+    const t3ContentPlain: string[] = [];
+    let hasLongHan = false;
+    let hasIncompleteHanRun = false;
+
+    for (const piece of singleBranchPieces) {
+      if (piece.isHan && piece.rawHan) {
+        const isLong = Array.from(piece.rawHan).length >= 4;
+        if (isLong) hasLongHan = true;
+        const seg = segmentHanForQuery(piece.rawHan);
+        // If ICU fragmented >=3 consecutive chars in this run (e.g. a domain noun or entity name),
+        // omit Tier 2 so we never silently drop those chars and match on the remaining words alone.
+        if (seg.hadLongSingleRun) hasIncompleteHanRun = true;
+        for (const w of seg.andWords) {
+          t2RawFts.push(hanToBigramFts(w));
+          t2RawPlain.push(w.toLowerCase());
+        }
+        for (const w of seg.orWords) {
+          t3ContentFts.push(hanToBigramFts(w));
+          t3ContentPlain.push(w.toLowerCase());
+        }
+      } else {
+        t2RawFts.push(piece.fts);
+        t2RawPlain.push(piece.plain);
+        if (!RELAX_STOPWORDS.has(piece.plain)) {
+          t3ContentFts.push(piece.fts);
+          t3ContentPlain.push(piece.plain);
+        }
       }
-      relaxedFtsQuery = dedupFts.join(" OR ");
-      relaxedTerms = dedupPlain;
+    }
+
+    if (hasLongHan && !hasIncompleteHanRun && t2RawFts.length) {
+      const dedupedT2 = dedupTokens(t2RawFts, t2RawPlain);
+      const q2 = dedupedT2.fts.join(" ");
+      if (q2 && q2 !== ftsQuery) {
+        andFtsQuery = q2;
+        andTerms = dedupedT2.plain;
+        andBranches = [dedupedT2.plain];
+      }
+    }
+
+    if (singleBranchFtsTokens.length >= 2 || hasLongHan) {
+      const dedupedT3 = t3ContentFts.length
+        ? dedupTokens(t3ContentFts, t3ContentPlain)
+        : dedupTokens(singleBranchFtsTokens, singleBranchPlainTerms);
+      const q3 = dedupedT3.fts.join(" OR ");
+      if (q3 && q3 !== ftsQuery && q3 !== andFtsQuery) {
+        relaxedFtsQuery = q3;
+        relaxedTerms = dedupedT3.plain;
+      }
     }
   }
   return {
-    ftsQuery: ftsBranches.join(" OR "),
+    ftsQuery,
+    ...(andFtsQuery ? { andFtsQuery, andTerms, andBranches } : {}),
     ...(relaxedFtsQuery ? { relaxedFtsQuery, relaxedTerms } : {}),
     hasExplicitOr,
     terms: [...termSet],
@@ -326,10 +503,12 @@ export function buildSearchQuery(rawQuery: string): CompiledSearchQuery | null {
   };
 }
 
-export function matchesCompiledQuery(text: string, query: CompiledSearchQuery, relaxed = false): boolean {
+export function matchesCompiledQuery(text: string, query: CompiledSearchQuery, relaxedOrTier: boolean | QueryTier = false): boolean {
   const lower = text.toLowerCase();
-  if (relaxed) return (query.relaxedTerms ?? query.terms).some((term) => lower.includes(term));
-  return query.branches.some((branch) => branch.every((term) => lower.includes(term)));
+  const tier: QueryTier = typeof relaxedOrTier === "string" ? relaxedOrTier : relaxedOrTier ? "relaxed" : "strict";
+  if (tier === "relaxed") return (query.relaxedTerms ?? query.terms).some((term) => lower.includes(term));
+  const activeBranches = tier === "and" ? (query.andBranches ?? query.branches) : query.branches;
+  return activeBranches.some((branch) => branch.every((term) => lower.includes(term)));
 }
 
 export function buildSnippet(text: string, terms: string[], maxChars = DEFAULT_SNIPPET_MAX_CHARS): string {

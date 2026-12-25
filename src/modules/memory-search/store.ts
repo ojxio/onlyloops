@@ -17,6 +17,7 @@ import {
   truncateHeadTailUtf8,
   type AggregatableCandidate,
   type CompiledSearchQuery,
+  type QueryTier,
   type SqliteDatabase,
 } from "./fts-core.js";
 import {
@@ -218,8 +219,14 @@ function toResultItems(candidates: CandidateRow[], limit: number, flat: boolean,
   };
 }
 
+function activeTermsForTier(compiled: CompiledSearchQuery, tier: QueryTier): string[] {
+  if (tier === "relaxed") return compiled.relaxedTerms ?? compiled.terms;
+  if (tier === "and") return compiled.andTerms ?? compiled.terms;
+  return compiled.terms;
+}
+
 function scanJsonlCandidates(
-  root: string, options: SearchOptions, compiled: CompiledSearchQuery, relaxed: boolean,
+  root: string, options: SearchOptions, compiled: CompiledSearchQuery, tier: QueryTier,
   effectiveScope: string | undefined, excludeSessionId: string | undefined,
   filterCwdKey: string | undefined, boostCwdKey: string | undefined,
   sinceMs: number | undefined, directoryKey: (v: string) => string, nowMs: number,
@@ -253,9 +260,9 @@ function scanJsonlCandidates(
       const tsMs = Number.isFinite(parsedTs) ? parsedTs : state.fileMtimeMs;
       if (sinceMs !== undefined && tsMs < sinceMs) return;
       const text = extractEntryText(entry, true);
-      if (!text || !matchesCompiledQuery(text, compiled, relaxed)) return;
+      if (!text || !matchesCompiledQuery(text, compiled, tier)) return;
       const lower = text.toLowerCase();
-      const scoreTerms = relaxed ? (compiled.relaxedTerms ?? compiled.terms) : compiled.terms;
+      const scoreTerms = activeTermsForTier(compiled, tier);
       let matchedTerms = 0;
       for (const term of scoreTerms) if (lower.includes(term)) matchedTerms += 1;
       candidates.push({
@@ -348,22 +355,28 @@ export function searchSessions(sessionsRoot: string, options: SearchOptions): Se
     return { sessions_dir: root, query: options.query, fts_query: compiled?.ftsQuery ?? "", backend, relaxed: false, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: 0, items: [] };
   }
   let ftsQueryUsed = compiled.ftsQuery;
+  let tier: QueryTier = "strict";
   let relaxed = false;
   if (backend !== "jsonl-fallback" && sqlite) {
     let db: SqliteDatabase | undefined;
     try {
       db = openSqliteDb(sqlite, dbPath, true);
       let candidates = querySqlitePool(db, compiled.ftsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
+      if (!candidates.length && compiled.andFtsQuery) {
+        candidates = querySqlitePool(db, compiled.andFtsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
+        if (candidates.length) { tier = "and"; ftsQueryUsed = compiled.andFtsQuery; }
+      }
       if (!candidates.length && compiled.relaxedFtsQuery) {
         candidates = querySqlitePool(db, compiled.relaxedFtsQuery, options, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, limit, nowMs);
-        if (candidates.length) { relaxed = true; ftsQueryUsed = compiled.relaxedFtsQuery; }
+        if (candidates.length) { tier = "relaxed"; relaxed = true; ftsQueryUsed = compiled.relaxedFtsQuery; }
       }
       db.close(); db = undefined;
+      const snippetTerms = activeTermsForTier(compiled, tier);
       const { totalSessions, items } = toResultItems(candidates, limit, Boolean(options.flat), (row) => {
         const state = inspectSessionDiskState(root, row.session_id);
         if (!state) return "";
         const entry = readEntryAt(state.filePath, row.byte_offset, row.byte_len, state.committedBytes);
-        return entry ? buildSnippet(extractEntryText(entry, false), relaxed ? (compiled.relaxedTerms ?? compiled.terms) : compiled.terms, DEFAULT_SNIPPET_MAX_CHARS) : "";
+        return entry ? buildSnippet(extractEntryText(entry, false), snippetTerms, DEFAULT_SNIPPET_MAX_CHARS) : "";
       });
       return { sessions_dir: root, query: options.query, fts_query: ftsQueryUsed, backend, relaxed, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: totalSessions, items };
     } catch {
@@ -371,12 +384,17 @@ export function searchSessions(sessionsRoot: string, options: SearchOptions): Se
       backend = "jsonl-fallback";
     }
   }
-  let candidates = scanJsonlCandidates(root, options, compiled, false, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, nowMs);
-  if (!candidates.length && compiled.relaxedFtsQuery) {
-    candidates = scanJsonlCandidates(root, options, compiled, true, effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, nowMs);
-    if (candidates.length) { relaxed = true; ftsQueryUsed = compiled.relaxedFtsQuery; }
+  let candidates = scanJsonlCandidates(root, options, compiled, "strict", effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, nowMs);
+  if (!candidates.length && compiled.andFtsQuery) {
+    candidates = scanJsonlCandidates(root, options, compiled, "and", effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, nowMs);
+    if (candidates.length) { tier = "and"; ftsQueryUsed = compiled.andFtsQuery; }
   }
-  const { totalSessions, items } = toResultItems(candidates, limit, Boolean(options.flat), (row) => buildSnippet(row.fallbackText ?? "", relaxed ? (compiled.relaxedTerms ?? compiled.terms) : compiled.terms, DEFAULT_SNIPPET_MAX_CHARS));
+  if (!candidates.length && compiled.relaxedFtsQuery) {
+    candidates = scanJsonlCandidates(root, options, compiled, "relaxed", effectiveScope, excludeSessionId, filterCwdKey, boostCwdKey, sinceMs, directoryKey, nowMs);
+    if (candidates.length) { tier = "relaxed"; relaxed = true; ftsQueryUsed = compiled.relaxedFtsQuery; }
+  }
+  const snippetTerms = activeTermsForTier(compiled, tier);
+  const { totalSessions, items } = toResultItems(candidates, limit, Boolean(options.flat), (row) => buildSnippet(row.fallbackText ?? "", snippetTerms, DEFAULT_SNIPPET_MAX_CHARS));
   return { sessions_dir: root, query: options.query, fts_query: ftsQueryUsed, backend: "jsonl-fallback", relaxed, query_ms: Number((performance.now() - started).toFixed(2)), sync: syncInfo, total_sessions: totalSessions, items };
 }
 

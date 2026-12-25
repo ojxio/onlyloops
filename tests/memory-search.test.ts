@@ -49,12 +49,48 @@ function createSession(root: string, id: string, cwd: string, opts: { name?: str
 }
 
 describe("memory-search fts-core helpers", () => {
-  it("segments Han characters while keeping code identifiers intact", () => {
-    expect(segmentCjk("历史记忆 ol-trace-v1 foo_bar")).toBe(" 历  史  记  忆  ol-trace-v1 foo_bar");
+  it("segments Han runs into overlapping bigrams plus trailing char while keeping code identifiers intact", () => {
+    expect(segmentCjk("历史记忆 ol-trace-v1 foo_bar")).toBe(" 历史 史记 记忆 忆  ol-trace-v1 foo_bar");
+    expect(segmentCjk("锁")).toBe(" 锁 ");
+    expect(segmentCjk("飞书bot")).toBe(" 飞书 书 bot");
   });
 
-  it("compiles OR branches, regex cleanup, single-level groups, CJK phrases, and relaxed fallback", () => {
-    expect(buildSearchQuery("记忆")?.ftsQuery).toBe('"记 忆"');
+  it("compiles OR branches, regex cleanup, single-level groups, CJK 3-tier queries, and relaxed fallback", () => {
+    expect(buildSearchQuery("记忆")?.ftsQuery).toBe('"记忆"');
+    expect(buildSearchQuery("记忆")?.andFtsQuery).toBeUndefined();
+    expect(buildSearchQuery("记忆")?.relaxedFtsQuery).toBeUndefined();
+    expect(buildSearchQuery("锁")?.ftsQuery).toBe('"锁"*');
+    expect(buildSearchQuery("数据库")?.ftsQuery).toBe('"数据 据库"');
+    expect(buildSearchQuery("数据库")?.andFtsQuery).toBeUndefined();
+    expect(buildSearchQuery("数据库")?.relaxedFtsQuery).toBeUndefined();
+
+    const cjkAnd = buildSearchQuery("飞书卡片怎么锁定");
+    expect(cjkAnd?.ftsQuery).toBe('"飞书 书卡 卡片 片怎 怎么 么锁 锁定"');
+    expect(cjkAnd?.andFtsQuery).toBe('"飞书" "卡片" "锁定"');
+    expect(cjkAnd?.relaxedFtsQuery).toBe('"飞书" OR "卡片" OR "锁定"');
+
+    const cjkLongSingles = buildSearchQuery("飞书云盘后端");
+    expect(cjkLongSingles?.andFtsQuery).toBeUndefined();
+    expect(cjkLongSingles?.relaxedFtsQuery).toBe('"飞书" OR "书云" OR "云盘" OR "盘后" OR "后端"');
+
+    const cjkGluedStop = buildSearchQuery("数据库里存的是中文消息");
+    expect(cjkGluedStop?.andFtsQuery).toBe('"数据" "中文" "消息"');
+    expect(cjkGluedStop?.relaxedFtsQuery).toBe('"数据" OR "中文" OR "消息"');
+
+    const mixedAnd = buildSearchQuery("OnlyLoops 怎么压缩系统提示词");
+    expect(mixedAnd?.andFtsQuery).toBe('"OnlyLoops" "压缩" "系统" "提示"');
+    expect(mixedAnd?.relaxedFtsQuery).toBe('"OnlyLoops" OR "压缩" OR "系统" OR "提示"');
+
+    const partialEntity = buildSearchQuery("加格达奇宾馆有哪些");
+    expect(partialEntity?.andFtsQuery).toBeUndefined();
+    expect(partialEntity?.relaxedFtsQuery).toBe('"加格" OR "格达" OR "达奇" OR "宾馆"');
+
+    const mixedLongSingles = buildSearchQuery("OnlyLoops 飞书云盘后端");
+    expect(mixedLongSingles?.andFtsQuery).toBeUndefined();
+    expect(mixedLongSingles?.relaxedFtsQuery).toBe('"OnlyLoops" OR "飞书" OR "书云" OR "云盘" OR "盘后" OR "后端"');
+
+    expect(buildSearchQuery("飞书卡片怎么锁定|无关词")?.andFtsQuery).toBeUndefined();
+    expect(buildSearchQuery("飞书卡片怎么锁定|无关词")?.relaxedFtsQuery).toBeUndefined();
     expect(buildSearchQuery("ol-trace-v1")?.ftsQuery).toBe('"ol trace v1"');
     expect(buildSearchQuery("--contract")?.ftsQuery).toBe('"contract"');
 
@@ -67,7 +103,7 @@ describe("memory-search fts-core helpers", () => {
     expect(buildSearchQuery("magpie|liberty OR quota")?.relaxedFtsQuery).toBeUndefined();
     expect(buildSearchQuery("foo.*(bar|baz)")?.ftsQuery).toBe('"foo" "bar" OR "foo" "baz"');
     expect(buildSearchQuery("^\\bsrc/cli.ts:10!$|a.{1,4}b")?.ftsQuery).toBe('"src" "cli" "ts" "10" OR "a" "b"');
-    expect(buildSearchQuery("CLI工具")?.ftsQuery).toBe('"CLI" "工 具"');
+    expect(buildSearchQuery("CLI工具")?.ftsQuery).toBe('"CLI" "工具"');
     expect(buildSearchQuery("not found")?.ftsQuery).toBe('"not" "found"');
     expect(buildSearchQuery('""" ... !!!')).toBeNull();
 
@@ -430,7 +466,7 @@ describe("memory-search indexing and retrieval", () => {
     expect(getSearchStatus(root).schema_version).toBe("2");
     const rebuiltHit = searchSessions(root, { query: "graduated", includeCurrent: true });
     expect(rebuiltHit.items.map((i) => i.session_id)).toEqual(["s1"]);
-    expect(getSearchStatus(root).schema_version).toBe("3");
+    expect(getSearchStatus(root).schema_version).toBe("4");
 
     // jsonl-fallback relaxed OR scoring must ignore stripped English stopwords
     const fbRoot = makeTempDir("ol-fb-stop-");
@@ -452,5 +488,125 @@ describe("memory-search indexing and retrieval", () => {
     expect(fbRes.backend).toBe("jsonl-fallback");
     expect(fbRes.relaxed).toBe(true);
     expect(fbRes.items.map((i) => i.session_id)).toEqual(["good", "noisy"]);
+  });
+
+  it("supports v4 bigram+tail Chinese retrieval, single-char prefix, mixed queries, v3->v4 rebuild, and jsonl-fallback parity", () => {
+    const root = makeTempDir("ol-search-cjk-v4-");
+    const sCard = createSession(root, "card", "/work/ol");
+    sCard.append("user_message", { text: "飞书的卡片需要在首次点击时原子锁定，支持解锁和解锁了状态检查。" });
+    const sPlan = createSession(root, "plan", "/work/ol");
+    sPlan.append("user_message", { text: "请设计历史记忆搜索方案，上次我们讨论记忆的持久化方案。" });
+    const sDb = createSession(root, "db", "/work/ol");
+    sDb.append("user_message", { text: "数据库系统里保存着中文消息和英文索引。" });
+    const sDbSplit = createSession(root, "db_split", "/work/ol");
+    sDbSplit.append("user_message", { text: "数据分析与入库是两个独立步骤。" });
+    const sDrive = createSession(root, "drive", "/work/ol");
+    sDrive.append("user_message", { text: "飞书云盘的后端实现已经拆出离线模块。" });
+    const sNoise = createSession(root, "noise", "/work/ol");
+    sNoise.append("user_message", { text: "OnlyLoops 只是普通配置项，不涉及任何提示词压缩。" });
+    const sPrompt = createSession(root, "prompt", "/work/ol");
+    sPrompt.append("user_message", { text: `${"无关前缀内容。".repeat(45)}OnlyLoops 应该把系统提示词压缩到 120 字符以内。` });
+
+    // 1. Tier 2 AND on natural Chinese queries (relaxed stays false)
+    const cardHit = searchSessions(root, { query: "飞书卡片怎么锁定", includeCurrent: true });
+    expect(cardHit.backend).toBe("sqlite-fts5");
+    expect(cardHit.relaxed).toBe(false);
+    expect(cardHit.fts_query).toBe('"飞书" "卡片" "锁定"');
+    expect(cardHit.items.map((i) => i.session_id)).toEqual(["card"]);
+
+    const designHit = searchSessions(root, { query: "设计方案", includeCurrent: true });
+    expect(designHit.relaxed).toBe(false);
+    expect(designHit.items.map((i) => i.session_id)).toEqual(["plan"]);
+
+    const memHit = searchSessions(root, { query: "上次讨论的记忆方案", includeCurrent: true });
+    expect(memHit.relaxed).toBe(false);
+    expect(memHit.items.map((i) => i.session_id)).toEqual(["plan"]);
+
+    const gluedHit = searchSessions(root, { query: "数据库里存的是中文消息", includeCurrent: true });
+    expect(gluedHit.relaxed).toBe(false);
+    expect(gluedHit.items.map((i) => i.session_id)).toEqual(["db"]);
+
+    // 2. 3-char atomic exact adjacency: matches contiguous term only
+    const dbExact = searchSessions(root, { query: "数据库", includeCurrent: true });
+    expect(dbExact.relaxed).toBe(false);
+    expect(dbExact.items.map((i) => i.session_id)).toEqual(["db"]);
+
+    // 3. Single-char prefix recall on bigram+tail index
+    const singleChar = searchSessions(root, { query: "锁", includeCurrent: true });
+    expect(singleChar.relaxed).toBe(false);
+    expect(singleChar.items.map((i) => i.session_id)).toEqual(["card"]);
+
+    // 4. >=3 consecutive single-char ICU split falls cleanly to Tier 3 overlapping bigram OR
+    const driveHit = searchSessions(root, { query: "飞书云盘后端", includeCurrent: true });
+    expect(driveHit.relaxed).toBe(true);
+    expect(driveHit.items[0]?.session_id).toBe("drive");
+
+    // 5. Mixed EN+CN query keeps identifier and centers snippet past 200 chars
+    const mixedHit = searchSessions(root, { query: "OnlyLoops 怎么压缩系统提示词", includeCurrent: true });
+    expect(mixedHit.relaxed).toBe(false);
+    expect(mixedHit.items.map((i) => i.session_id)).toEqual(["prompt"]);
+    expect(mixedHit.items[0]?.top_match.snippet).toContain("提示词压缩");
+
+    // 6. Mixed query with >=3-char fragmented Han run must not match unrelated English-only doc via Tier 2
+    const mixedDrive = searchSessions(root, { query: "OnlyLoops 飞书云盘后端", includeCurrent: true });
+    expect(mixedDrive.relaxed).toBe(true);
+    expect(mixedDrive.items[0]?.session_id).toBe("drive");
+
+    // 7. jsonl-fallback parity for Tier 2, Tier 3, single-char, and snippet centering
+    const fbRoot = makeTempDir("ol-search-cjk-fb-");
+    const fbCard = createSession(fbRoot, "card", "/work/ol");
+    fbCard.append("user_message", { text: "飞书的卡片需要在首次点击时原子锁定，支持解锁和解锁了。" });
+    const fbDrive = createSession(fbRoot, "drive", "/work/ol");
+    fbDrive.append("user_message", { text: "飞书云盘的后端实现已经拆出离线模块。" });
+    const fbPrompt = createSession(fbRoot, "prompt", "/work/ol");
+    fbPrompt.append("user_message", { text: `${"无关前缀内容。".repeat(45)}OnlyLoops 应该把系统提示词压缩到 120 字符以内。` });
+
+    const fbCardHit = searchSessions(fbRoot, { query: "飞书卡片怎么锁定", readOnly: true, includeCurrent: true });
+    expect(fbCardHit.backend).toBe("jsonl-fallback");
+    expect(fbCardHit.relaxed).toBe(false);
+    expect(fbCardHit.items.map((i) => i.session_id)).toEqual(["card"]);
+
+    const fbDriveHit = searchSessions(fbRoot, { query: "飞书云盘后端", readOnly: true, includeCurrent: true });
+    expect(fbDriveHit.relaxed).toBe(true);
+    expect(fbDriveHit.items[0]?.session_id).toBe("drive");
+
+    const fbLockHit = searchSessions(fbRoot, { query: "锁", readOnly: true, includeCurrent: true });
+    expect(fbLockHit.relaxed).toBe(false);
+    expect(fbLockHit.items.map((i) => i.session_id)).toEqual(["card"]);
+
+    const fbPromptHit = searchSessions(fbRoot, { query: "OnlyLoops 怎么压缩系统提示词", readOnly: true, includeCurrent: true });
+    expect(fbPromptHit.relaxed).toBe(false);
+    expect(fbPromptHit.items[0]?.top_match.snippet).toContain("提示词压缩");
+
+    // 8. Real schema v3 (unigram segmentCjk + Porter) -> v4 auto-rebuild check
+    const dbPath = resolveSearchDbPath(root);
+    const sqlite = loadSqliteModule();
+    expect(sqlite).not.toBeNull();
+    fs.rmSync(dbPath, { force: true });
+    fs.rmSync(`${dbPath}-wal`, { force: true });
+    fs.rmSync(`${dbPath}-shm`, { force: true });
+    const v3 = new sqlite!.DatabaseSync(dbPath);
+    v3.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta(key, value) VALUES ('schema_version', '3');
+      CREATE TABLE sessions (
+        session_id TEXT PRIMARY KEY, session_dir TEXT NOT NULL, scope_key TEXT NOT NULL DEFAULT '',
+        cwd TEXT, name TEXT, committed_bytes INTEGER NOT NULL, file_mtime_ms REAL NOT NULL,
+        head_id TEXT, entry_count INTEGER NOT NULL, updated_at_ms REAL NOT NULL
+      );
+      CREATE TABLE entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+        parent_id TEXT, seq INTEGER NOT NULL, type TEXT NOT NULL, ts_ms REAL NOT NULL, cwd TEXT,
+        is_active INTEGER NOT NULL, byte_offset INTEGER NOT NULL, byte_len INTEGER NOT NULL,
+        UNIQUE(session_id, entry_id)
+      );
+      CREATE VIRTUAL TABLE entries_fts USING fts5(text, content='', contentless_delete=1, tokenize="porter unicode61 tokenchars '_'");
+    `);
+    v3.close();
+    expect(getSearchStatus(root).schema_version).toBe("3");
+    const rebuilt = searchSessions(root, { query: "飞书卡片怎么锁定", includeCurrent: true });
+    expect(rebuilt.backend).toBe("sqlite-fts5");
+    expect(rebuilt.items.map((i) => i.session_id)).toEqual(["card"]);
+    expect(getSearchStatus(root).schema_version).toBe("4");
   });
 });
