@@ -4,7 +4,7 @@ import type { ParsedArgs } from "./cli-args.js";
 import { parseAgentPlanSource } from "./provider-install.js";
 import { hasCodexLogin, linkCodex, linkDirectPlan, linkGateway, findAgentPlan } from "./init-providers.js";
 import { AuthStorage, resolveModelsConfigPath } from "./modules/discovery-router/index.js";
-import { agentPlanFile, AgentPlanSignInFailure, AgentPlanTimeout, UnsupportedSignIn } from "./modules/discovery-router/agent-plan.js";
+import { agentPlanFile, AgentPlanSignInFailure, AgentPlanTimeout, formatBrowserSignInPrompt, UnsupportedSignIn } from "./modules/discovery-router/agent-plan.js";
 import { loginCommand } from "./modules/discovery-router/cli.js";
 import { hasUsableProvider, inspectRuntime, loginAgentPlan, onboard } from "./onboarding.js";
 import { CliError, emitResult, reportFailure } from "./ui/result.js";
@@ -78,18 +78,23 @@ async function loginWithoutPrompts(args: ParsedArgs) {
   const file = agentPlanFile(store.authPath);
   const source = process.env.ONLYLOOPS_AGENT_PLAN_SOURCE?.trim();
   const install = !fs.lstatSync(path.dirname(path.dirname(file)), { throwIfNoEntry: false }) && source;
-  if (!install && !fs.existsSync(file)) fail("agent_plan_driver_missing", 4, "Install the trusted provider or set ONLYLOOPS_AGENT_PLAN_SOURCE.", plan);
+  if (!install && !fs.existsSync(file)) fail("agent_plan_driver_missing", 4, "Install the trusted provider or set ONLYLOOPS_AGENT_PLAN_SOURCE=https://<registry>/@<scope>/onlyloops-agent-plan.", plan);
   let browser = false;
   try {
     const link = await linkDirectPlan(store, previous, install ? parseAgentPlanSource(install) : undefined, {
       noBrowser: !!flags["no-browser"],
       onReady(url, browser_opened, expires_in_sec) {
         browser = true;
-        if (!flags.json) return console.log(`Open this link to sign in to Agent Plan:\n${url}\nWaiting for confirmation...`);
+        if (!flags.json) return console.log(formatBrowserSignInPrompt(url, browser_opened, !!flags["no-browser"], expires_in_sec));
         console.log(JSON.stringify({ event: "signin_ready", url, browser_opened, expires_in_sec }));
       },
     });
-    if (!flags.json) return console.log(`Signed in to agent-plan directly (${link.models.length} models).`);
+    if (!flags.json) {
+      console.log(`Signed in to agent-plan directly (${link.models.length} models).`);
+      const sampleModel = link.models[0]?.id;
+      if (sampleModel) console.log(`Try: onlyloops --provider agent-plan -m ${sampleModel} -p "Reply with OK"`);
+      return;
+    }
     if (browser) console.log(JSON.stringify({ event: "signin_complete" }));
     emitResult(plan, { code: "agent_plan_linked", data: { signin: browser ? "browser" : "reused_login", models: link.models.length }, next: ["onlyloops init --json"] });
   } catch (err) {

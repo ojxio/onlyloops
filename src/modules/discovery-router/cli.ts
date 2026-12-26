@@ -1,4 +1,4 @@
-import { isNativeAgentPlan } from "./agent-plan.js";
+import { isNativeAgentPlan, logoutAgentPlanProvider } from "./agent-plan.js";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -465,13 +465,19 @@ Does not unset environment variables or edit models.json.`);
   }
 
   const store = new AuthStorage();
+  const prevAgentPlan = store.get("agent-plan");
   if (flags.all) {
     const removedCount = await store.clear();
+    const providerSession = prevAgentPlan?.type === "agent_plan"
+      ? await logoutAgentPlanProvider(store.authPath, prevAgentPlan)
+      : undefined;
     if (flags.json) {
-      console.log(JSON.stringify({ authPath: store.authPath, removedCount }, null, 2));
+      console.log(JSON.stringify({ authPath: store.authPath, removedCount, ...(providerSession ? { providerSession } : {}) }, null, 2));
       return;
     }
     console.log(`Cleared ${removedCount} stored credential(s) from ${store.authPath}`);
+    if (providerSession === "cleared") console.log("Cleared the provider's local Agent Plan session.");
+    else if (providerSession) console.log("Note: the Agent Plan provider may keep its own local session cache; the next login may reuse it.");
     return;
   }
 
@@ -496,14 +502,22 @@ Does not unset environment variables or edit models.json.`);
   }
 
   const res = await logoutProvider(target);
+  const providerSession = res.removed && res.providerId === "agent-plan" && prevAgentPlan?.type === "agent_plan"
+    ? await logoutAgentPlanProvider(store.authPath, prevAgentPlan)
+    : undefined;
   if (flags.json) {
-    console.log(JSON.stringify(res, null, 2));
+    console.log(JSON.stringify({ ...res, ...(providerSession ? { providerSession } : {}) }, null, 2));
     return;
   }
   if (res.removed) {
     console.log(`Logged out "${res.providerId}" from ${res.authPath}`);
+    if (providerSession === "cleared") console.log("Cleared the provider's local Agent Plan session.");
+    else if (providerSession) console.log("Note: the Agent Plan provider may keep its own local session cache; the next login may reuse it.");
   } else {
     console.log(`No stored credential found for "${res.providerId}" in ${res.authPath}`);
+    if (res.providerId === "agent-plan") {
+      console.log("Note: if a previous login did not finish, the provider may still keep its own local session cache.");
+    }
   }
 }
 

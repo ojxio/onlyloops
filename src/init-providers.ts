@@ -122,12 +122,24 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
   const missing = !fs.lstatSync(target, { throwIfNoEntry: false });
   let setupLink = missing ? process.env.ONLYLOOPS_AGENT_PLAN_SOURCE?.trim() : undefined;
   let gatewaySelected = false;
+  let source: ReturnType<typeof parseAgentPlanSource> | undefined;
   if (missing && !setupLink) {
-    setupLink = (await ask("Agent Plan setup link from your administrator (Enter to cancel): ")).trim();
-    if (!setupLink) throw new Error("Agent Plan setup cancelled.");
-    gatewaySelected = allowGateway && setupLink.toLowerCase() === "gateway";
+    console.log("Format: https://<registry>/@<scope>/onlyloops-agent-plan (or set ONLYLOOPS_AGENT_PLAN_SOURCE).");
+    while (true) {
+      setupLink = (await ask("Agent Plan setup link from your administrator (Enter to cancel): ")).trim();
+      if (!setupLink) throw new Error("Agent Plan setup cancelled.");
+      gatewaySelected = allowGateway && setupLink.toLowerCase() === "gateway";
+      if (gatewaySelected) break;
+      try {
+        source = parseAgentPlanSource(setupLink);
+        break;
+      } catch (error) {
+        console.log(error instanceof Error ? error.message : String(error));
+      }
+    }
+  } else if (setupLink) {
+    source = parseAgentPlanSource(setupLink);
   }
-  const source = setupLink && !gatewaySelected ? parseAgentPlanSource(setupLink) : undefined;
   if (source) console.log(`This will install and run ${source.name}@1 from ${source.registry} with npm.`);
   const choice = gatewaySelected ? "gateway" : (await ask("Allow Agent Plan access? [y/N] ")).trim().toLowerCase();
   if (/^y(es)?$/.test(choice)) {
@@ -139,6 +151,8 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
     }
     const link = await linkDirectPlan(store, previous, source, { noBrowser }, rl);
     console.log(`Signed in to agent-plan directly (${link.models.length} models). Run onlyloops logout agent-plan to unlink.`);
+    const sampleModel = link.models[0]?.id;
+    if (sampleModel) console.log(`Try: onlyloops --provider agent-plan -m ${sampleModel} -p "Reply with OK"`);
     return new Set(link.models.map(model => model.id));
   }
   if (choice !== "gateway" || !allowGateway) throw new Error("Agent Plan setup cancelled.");

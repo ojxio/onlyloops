@@ -41,6 +41,7 @@ interface Driver {
   auth: {
     methods: Array<{ type: string; authorize(options: { signal: AbortSignal }): Promise<AuthorizationFlow> }>;
     loader(getAuth: () => Promise<typeof local>): Promise<{ fetch?: typeof fetch }>;
+    logout?(): Promise<void> | void;
   };
 }
 
@@ -105,13 +106,74 @@ const signInFailures = {
 
 type SignInStage = (typeof signInFailures)[keyof typeof signInFailures][0];
 
+const networkErrorCodes = new Set([
+  "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT",
+  "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET",
+]);
+
+const providerDiagnosticHints: Record<string, string> = {
+  seat_not_found: "No Agent Plan seat found for this account; activate access and retry",
+  auth_rejected: "Access was rejected; check account permissions and retry",
+  rate_limited: "Rate limited; wait a moment and retry",
+  session_missing: "No active local session found",
+  invalid_challenge: "Invalid sign-in challenge returned by the service",
+  network_error: "Could not reach the service; check network or VPN access",
+};
+
+function readCode(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const code = (value as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
+// Inspect only strictly allowlisted structured fields; never echo provider messages or tokens.
+function describeSafeProviderFailure(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const raw = error as { status?: unknown; code?: unknown; cause?: unknown };
+  const code = readCode(raw);
+  const causeCode = readCode(raw.cause);
+  const status = typeof raw.status === "number" && Number.isInteger(raw.status) && raw.status >= 400 && raw.status <= 599
+    ? raw.status
+    : undefined;
+  let hint: string | undefined;
+  if (code && Object.hasOwn(providerDiagnosticHints, code)) {
+    hint = providerDiagnosticHints[code];
+  } else if ((code && networkErrorCodes.has(code)) || (causeCode && networkErrorCodes.has(causeCode))) {
+    hint = providerDiagnosticHints.network_error;
+  } else if (status === 401 || status === 403) {
+    hint = providerDiagnosticHints.auth_rejected;
+  } else if (status === 429) {
+    hint = providerDiagnosticHints.rate_limited;
+  } else if (status !== undefined && status >= 500) {
+    hint = "Service returned an error; retry shortly";
+  }
+  const parts = [hint, status !== undefined ? `HTTP ${status}` : undefined].filter(Boolean);
+  return parts.length ? parts.join("; ") : undefined;
+}
+
+export function formatBrowserSignInPrompt(url: string, opened: boolean, noBrowser: boolean, remainingSeconds: number): string {
+  const windowHint = remainingSeconds > 0
+    ? ` (expires in ~${Math.ceil(remainingSeconds / 60)} min; Ctrl+C to cancel)`
+    : " (Ctrl+C to cancel)";
+  if (noBrowser) {
+    return `Open this link in your browser to sign in to Agent Plan${windowHint}:\n${url}\nWaiting for confirmation...`;
+  }
+  if (opened) {
+    return `Opened your browser to sign in to Agent Plan${windowHint}.\nIf it did not open, copy this link:\n${url}\nWaiting for confirmation...`;
+  }
+  return `Could not open a browser automatically. Open this link manually to sign in to Agent Plan${windowHint}:\n${url}\nWaiting for confirmation...`;
+}
+
 export class AgentPlanSignInFailure extends Error {
   readonly stage: SignInStage;
+  readonly detail?: string;
 
-  constructor(reason: keyof typeof signInFailures) {
+  constructor(reason: keyof typeof signInFailures, cause?: unknown) {
     const [stage, message] = signInFailures[reason];
-    super(message);
+    const detail = describeSafeProviderFailure(cause);
+    super(detail ? `${message} (${detail})` : message);
     this.stage = stage;
+    this.detail = detail;
   }
 }
 
@@ -157,8 +219,8 @@ export async function authorizeAgentPlan(file: string, options: SignInOptions = 
 
 async function linkAccount(file: string, signal: AbortSignal, options: SignInOptions, deadline: number): Promise<AgentPlanLink> {
   const digest = driverDigest(file);
-  const driver = await loadDriver(file, digest, signal).catch(() => {
-    throw new AgentPlanSignInFailure("load");
+  const driver = await loadDriver(file, digest, signal).catch(error => {
+    throw new AgentPlanSignInFailure("load", error);
   });
   signal.throwIfAborted();
   const method = driver.auth.methods.find(item => item.type === "oauth");
@@ -182,8 +244,9 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
       const manual = process.platform === "win32" && /[&|<>^%!()]/.test(url.href);
       const opened = !options.noBrowser && !manual && await openUrlInBrowser(url.href);
       signal.throwIfAborted();
-      if (options.onReady) options.onReady(url.href, opened, Math.max(0, Math.ceil((deadline - performance.now()) / 1000)));
-      else console.log(`Open this link to sign in to Agent Plan:\n${url.href}\nWaiting for confirmation...`);
+      const remainingSeconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+      if (options.onReady) options.onReady(url.href, opened, remainingSeconds);
+      else console.log(formatBrowserSignInPrompt(url.href, opened, !!options.noBrowser, remainingSeconds));
     }
     const result = await flow.callback({ signal });
     signal.throwIfAborted();
@@ -191,15 +254,15 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
   } catch (error) {
     cancel();
     if (error instanceof UnsupportedSignIn) throw error;
-    throw new AgentPlanSignInFailure(stage);
+    throw new AgentPlanSignInFailure(stage, error);
   } finally {
     signal.removeEventListener("abort", cancel);
   }
   let catalog;
   try {
     catalog = await driver.provider.models({}, { auth: local, signal });
-  } catch {
-    throw new AgentPlanSignInFailure("models");
+  } catch (error) {
+    throw new AgentPlanSignInFailure("models", error);
   }
   signal.throwIfAborted();
   const models = Object.values(catalog).filter(row => row?.capabilities?.toolcall !== false).map(row => {
@@ -215,6 +278,32 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
   const link = normalizeAgentPlanLink({ digest, models, authorizationId: randomUUID() });
   if (!link) throw new AgentPlanSignInFailure("empty");
   return link;
+}
+
+export async function logoutAgentPlanProvider(authPath: string, link: AgentPlanLink): Promise<"cleared" | "unsupported" | "failed"> {
+  let driver: Driver;
+  try {
+    driver = await loadDriver(agentPlanFile(authPath), link.digest);
+  } catch {
+    return "failed";
+  }
+  const logout = driver.auth.logout;
+  if (typeof logout !== "function") return "unsupported";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("timeout")), 3_000);
+      timer.unref?.();
+    });
+    const work = Promise.resolve().then(() => logout.call(driver.auth));
+    work.catch(() => {});
+    await Promise.race([work, expired]);
+    return "cleared";
+  } catch {
+    return "failed";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function agentPlanFetch(authPath: string, link: AgentPlanLink): Promise<typeof fetch> {

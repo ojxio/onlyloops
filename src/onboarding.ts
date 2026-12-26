@@ -163,6 +163,7 @@ export async function onboard(mode: Mode, cwd = process.cwd()) {
       step(3);
       if (live) await checkAgentPlan(live, mode, cwd, ask);
       if (report && !fs.existsSync(report.modelsConfig.path)) {
+        if (live) console.log("models.json is optional when using Agent Plan.");
         const answer = await ask(`Create starter catalog at ${report.modelsConfig.path}? [y/N] `);
         if (/^y(es)?$/i.test(answer.trim())) await modelsCommand(["init"], {});
       }
