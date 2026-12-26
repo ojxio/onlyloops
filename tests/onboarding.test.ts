@@ -345,9 +345,9 @@ it("loads the account provider only with consent and preserves a working link on
   const steps: [string, string][] = [["Allow Agent Plan access", "y"]];
   await interact(login, [["Agent Plan setup link", ""]], {}, "setup cancelled");
   installAgentPlan();
-  await interact(login, [["Allow Agent Plan access", ""]], {}, "setup cancelled");
+  await interact(login, [["Allow Agent Plan access", "n"]], {}, "setup cancelled");
   expect(fs.existsSync(path.join(home, "events"))).toBe(false);
-  await interact(login, [...steps]);
+  await interact(login, [["Allow Agent Plan access", ""]]);
   const auth = path.join(home, "auth.json");
   const saved = fs.readFileSync(auth, "utf8");
   await interact(login, [...steps], { FAIL_AUTH: "1" }, "authorization failed");

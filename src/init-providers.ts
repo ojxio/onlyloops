@@ -141,8 +141,8 @@ export async function setupAgentPlan(file: string, rl: readline.Interface, ask: 
     source = parseAgentPlanSource(setupLink);
   }
   if (source) console.log(`This will install and run ${source.name}@1 from ${source.registry} with npm.`);
-  const choice = gatewaySelected ? "gateway" : (await ask("Allow Agent Plan access? [y/N] ")).trim().toLowerCase();
-  if (/^y(es)?$/.test(choice)) {
+  const choice = gatewaySelected ? "gateway" : (await ask("Allow Agent Plan access? [Y/n] ")).trim().toLowerCase();
+  if (/^(y(es)?)?$/.test(choice)) {
     if (previous && previous.type !== "agent_plan") throw new Error("Remove the existing Agent Plan credential with onlyloops logout agent-plan first.");
     if (!source && !fs.existsSync(filePath)) throw new Error(`Existing Agent Plan installation is incomplete. Check ${filePath} and retry.`);
     if (loadModelsConfigFile(file).config?.providers?.["agent-plan"]) {
