@@ -304,7 +304,7 @@ it.each(["existing", "browser"])("authorizes direct Agent Plan via %s login alon
   fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "fixture", access_token: "fixture-key" } }));
   const steps: [string, string][] = [["Choose sign-ins", down + space], ["Allow read-only reuse", "y"],
     ["Allow Agent Plan access", "y"], ["Create starter catalog", "n"]];
-  const output = await interact(["init"], steps, { PATH: home, SIGN_IN_URL: browser ? url : "" });
+  const output = await interact(["init"], steps, { PATH: home, DISPLAY: ":0", SIGN_IN_URL: browser ? url : "" });
   expect(output).not.toMatch(/magpie|127\.0\.0\.1|Account CLI executable|Agent Plan method/i);
   expect(output.includes(url)).toBe(browser);
   const opened = path.join(home, "opened");
@@ -716,7 +716,7 @@ it.skipIf(process.platform === "win32")("reports bounded launcher outcomes and t
     fs.writeFileSync(opener, `#!/bin/sh\n${script}\n`, { mode: 0o700 });
     const url = "https://example.invalid/confirm";
     const [ready, done] = machine(["login", "agent-plan", "--yes"], 0, {
-      PATH: home, SIGN_IN_URL: url, PREPARE_MS: script === "exit 1" ? "1250" : "",
+      PATH: home, DISPLAY: ":0", SIGN_IN_URL: url, PREPARE_MS: script === "exit 1" ? "1250" : "",
     });
     expect(ready).toMatchObject({ event: "signin_ready", browser_opened: script === "exit 0", url });
     if (script === "exit 1") expect(ready.expires_in_sec).toBeLessThan(300);

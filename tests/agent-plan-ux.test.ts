@@ -177,6 +177,61 @@ it("clears provider session on logout, ignores missing hooks, bounds hangs, and 
   const throwingLink = await authorizeAgentPlan(throwing.file, { noBrowser: true });
   expect(await logoutAgentPlanProvider(throwing.store.authPath, throwingLink)).toBe("failed");
 
+  // Never-resolving logout() hook is bounded by the timeout
+  const hanging = writeDriver(`
+    import fs from "node:fs";
+    export async function AgentPlanPlugin() {
+      return {
+        provider: { id: "agent-plan", async models() { return [{ id: "auto" }]; } },
+        auth: {
+          methods: [{ type: "oauth", async authorize() {
+            return { method: "auto", callback: async () => ({ type: "success", key: "local" }) };
+          }}],
+          async loader() { return { fetch }; },
+          logout() {
+            fs.writeFileSync(${JSON.stringify(marker)}, "started");
+            return new Promise(() => {});
+          },
+        },
+      };
+    }
+  `);
+  const hangingLink = await authorizeAgentPlan(hanging.file, { noBrowser: true });
+  const hangStart = Date.now();
+  expect(await logoutAgentPlanProvider(hanging.store.authPath, hangingLink, 150)).toBe("failed");
+  expect(Date.now() - hangStart).toBeLessThan(1_500);
+  expect(fs.readFileSync(marker, "utf8")).toBe("started");
+
+  // Never-resolving plugin factory during logout receives abort signal and times out
+  const initHangMarker = path.join(home, "init-aborted");
+  const initHang = writeDriver(`
+    import fs from "node:fs";
+    export async function AgentPlanPlugin({ signal } = {}) {
+      if (fs.existsSync(${JSON.stringify(marker)})) {
+        return new Promise(() => {
+          signal?.addEventListener("abort", () => fs.writeFileSync(${JSON.stringify(initHangMarker)}, "aborted"), { once: true });
+        });
+      }
+      return {
+        provider: { id: "agent-plan", async models() { return [{ id: "auto" }]; } },
+        auth: {
+          methods: [{ type: "oauth", async authorize() {
+            return { method: "auto", callback: async () => ({ type: "success", key: "local" }) };
+          }}],
+          async loader() { return { fetch }; },
+          async logout() {},
+        },
+      };
+    }
+  `);
+  fs.unlinkSync(marker);
+  const initHangLink = await authorizeAgentPlan(initHang.file, { noBrowser: true });
+  fs.writeFileSync(marker, "hang-init");
+  const initStart = Date.now();
+  expect(await logoutAgentPlanProvider(initHang.store.authPath, initHangLink, 150)).toBe("failed");
+  expect(Date.now() - initStart).toBeLessThan(1_500);
+  expect(fs.readFileSync(initHangMarker, "utf8")).toBe("aborted");
+
   // Hint when logging out agent-plan with no stored auth.json binding
   const emptyLogout = spawnSync(process.execPath, [cli, "logout", "agent-plan"], {
     cwd: home, env: baseEnv(), encoding: "utf8", timeout: 4000,
@@ -282,4 +337,32 @@ it("reports manual browser guidance in non-JSON --yes mode when opener fails", (
   expect(res.stdout).toContain("Could not open a browser automatically.");
   expect(res.stdout).toContain("https://example.invalid/login");
   expect(res.stdout).toContain("~5 min");
+});
+
+it.skipIf(process.platform !== "linux")("skips xdg-open on headless Linux without DISPLAY or WAYLAND_DISPLAY", () => {
+  const opener = path.join(home, "xdg-open");
+  fs.writeFileSync(opener, '#!/bin/sh\necho opened > "$HOME/opened"\nexit 0\n', { mode: 0o700 });
+  writeDriver(`
+    export async function AgentPlanPlugin() {
+      return {
+        provider: { id: "agent-plan", async models() { return [{ id: "auto-model" }]; } },
+        auth: {
+          methods: [{ type: "oauth", async authorize() {
+            return {
+              method: "auto",
+              url: "https://example.invalid/login",
+              callback: async () => ({ type: "success", key: "local" }),
+            };
+          }}],
+          async loader() { return { fetch }; },
+        },
+      };
+    }
+  `);
+  const res = spawnSync(process.execPath, [cli, "login", "agent-plan", "--yes"], {
+    cwd: home, env: { ...baseEnv(), DISPLAY: "", WAYLAND_DISPLAY: "" }, encoding: "utf8", timeout: 4000,
+  });
+  expect(res.status, res.stderr).toBe(0);
+  expect(res.stdout).toContain("Could not open a browser automatically.");
+  expect(fs.existsSync(path.join(home, "opened"))).toBe(false);
 });

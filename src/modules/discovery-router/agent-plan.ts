@@ -280,25 +280,40 @@ async function linkAccount(file: string, signal: AbortSignal, options: SignInOpt
   return link;
 }
 
-export async function logoutAgentPlanProvider(authPath: string, link: AgentPlanLink): Promise<"cleared" | "unsupported" | "failed"> {
-  let driver: Driver;
-  try {
-    driver = await loadDriver(agentPlanFile(authPath), link.digest);
-  } catch {
-    return "failed";
-  }
-  const logout = driver.auth.logout;
-  if (typeof logout !== "function") return "unsupported";
+export async function logoutAgentPlanProvider(
+  authPath: string,
+  link: AgentPlanLink,
+  timeoutMs = 3_000,
+): Promise<"cleared" | "unsupported" | "failed"> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error("timeout");
+      controller.abort(error);
+      reject(error);
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  const work = (async (): Promise<"cleared" | "unsupported" | "failed"> => {
+    let driver: Driver;
+    try {
+      driver = await loadDriver(agentPlanFile(authPath), link.digest, controller.signal);
+    } catch {
+      return "failed";
+    }
+    const logout = driver.auth.logout;
+    if (typeof logout !== "function") return "unsupported";
+    try {
+      await logout.call(driver.auth);
+      return "cleared";
+    } catch {
+      return "failed";
+    }
+  })();
+  work.catch(() => {});
   try {
-    const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("timeout")), 3_000);
-      timer.unref?.();
-    });
-    const work = Promise.resolve().then(() => logout.call(driver.auth));
-    work.catch(() => {});
-    await Promise.race([work, expired]);
-    return "cleared";
+    return await Promise.race([work, expired]);
   } catch {
     return "failed";
   } finally {
