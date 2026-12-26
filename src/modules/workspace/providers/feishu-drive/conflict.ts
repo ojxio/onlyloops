@@ -72,6 +72,16 @@ export function classifyFileStatus(input: FileStatusInput): WorkspaceStatusItem 
   }
   const baseSha = input.baseline?.lastSyncedSha256;
   const baseMtime = input.baseline?.remoteModifiedTime;
+  if (!baseSha && input.remoteSha256 === undefined) {
+    return {
+      relPath: input.relPath,
+      state: "conflict",
+      ...(input.token ? { token: input.token } : {}),
+      ...(input.localSha256 ? { localSha256: input.localSha256 } : {}),
+      ...(input.remoteModifiedTime ? { remoteModifiedTime: input.remoteModifiedTime } : {}),
+      detail: "File exists both locally and remotely without a sync baseline",
+    };
+  }
   const localChanged = baseSha ? input.localSha256 !== baseSha : input.localSha256 !== input.remoteSha256;
   const remoteChanged =
     input.remoteSha256 !== undefined && baseSha

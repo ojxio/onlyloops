@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { loadManifest, saveManifest, appendJournalEntry, withWorkspaceLock } from "../../manifest.js";
@@ -65,6 +66,18 @@ function listLocalFiles(stagingDir: string, prefix = ""): Array<{ relPath: strin
 
 function isSyncableFile(entry: RemoteTreeEntry): boolean {
   return entry.rawType === "file";
+}
+
+function extractModifiedTime(data: Record<string, unknown>): string | undefined {
+  if (typeof data.modified_time === "string" && data.modified_time) return data.modified_time;
+  if (typeof data.modifiedTime === "string" && data.modifiedTime) return data.modifiedTime;
+  const nested = data.file;
+  if (nested && typeof nested === "object") {
+    const rec = nested as Record<string, unknown>;
+    if (typeof rec.modified_time === "string" && rec.modified_time) return rec.modified_time;
+    if (typeof rec.modifiedTime === "string" && rec.modifiedTime) return rec.modifiedTime;
+  }
+  return undefined;
 }
 
 function extractRevision(data: Record<string, unknown>): number | undefined {
@@ -157,26 +170,67 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
     let allOk = true;
 
     try {
-      const profileData = await runLarkBotJson<Record<string, unknown>>(
-        this.runner,
-        this.binding.profile,
-        ["doctor"],
-        "",
-        { signal: opts?.signal },
-      );
-      const rawIdentity = JSON.stringify({ profile: this.binding.profile, bot: profileData.bot ?? profileData.app_id ?? profileData.identity ?? "bot" });
-      const digest = sha256Text(rawIdentity).slice(0, 24);
-      const prevDigest = this.identityDigest;
-      this.identityDigest = digest;
-      const loaded = loadManifest(this.paths.manifestPath, this.bindingId, digest);
-      if (loaded.invalidated || (prevDigest !== undefined && prevDigest !== digest)) {
-        this.scope.invalidateCache();
-        saveManifest(this.paths.manifestPath, loaded.manifest);
-        checks.push({ name: "identity_cache", ok: true, detail: "Profile identity changed; invalidated manifest and ancestry cache" });
-      } else {
-        checks.push({ name: "identity_cache", ok: true, detail: "Profile identity matches manifest" });
+      const stdout = await this.runner(["doctor", "--profile", this.binding.profile], "", { signal: opts?.signal });
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(stdout) as Record<string, unknown>;
+      } catch {
+        throw new WorkspaceError("REMOTE_ERROR", "Invalid JSON returned by lark-cli doctor");
       }
-      checks.push({ name: "lark_cli_bot", ok: true, detail: `Profile "${this.binding.profile}" reachable as bot` });
+      const doctorPayload =
+        parsed && typeof parsed.data === "object" && parsed.data !== null && !Array.isArray(parsed.data)
+          ? (parsed.data as Record<string, unknown>)
+          : parsed;
+      const doctorChecks = Array.isArray(doctorPayload.checks)
+        ? (doctorPayload.checks as Array<Record<string, unknown>>)
+        : Array.isArray(parsed.checks)
+          ? (parsed.checks as Array<Record<string, unknown>>)
+          : undefined;
+
+      let identityDescriptor: Record<string, unknown> | undefined;
+      if (doctorChecks) {
+        const appCheck = doctorChecks.find((c) => c && c.name === "app_resolved");
+        const botCheck = doctorChecks.find((c) => c && c.name === "bot_identity");
+        const appOk = appCheck?.status === "pass";
+        const botOk = botCheck?.status === "pass";
+        if (!appOk || !botOk) {
+          allOk = false;
+          const details = [
+            `app_resolved=${String(appCheck?.status ?? "missing")}${typeof appCheck?.message === "string" ? ` (${appCheck.message})` : ""}`,
+            `bot_identity=${String(botCheck?.status ?? "missing")}${typeof botCheck?.message === "string" ? ` (${botCheck.message})` : ""}`,
+          ].join("; ");
+          checks.push({ name: "lark_cli_bot", ok: false, detail: details });
+        } else {
+          identityDescriptor = {
+            profile: this.binding.profile,
+            appResolved: typeof appCheck?.message === "string" ? appCheck.message : "",
+            botIdentity: typeof botCheck?.message === "string" ? botCheck.message : "",
+          };
+        }
+      } else {
+        const fallbackBot = doctorPayload.bot ?? doctorPayload.app_id ?? doctorPayload.identity;
+        if (parsed.ok === false || fallbackBot === undefined) {
+          allOk = false;
+          checks.push({ name: "lark_cli_bot", ok: false, detail: "lark-cli doctor output did not include bot identity checks" });
+        } else {
+          identityDescriptor = { profile: this.binding.profile, bot: fallbackBot };
+        }
+      }
+
+      if (identityDescriptor) {
+        const digest = sha256Text(JSON.stringify(identityDescriptor)).slice(0, 24);
+        const prevDigest = this.identityDigest;
+        this.identityDigest = digest;
+        const loaded = loadManifest(this.paths.manifestPath, this.bindingId, digest);
+        if (loaded.invalidated || (prevDigest !== undefined && prevDigest !== digest)) {
+          this.scope.invalidateCache();
+          saveManifest(this.paths.manifestPath, loaded.manifest);
+          checks.push({ name: "identity_cache", ok: true, detail: "Profile identity changed; invalidated manifest and ancestry cache" });
+        } else {
+          checks.push({ name: "identity_cache", ok: true, detail: "Profile identity matches manifest" });
+        }
+        checks.push({ name: "lark_cli_bot", ok: true, detail: `Profile "${this.binding.profile}" reachable as bot` });
+      }
     } catch (error) {
       allOk = false;
       checks.push({ name: "lark_cli_bot", ok: false, detail: error instanceof Error ? error.message : String(error) });
@@ -210,7 +264,7 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
     }));
   }
 
-  private async computeStatusUnlocked(opts?: WorkspaceOpOptions & { quick?: boolean }): Promise<{
+  private async computeStatusUnlocked(opts?: WorkspaceOpOptions & { quick?: boolean; relPath?: string }): Promise<{
     items: WorkspaceStatusItem[];
     remoteFiles: Map<string, RemoteTreeEntry>;
     remoteFolders: Map<string, string>;
@@ -234,7 +288,9 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
       localFiles.set(lf.relPath, sha256Bytes(fs.readFileSync(lf.fullPath)));
     }
 
-    const allPaths = [...new Set([...remoteFiles.keys(), ...localFiles.keys(), ...duplicateRelPaths])].sort();
+    const allPaths = [...new Set([...remoteFiles.keys(), ...localFiles.keys(), ...duplicateRelPaths])]
+      .filter((relPath) => !opts?.relPath || relPath === opts.relPath)
+      .sort();
     const items: WorkspaceStatusItem[] = [];
     for (const relPath of allPaths) {
       const remote = remoteFiles.get(relPath);
@@ -307,16 +363,21 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
         if (!remote) continue;
         const dest = resolveSafeStagingPath(this.paths.stagingDir, item.relPath);
         this.journal("file.pull", item.relPath, "pending", remote.token);
+        const tmpDest = path.join(path.dirname(dest), `.${path.basename(dest)}.tmp.${process.pid}.${crypto.randomBytes(6).toString("hex")}`);
         try {
           fs.mkdirSync(path.dirname(dest), { recursive: true });
           await runLarkBotJson(
             this.runner,
             this.binding.profile,
-            ["drive", "+download", "--file-token", remote.token, "--output", dest, "--overwrite"],
+            ["drive", "+download", "--file-token", remote.token, "--output", tmpDest, "--overwrite"],
             "",
             { signal: opts?.signal },
           );
-          const digest = fs.existsSync(dest) ? sha256Bytes(fs.readFileSync(dest)) : "";
+          if (!fs.existsSync(tmpDest)) {
+            throw new WorkspaceError("REMOTE_ERROR", `lark-cli drive +download did not write output for ${item.relPath}`);
+          }
+          const digest = sha256Bytes(fs.readFileSync(tmpDest));
+          fs.renameSync(tmpDest, dest);
           loaded.manifest.files[item.relPath] = {
             relPath: item.relPath,
             fileToken: remote.token,
@@ -328,6 +389,12 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
         } catch (error) {
           this.journal("file.pull", item.relPath, "failed", error instanceof Error ? error.message : String(error));
           throw error;
+        } finally {
+          try {
+            if (fs.existsSync(tmpDest)) fs.unlinkSync(tmpDest);
+          } catch {
+            /* ignore temp cleanup error */
+          }
         }
       }
       return { dryRun: false, action: "pull", affected, skipped: skippedOnline, conflicts: [] };
@@ -372,13 +439,16 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
           }
           const res = await runLarkBotJson<Record<string, unknown>>(this.runner, this.binding.profile, uploadArgs, "", { signal: opts?.signal });
           const fileToken = extractToken(res, existing?.token ?? "");
+          const remoteModifiedTime = extractModifiedTime(res);
           const digest = sha256Bytes(fs.readFileSync(localFile));
           loaded.manifest.files[item.relPath] = {
             relPath: item.relPath,
             fileToken,
             lastSyncedSha256: digest,
+            ...(remoteModifiedTime ? { remoteModifiedTime } : {}),
           };
           saveManifest(this.paths.manifestPath, loaded.manifest);
+          this.scope.invalidateCache();
           this.journal("file.push", item.relPath, "committed", fileToken);
         } catch (error) {
           this.journal("file.push", item.relPath, "failed", error instanceof Error ? error.message : String(error));
@@ -389,9 +459,21 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
     });
   }
 
+  private assertDocKind(target: string, rawType: string, name?: string): "docx" | "markdown" {
+    const kind = mapDriveType(rawType, name);
+    if (kind !== "docx" && kind !== "markdown") {
+      throw new WorkspaceError(
+        "INVALID_REQUEST",
+        `Target ${target} has Drive kind "${kind}" (raw type "${rawType}"); doc operations only support docx or markdown (.md) files`,
+        { target, kind, rawType },
+      );
+    }
+    return kind;
+  }
+
   async docFetch(target: string, opts?: WorkspaceOpOptions): Promise<WorkspaceDocSnapshot> {
-    const { rawType } = await this.scope.assertInFolderSubtree(target, opts?.signal);
-    const kind = mapDriveType(rawType);
+    const { rawType, name } = await this.scope.assertInFolderSubtree(target, opts?.signal);
+    const kind = this.assertDocKind(target, rawType, name);
     if (kind === "docx") {
       const data = await runLarkBotJson<Record<string, unknown>>(
         this.runner,
@@ -485,8 +567,8 @@ export class FeishuDriveWorkspaceProvider implements WorkspaceProvider {
     input: { target: string; content: string; expectedRevisionId?: number; expectedSha256?: string },
     opts?: WorkspaceOpOptions,
   ): Promise<WorkspaceDocSnapshot> {
-    const { rawType } = await this.scope.assertInFolderSubtree(input.target, opts?.signal);
-    const kind = mapDriveType(rawType);
+    const { rawType, name } = await this.scope.assertInFolderSubtree(input.target, opts?.signal);
+    const kind = this.assertDocKind(input.target, rawType, name);
     if (kind === "docx") {
       const rev = assertExplicitDocxRevision(input.expectedRevisionId);
       if (opts?.dryRun) {

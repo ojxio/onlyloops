@@ -22,11 +22,23 @@ export interface RemoteTreeEntry {
   parentToken: string;
   modifiedTime?: string;
   shortcutTargetToken?: string;
+  shortcutTargetType?: string;
+}
+
+interface AncestryCacheEntry {
+  allowed: boolean;
+  rawType?: string;
+  name?: string;
+  checkedAtMs: number;
 }
 
 interface AncestryCache {
   profileDigest?: string;
-  entries: Record<string, { allowed: boolean; rawType?: string; checkedAtMs: number }>;
+  entries: Record<string, AncestryCacheEntry>;
+}
+
+function isSafeRemoteSegment(name: string): boolean {
+  return name.length > 0 && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\\") && !name.includes("\0");
 }
 
 const DEFAULT_CACHE_TTL_MS = 5 * 60_000;
@@ -132,12 +144,13 @@ export class DriveScopeGuard {
   }
 
   /** Traverse the bound folder subtree and collect entries with relative POSIX paths. */
-  async walkSubtree(signal?: AbortSignal): Promise<{ entries: RemoteTreeEntry[]; duplicateRelPaths: Set<string> }> {
+  async walkSubtree(signal?: AbortSignal): Promise<{ entries: RemoteTreeEntry[]; duplicateRelPaths: Set<string>; skippedUnsafe: string[] }> {
     const queue: Array<{ folderToken: string; prefix: string }> = [{ folderToken: this.binding.folderToken, prefix: "" }];
     const visited = new Set<string>([this.binding.folderToken]);
     const entries: RemoteTreeEntry[] = [];
     const seenPaths = new Set<string>();
     const duplicateRelPaths = new Set<string>();
+    const skippedUnsafe: string[] = [];
     const cache = this.loadCache();
     const now = Date.now();
 
@@ -148,6 +161,10 @@ export class DriveScopeGuard {
       const current = queue.shift()!;
       const children = await this.listDirectChildren(current.folderToken, signal);
       for (const item of children) {
+        if (!isSafeRemoteSegment(item.name)) {
+          skippedUnsafe.push(current.prefix ? `${current.prefix}/${item.name}` : item.name);
+          continue;
+        }
         const relPath = current.prefix ? `${current.prefix}/${item.name}` : item.name;
         const kind = mapDriveType(item.type, item.name);
         if (kind === "shortcut" && !this.binding.allowExternalLinks) {
@@ -155,6 +172,8 @@ export class DriveScopeGuard {
         }
         if (seenPaths.has(relPath)) duplicateRelPaths.add(relPath);
         seenPaths.add(relPath);
+        const shortcutTargetToken = item.shortcut_info?.target_token;
+        const shortcutTargetType = item.shortcut_info?.target_type;
         entries.push({
           token: item.token,
           name: item.name,
@@ -163,9 +182,18 @@ export class DriveScopeGuard {
           kind,
           parentToken: current.folderToken,
           ...(item.modified_time ? { modifiedTime: item.modified_time } : {}),
-          ...(item.shortcut_info?.target_token ? { shortcutTargetToken: item.shortcut_info.target_token } : {}),
+          ...(shortcutTargetToken ? { shortcutTargetToken } : {}),
+          ...(shortcutTargetType ? { shortcutTargetType } : {}),
         });
-        cache.entries[item.token] = { allowed: true, rawType: item.type, checkedAtMs: now };
+        cache.entries[item.token] = { allowed: true, rawType: item.type, name: item.name, checkedAtMs: now };
+        if (this.binding.allowExternalLinks && shortcutTargetToken) {
+          cache.entries[shortcutTargetToken] = {
+            allowed: true,
+            rawType: shortcutTargetType ?? item.type,
+            name: item.name,
+            checkedAtMs: now,
+          };
+        }
         if (kind === "folder" && !visited.has(item.token)) {
           visited.add(item.token);
           queue.push({ folderToken: item.token, prefix: relPath });
@@ -173,23 +201,26 @@ export class DriveScopeGuard {
       }
     }
     this.saveCache(cache);
-    return { entries, duplicateRelPaths };
+    return { entries, duplicateRelPaths, skippedUnsafe };
   }
 
-  /** Verify `token` belongs to the bound folder subtree and return its raw Drive type. */
-  async assertInFolderSubtree(token: string, signal?: AbortSignal): Promise<{ rawType: string }> {
+  /** Verify `token` belongs to the bound folder subtree and return its resolved Drive type and name. */
+  async assertInFolderSubtree(token: string, signal?: AbortSignal): Promise<{ rawType: string; name?: string }> {
     if (token === this.binding.folderToken) return { rawType: "folder" };
     const cache = this.loadCache();
     const hit = cache.entries[token];
-    if (hit && hit.allowed && hit.rawType && Date.now() - hit.checkedAtMs < this.ttlMs) {
-      return { rawType: hit.rawType };
+    if (hit && hit.allowed && hit.rawType && hit.name !== undefined && Date.now() - hit.checkedAtMs < this.ttlMs) {
+      return { rawType: hit.rawType, name: hit.name };
     }
     const { entries } = await this.walkSubtree(signal);
     const match = entries.find((e) => e.token === token || (this.binding.allowExternalLinks && e.shortcutTargetToken === token));
     if (!match) {
       throw new WorkspaceError("OUT_OF_SCOPE", `Drive token is outside bound folder ${this.binding.folderToken}: ${token}`);
     }
-    return { rawType: match.rawType };
+    if (match.token !== token && this.binding.allowExternalLinks && match.shortcutTargetToken === token) {
+      return { rawType: match.shortcutTargetType ?? match.rawType, name: match.name };
+    }
+    return { rawType: match.rawType, name: match.name };
   }
 
   /** Locked v1 union rule: bound folderToken subtree ∪ explicit sheetTokens/baseTokens allowlist. */

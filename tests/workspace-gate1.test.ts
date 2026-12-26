@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApprovalGate, createIMApprovalGuardian } from "../src/modules/protocol-im/primitives.js";
 import {
+  classifyFileStatus,
   FeishuDriveWorkspaceProvider,
   isReadOnlyWsCommand,
   readJournalEntries,
@@ -146,7 +147,14 @@ describe("workspace Gate 1: Feishu Drive adapter", () => {
     const runner: LarkDriveRunner = async (args, input) => {
       calls.push({ args, input });
       if (args[0] === "doctor") {
-        return JSON.stringify({ ok: true, data: { app_id: botApp } });
+        expect(args).toEqual(["doctor", "--profile", "freeloop"]);
+        return JSON.stringify({
+          ok: true,
+          checks: [
+            { name: "app_resolved", status: "pass", message: `app: ${botApp} (feishu)` },
+            { name: "bot_identity", status: "pass", message: "Bot identity: ready" },
+          ],
+        });
       }
       if (args[0] === "drive" && args[1] === "files") {
         return JSON.stringify({
@@ -265,5 +273,132 @@ describe("workspace Gate 1: Feishu Drive adapter", () => {
     });
     const res = await runWsCommand(["ls", "--json"], provider);
     expect(res.exitCode).toBe(0);
+  });
+
+  it("enforces PR #33 CR fixes: real doctor checks, doc kind/shortcut validation, scoped --path, atomic pull, push mtime/cache, conflict quick, unsafe names", async () => {
+    const home = makeTmpDir();
+    const calls: string[][] = [];
+    const remoteContents: Record<string, string> = {
+      fil_a: "a-remote-v2",
+      fil_b: "b-remote-v1",
+    };
+    let failDownloadFor: string | undefined;
+    let botStatus: "pass" | "fail" = "pass";
+
+    const runner: LarkDriveRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === "doctor") {
+        return JSON.stringify({
+          ok: botStatus === "pass",
+          checks: [
+            { name: "app_resolved", status: "pass", message: "app: cli_cr (feishu)" },
+            { name: "bot_identity", status: botStatus, message: botStatus === "pass" ? "Bot identity: ready" : "missing bot token" },
+          ],
+        });
+      }
+      if (args[0] === "drive" && args[1] === "files") {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            files: [
+              { token: "fil_a", name: "a.txt", type: "file", modified_time: "2026-12-26T10:00:00Z" },
+              { token: "fil_b", name: "b.txt", type: "file", modified_time: "2026-12-26T10:00:00Z" },
+              { token: "fil_pdf", name: "report.pdf", type: "file" },
+              { token: "sht_in", name: "Budget", type: "sheet" },
+              { token: "fld_sub", name: "sub", type: "folder" },
+              { token: "sc_docx", name: "LinkedDoc", type: "shortcut", shortcut_info: { target_token: "dox_ext", target_type: "docx" } },
+              { token: "sc_sheet", name: "LinkedSheet", type: "shortcut", shortcut_info: { target_token: "sht_ext", target_type: "sheet" } },
+              { token: "fil_bad1", name: "bad/name.txt", type: "file" },
+              { token: "fil_bad2", name: "..", type: "file" },
+            ],
+            has_more: false,
+          },
+        });
+      }
+      if (args[0] === "drive" && args[1] === "+download") {
+        const token = args[args.indexOf("--file-token") + 1];
+        const output = args[args.indexOf("--output") + 1];
+        if (failDownloadFor === token) {
+          fs.writeFileSync(output, "partial-corrupt", "utf-8");
+          throw new Error("simulated download abort");
+        }
+        fs.writeFileSync(output, remoteContents[token] ?? "", "utf-8");
+        return JSON.stringify({ ok: true, data: {} });
+      }
+      if (args[0] === "drive" && args[1] === "+upload") {
+        const token = args.includes("--file-token") ? args[args.indexOf("--file-token") + 1] : "fil_new";
+        return JSON.stringify({ ok: true, data: { file_token: token, modified_time: "2026-12-26T12:34:56Z" } });
+      }
+      if (args[0] === "docs" && args[1] === "+fetch") {
+        return JSON.stringify({ ok: true, data: { title: "LinkedDoc", content: "ext docx", revision_id: 3 } });
+      }
+      throw new Error(`Unexpected lark-cli call: ${args.join(" ")}`);
+    };
+
+    const binding = makeBinding({ allowExternalLinks: true });
+    const provider = new FeishuDriveWorkspaceProvider(binding, { runner, onlyloopsHome: home });
+    const stagingDir = provider.paths.stagingDir;
+    const metaDir = provider.paths.metaDir;
+    fs.mkdirSync(stagingDir, { recursive: true });
+    fs.writeFileSync(path.join(stagingDir, "a.txt"), "a-remote-v1", "utf-8");
+    fs.writeFileSync(path.join(stagingDir, "b.txt"), "b-remote-v1", "utf-8");
+
+    // 1. Failing bot_identity check reports doctor ok=false
+    botStatus = "fail";
+    expect((await provider.doctor()).ok).toBe(false);
+    botStatus = "pass";
+    expect((await provider.doctor()).ok).toBe(true);
+
+    // 2. Non-doc types rejected; shortcut target_type respected (docx allowed, sheet rejected)
+    await expect(provider.docFetch("sht_in")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    await expect(provider.docFetch("fld_sub")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    await expect(provider.docFetch("fil_pdf")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    await expect(provider.docUpdate({ target: "fil_pdf", content: "x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    await expect(provider.docFetch("sht_ext")).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    const extDoc = await provider.docFetch("dox_ext");
+    expect(extDoc.kind).toBe("docx");
+    expect(extDoc.revisionId).toBe(3);
+
+    // 3. Unsafe remote filenames skipped without breaking ls/status/pull
+    const entries = await provider.ls();
+    expect(entries.some((e) => e.name === "bad/name.txt" || e.name === "..")).toBe(false);
+    expect(entries.some((e) => e.name === "a.txt")).toBe(true);
+
+    // 4. --path only probes/downloads requested file, never sibling b.txt
+    calls.length = 0;
+    const dryPull = await provider.pull({ relPath: "a.txt", dryRun: true });
+    expect(dryPull.dryRun).toBe(true);
+    const probedTokens = calls.filter((c) => c[0] === "drive" && c[1] === "+download").map((c) => c[c.indexOf("--file-token") + 1]);
+    expect(probedTokens).toEqual(["fil_a"]);
+
+    // 5. Real pull creates baseline manifest; failed subsequent pull keeps existing file intact and cleans temp file
+    const manifestPath = path.join(metaDir, "manifest.json");
+    fs.unlinkSync(path.join(stagingDir, "a.txt"));
+    remoteContents.fil_a = "a-remote-v1";
+    await provider.pull({ relPath: "a.txt" });
+    expect(fs.readFileSync(path.join(stagingDir, "a.txt"), "utf-8")).toBe("a-remote-v1");
+    remoteContents.fil_a = "a-remote-v2";
+    failDownloadFor = "fil_a";
+    await expect(provider.pull({ relPath: "a.txt" })).rejects.toThrow("simulated download abort");
+    expect(fs.readFileSync(path.join(stagingDir, "a.txt"), "utf-8")).toBe("a-remote-v1");
+    expect(fs.readdirSync(stagingDir).filter((f) => f.includes(".tmp."))).toEqual([]);
+    failDownloadFor = undefined;
+
+    // 6. Push records remoteModifiedTime and invalidates ancestry-cache.json
+    fs.writeFileSync(path.join(stagingDir, "a.txt"), "a-local-v2", "utf-8");
+    remoteContents.fil_a = "a-remote-v1";
+    const cachePath = path.join(metaDir, "ancestry-cache.json");
+    await provider.ls();
+    expect(fs.existsSync(cachePath)).toBe(true);
+    calls.length = 0;
+    await provider.push({ relPath: "a.txt" });
+    expect(calls.filter((c) => c[0] === "drive" && c[1] === "+download").map((c) => c[c.indexOf("--file-token") + 1])).toEqual(["fil_a"]);
+    const updatedManifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    expect(updatedManifest.files["a.txt"].remoteModifiedTime).toBe("2026-12-26T12:34:56Z");
+    expect(fs.existsSync(cachePath)).toBe(false);
+
+    // 7. Quick status with no baseline marks dual-present file as conflict
+    const quickConflict = classifyFileStatus({ relPath: "x.txt", token: "fil_x", localSha256: sha256Text("local") });
+    expect(quickConflict.state).toBe("conflict");
   });
 });
