@@ -1,6 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { ImageDetail } from "../../core/types.js";
-import { attachImagesToTranscript, extractVideoFrames, inspectVideo } from "./media.js";
+import { attachImagesToTranscript, extractVideoFrames, inspectVideo, validateVideoWindow } from "./media.js";
 
 const MEDIA_HELP = `Usage: onlyloops media <command> [options]
 
@@ -12,19 +13,21 @@ Commands
 
   video-frames <file> [options]
       Extract bounded, compressed JPEG frames (or a contact sheet) via ffmpeg (or python3 cv2 fallback).
-      --start <sec>           Window start in seconds
-      --end <sec>             Window end in seconds
-      --fps <n>               Sampling rate in frames/sec (default: auto overview ~8-12 frames)
-      --max-frames <n>        Frame cap (default 12, max 32)
-      --width <px>            Max frame width in pixels (default 384, max 1280)
-      --contact-sheet         Stitch sampled frames into a single grid JPEG
-      --out <dir>             Output directory (default: temporary directory)
-      --attach [transcript]   Append lightweight file:// input_image parts to transcript.json
-                              (defaults to $ONLYLOOPS_SESSION/transcript.json when omitted)
+      --start <sec>            Window start in seconds
+      --end <sec>              Window end in seconds (must be > --start)
+      --fps <n>                Sampling rate in frames/sec (default: auto overview ~8-12 frames)
+      --max-frames <n>         Frame cap (default 12, max 32)
+      --width <px>             Max frame width in pixels (default 384, max 1280)
+      --contact-sheet          Stitch sampled frames into a single grid JPEG
+      --out <dir>              Output directory (default: temporary directory)
+      --attach                 Append lightweight file:// input_image parts to transcript.json
+                               (uses --transcript <path>, --attach=<path>, or $ONLYLOOPS_SESSION/transcript.json)
+      --transcript <path>      Target transcript.json when --attach is set
       --detail <low|high|auto> Image detail hint when attaching
-      --json                  Emit structured JSON
+      --text <caption_text>    Optional text caption when attaching
+      --json                   Emit structured JSON
 
-  attach <img1> [img2...] [--transcript <path>] [--detail low|high|auto] [--text <caption...>] [--json]
+  attach <img1> [img2...] [--transcript <path>] [--detail low|high|auto] [--text <caption_text>] [--json]
       Append local image file:// references to transcript.json without base64 bloat.`;
 
 function parseNum(raw: string | undefined, name: string): number {
@@ -61,13 +64,22 @@ export async function mediaCliCommand(argv: string[]): Promise<void> {
     if (tok === "-h" || tok === "--help") { console.log(MEDIA_HELP); return; }
     if (tok === "--json") { asJson = true; continue; }
     if (tok === "--contact-sheet") { opts.contactSheet = true; continue; }
-    if (tok === "--attach") {
-      const next = rest[i + 1];
-      if (next && !next.startsWith("-")) { opts.attach = next; i++; }
-      else { opts.attach = true; }
+    if (tok === "--attach") { opts.attach = true; continue; }
+    if (tok.startsWith("--attach=")) {
+      const val = tok.slice("--attach=".length).trim();
+      if (!val) throw new Error("Missing value for --attach=");
+      opts.attach = val;
       continue;
     }
     if (tok.startsWith("--")) {
+      const eq = tok.indexOf("=");
+      if (eq !== -1) {
+        const key = tok.slice(2, eq);
+        const val = tok.slice(eq + 1);
+        if (!val) throw new Error(`Missing value for --${key}`);
+        opts[key] = val;
+        continue;
+      }
       const key = tok.slice(2);
       const next = rest[i + 1];
       if (next === undefined) throw new Error(`Missing value for --${key}`);
@@ -93,20 +105,41 @@ export async function mediaCliCommand(argv: string[]): Promise<void> {
   if (sub === "video-frames") {
     const file = positionals[0];
     if (!file) throw new Error("Usage: onlyloops media video-frames <file> [options]");
+    const startSec = typeof opts.start === "string" ? parseNum(opts.start, "--start") : undefined;
+    const endSec = typeof opts.end === "string" ? parseNum(opts.end, "--end") : undefined;
+    validateVideoWindow(startSec, endSec);
+    const fps = typeof opts.fps === "string" ? parseNum(opts.fps, "--fps") : undefined;
+    if (fps !== undefined && fps <= 0) throw new Error(`Invalid numeric value for --fps: ${String(opts.fps)}`);
+    const maxFrames = typeof opts["max-frames"] === "string" ? parseNum(opts["max-frames"], "--max-frames") : undefined;
+    const width = typeof opts.width === "string" ? parseNum(opts.width, "--width") : undefined;
+    const detail = parseDetail(typeof opts.detail === "string" ? opts.detail : undefined);
+
+    // Validate attach target up front so bad flags never waste ffmpeg work or orphan temp dirs.
+    let targetTranscript: string | undefined;
+    if (opts.attach) {
+      targetTranscript = typeof opts.attach === "string"
+        ? path.resolve(opts.attach)
+        : typeof opts.transcript === "string"
+          ? path.resolve(opts.transcript)
+          : path.resolve(defaultTranscriptPath());
+      if (!fs.existsSync(targetTranscript)) {
+        throw new Error(`Transcript file not found: ${targetTranscript}`);
+      }
+    }
+
     const res = extractVideoFrames(file, {
-      startSec: typeof opts.start === "string" ? parseNum(opts.start, "--start") : undefined,
-      endSec: typeof opts.end === "string" ? parseNum(opts.end, "--end") : undefined,
-      fps: typeof opts.fps === "string" ? parseNum(opts.fps, "--fps") : undefined,
-      maxFrames: typeof opts["max-frames"] === "string" ? parseNum(opts["max-frames"], "--max-frames") : undefined,
-      width: typeof opts.width === "string" ? parseNum(opts.width, "--width") : undefined,
+      startSec,
+      endSec,
+      fps,
+      maxFrames,
+      width,
       contactSheet: Boolean(opts.contactSheet),
       outDir: typeof opts.out === "string" ? opts.out : undefined,
     });
     let attachment: ReturnType<typeof attachImagesToTranscript> | undefined;
-    if (opts.attach && res.frames.length > 0) {
-      const tPath = typeof opts.attach === "string" ? opts.attach : defaultTranscriptPath();
-      attachment = attachImagesToTranscript(tPath, res.frames.map((f) => f.path), {
-        detail: parseDetail(typeof opts.detail === "string" ? opts.detail : undefined),
+    if (targetTranscript && res.frames.length > 0) {
+      attachment = attachImagesToTranscript(targetTranscript, res.frames.map((f) => f.path), {
+        detail,
         text: typeof opts.text === "string" ? opts.text : `Video frames from ${path.basename(res.file)} (${res.frames.length} image(s))`,
       });
     }
@@ -119,10 +152,11 @@ export async function mediaCliCommand(argv: string[]): Promise<void> {
   }
 
   if (sub === "attach") {
-    if (positionals.length === 0) throw new Error("Usage: onlyloops media attach <img1> [img2...] [--transcript <path>] [--detail low|high|auto] [--text <caption...>]");
+    if (positionals.length === 0) throw new Error("Usage: onlyloops media attach <img1> [img2...] [--transcript <path>] [--detail low|high|auto] [--text <caption_text>]");
+    const detail = parseDetail(typeof opts.detail === "string" ? opts.detail : undefined);
     const tPath = typeof opts.transcript === "string" ? opts.transcript : defaultTranscriptPath();
     const res = attachImagesToTranscript(tPath, positionals, {
-      detail: parseDetail(typeof opts.detail === "string" ? opts.detail : undefined),
+      detail,
       text: typeof opts.text === "string" ? opts.text : undefined,
     });
     if (asJson) { console.log(JSON.stringify(res, null, 2)); return; }

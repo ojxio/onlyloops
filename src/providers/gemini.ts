@@ -21,8 +21,8 @@ const BLOCKED_FINISH_REASONS = new Set([
 ]);
 
 function parseDataUrlParts(url: string): { mimeType: string; data: string } | undefined {
-  if (!url.startsWith("data:")) return undefined;
-  const idx = url.indexOf(";base64,");
+  if (!/^data:/i.test(url)) return undefined;
+  const idx = url.toLowerCase().indexOf(";base64,");
   if (idx === -1) return undefined;
   const mimeType = url.slice(5, idx).trim().toLowerCase();
   const data = url.slice(idx + 8).trim();
@@ -54,6 +54,8 @@ function serializeGeminiUserParts(
         }
       } else if (resolved.missing) {
         parts.push({ text: `[image unavailable: ${resolved.missing}]` });
+      } else if (resolved.error) {
+        parts.push({ text: `[image unreadable: ${resolved.error}]` });
       }
     }
   }

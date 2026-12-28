@@ -60,9 +60,10 @@ export function inferImageMimeType(filePath?: string, buffer?: Buffer): string |
 }
 
 export function parseDataUrl(url: string): { mediaType: string; data: string } | undefined {
-  if (!url.startsWith("data:")) return undefined;
+  if (!/^data:/i.test(url)) return undefined;
   const marker = ";base64,";
-  const idx = url.indexOf(marker);
+  const lower = url.toLowerCase();
+  const idx = lower.indexOf(marker);
   if (idx === -1) return undefined;
   const mediaType = url.slice(5, idx).trim().toLowerCase();
   const data = url.slice(idx + marker.length).trim();
@@ -94,80 +95,37 @@ export function createBase64ImagePart(
   };
 }
 
-export function loadImageAsContentPart(
-  source: string,
-  options: LoadImageOptions = {},
-): Extract<MessageContentPart, { type: "input_image" }> {
+type ValidatedImageSource =
+  | { kind: "passthrough"; part: Extract<MessageContentPart, { type: "input_image" }> }
+  | { kind: "local"; localPath: string; mimeType: string; size: number };
+
+function validateImageSource(source: string, options: LoadImageOptions = {}): ValidatedImageSource {
   const trimmed = source.trim();
   if (!trimmed) throw new Error("Image source must be non-empty");
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
 
-  if (trimmed.startsWith("data:")) {
+  if (/^data:/i.test(trimmed)) {
     const parsed = parseDataUrl(trimmed);
     if (!parsed) throw new Error("Invalid base64 image data URL");
-    return createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes, detail: options.detail });
+    return {
+      kind: "passthrough",
+      part: createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes, detail: options.detail }),
+    };
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
     return {
-      type: "input_image",
-      image_url: trimmed,
-      ...(options.detail ? { detail: options.detail } : {}),
+      kind: "passthrough",
+      part: {
+        type: "input_image",
+        image_url: trimmed,
+        ...(options.detail ? { detail: options.detail } : {}),
+      },
     };
   }
 
-  const localPath = trimmed.startsWith("file://")
-    ? fileURLToPath(trimmed)
-    : path.resolve(options.cwd ?? process.cwd(), trimmed);
-  if (!fs.existsSync(localPath)) {
-    throw new Error(`Image file not found: ${localPath}`);
-  }
-  const stat = fs.statSync(localPath);
-  if (!stat.isFile()) {
-    throw new Error(`Image path is not a regular file: ${localPath}`);
-  }
-  if (stat.size === 0) {
-    throw new Error(`Image file is empty: ${localPath}`);
-  }
-  if (stat.size > maxBytes) {
-    throw new Error(`Image file exceeds max size of ${maxBytes} bytes: ${localPath}`);
-  }
-  const buf = fs.readFileSync(localPath);
-  const mimeType = inferImageMimeType(localPath, buf);
-  if (!mimeType || !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
-    throw new Error(`Unsupported or unrecognized image format: ${localPath}`);
-  }
-  return {
-    type: "input_image",
-    image_url: `data:${mimeType};base64,${buf.toString("base64")}`,
-    ...(options.detail ? { detail: options.detail } : {}),
-  };
-}
-
-export function loadImageAsFileReferencePart(
-  source: string,
-  options: LoadImageOptions = {},
-): Extract<MessageContentPart, { type: "input_image" }> {
-  const trimmed = source.trim();
-  if (!trimmed) throw new Error("Image source must be non-empty");
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
-
-  if (trimmed.startsWith("data:")) {
-    const parsed = parseDataUrl(trimmed);
-    if (!parsed) throw new Error("Invalid base64 image data URL");
-    return createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes, detail: options.detail });
-  }
-
-  if (/^https?:\/\//i.test(trimmed)) {
-    return {
-      type: "input_image",
-      image_url: trimmed,
-      ...(options.detail ? { detail: options.detail } : {}),
-    };
-  }
-
-  const localPath = trimmed.startsWith("file://")
-    ? fileURLToPath(trimmed)
+  const localPath = /^file:\/\//i.test(trimmed)
+    ? fileURLToPath(`file://${trimmed.slice(7)}`)
     : path.resolve(options.cwd ?? process.cwd(), trimmed);
   if (!fs.existsSync(localPath)) {
     throw new Error(`Image file not found: ${localPath}`);
@@ -182,10 +140,11 @@ export function loadImageAsFileReferencePart(
   if (stat.size > maxBytes) {
     throw new Error(`Image exceeds max size of ${maxBytes} bytes: ${localPath}`);
   }
-  const head = Buffer.alloc(16);
+
+  const head = Buffer.alloc(Math.min(16, stat.size));
   const fd = fs.openSync(localPath, "r");
   try {
-    fs.readSync(fd, head, 0, 16, 0);
+    fs.readSync(fd, head, 0, head.length, 0);
   } finally {
     fs.closeSync(fd);
   }
@@ -193,9 +152,32 @@ export function loadImageAsFileReferencePart(
   if (!mimeType || !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
     throw new Error(`Unsupported image file format: ${localPath}`);
   }
+  return { kind: "local", localPath, mimeType, size: stat.size };
+}
+
+export function loadImageAsContentPart(
+  source: string,
+  options: LoadImageOptions = {},
+): Extract<MessageContentPart, { type: "input_image" }> {
+  const checked = validateImageSource(source, options);
+  if (checked.kind === "passthrough") return checked.part;
+  const buf = fs.readFileSync(checked.localPath);
   return {
     type: "input_image",
-    image_url: pathToFileURL(localPath).href,
+    image_url: `data:${checked.mimeType};base64,${buf.toString("base64")}`,
+    ...(options.detail ? { detail: options.detail } : {}),
+  };
+}
+
+export function loadImageAsFileReferencePart(
+  source: string,
+  options: LoadImageOptions = {},
+): Extract<MessageContentPart, { type: "input_image" }> {
+  const checked = validateImageSource(source, options);
+  if (checked.kind === "passthrough") return checked.part;
+  return {
+    type: "input_image",
+    image_url: pathToFileURL(checked.localPath).href,
     ...(options.detail ? { detail: options.detail } : {}),
   };
 }
@@ -226,10 +208,10 @@ export function summarizeUserPrompt(input: UserPromptInput): string {
       imageCount += 1;
     }
   }
-  const body = texts.join("\n").trim();
-  if (body && imageCount > 0) return `${body} [${imageCount} image${imageCount > 1 ? "s" : ""}]`;
-  if (body) return body;
-  return imageCount > 0 ? `[${imageCount} image${imageCount > 1 ? "s" : ""}]` : "";
+  const textPart = texts.join("\n").trim();
+  if (imageCount === 0) return textPart;
+  const imgLabel = imageCount === 1 ? "[1 image]" : `[${imageCount} images]`;
+  return textPart ? `${textPart} ${imgLabel}` : imgLabel;
 }
 
 export * from "./media.js";

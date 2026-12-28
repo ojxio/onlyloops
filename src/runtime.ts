@@ -61,7 +61,7 @@ export interface AssembleKernelParams {
   memorySearchSessionsRoot?: string;
   /** Enable or disable the conditional memory-search prompt fragment (disabled in unscoped IM/Feishu hosts). */
   memorySearch?: boolean;
-  /** Advertise compact built-in skills hint (default: true). */
+  /** Advertise compact built-in skills hint (default: false; opt-in via true or ONLYLOOPS_BUILTIN_SKILLS=1). */
   builtinSkills?: boolean;
 }
 

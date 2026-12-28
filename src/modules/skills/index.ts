@@ -66,7 +66,6 @@ export interface PromptTemplateOptions {
   env?: NodeJS.ProcessEnv;
   paths?: string[];
   includeDefaults?: boolean;
-  includeBuiltins?: boolean;
 }
 
 export interface ParsedFrontmatter {
@@ -450,11 +449,6 @@ export function expandSkillCommand(
   return { skill: loaded.skill, expanded, args };
 }
 
-/**
- * Progressive-disclosure Agent Skills host module.
- * Injects ZERO resident context by default (`includeCatalogInPrompt: false`).
- * When explicitly enabled, snapshots `<available_skills>` once at module creation so prompt caches stay stable.
- */
 export function formatCompactSkillsHint(skills: SkillEntry[]): string {
   const visible = skills.filter((s) => !s.disableModelInvocation);
   if (visible.length === 0) return "";
@@ -462,6 +456,11 @@ export function formatCompactSkillsHint(skills: SkillEntry[]): string {
   return `Skills (run \`onlyloops skill show <name>\` only when relevant): ${items}`;
 }
 
+/**
+ * Progressive-disclosure Agent Skills host module.
+ * Injects ZERO resident context by default (`includeCatalogInPrompt: false`).
+ * When explicitly enabled, snapshots `<available_skills>` once at module creation so prompt caches stay stable.
+ */
 export function createSkillsModule(options: SkillsModuleOptions = {}): OnlyLoopsModule {
   let fragment: string | undefined;
   if (options.includeCatalogInPrompt === true) {

@@ -225,33 +225,47 @@ export function parseAnthropicObject(json: Record<string, unknown>, providerId: 
 }
 
 function parseDataUrlParts(url: string): { mediaType: string; data: string } | undefined {
-  if (!url.startsWith("data:")) return undefined;
-  const idx = url.indexOf(";base64,");
+  if (!/^data:/i.test(url)) return undefined;
+  const idx = url.toLowerCase().indexOf(";base64,");
   if (idx === -1) return undefined;
   const mediaType = url.slice(5, idx).trim().toLowerCase();
   const data = url.slice(idx + 8).trim();
   return mediaType && data ? { mediaType, data } : undefined;
 }
 
-export function resolveLocalImageUrl(url: string): { url?: string; missing?: string } {
-  if (url.startsWith("data:") || url.startsWith("http://") || url.startsWith("https://")) {
+export function resolveLocalImageUrl(url: string): { url?: string; missing?: string; error?: string } {
+  if (/^data:/i.test(url) || /^https?:\/\//i.test(url)) {
     return { url };
   }
   let localPath: string | undefined;
-  if (url.startsWith("file://")) {
-    try { localPath = fileURLToPath(url); } catch { return { missing: url }; }
+  if (/^file:\/\//i.test(url)) {
+    try { localPath = fileURLToPath(`file://${url.slice(7)}`); } catch (error) {
+      return { error: `invalid file URL (${error instanceof Error ? error.message : String(error)})` };
+    }
   } else if (path.isAbsolute(url)) {
     localPath = url;
   }
   if (!localPath) return { url };
   try {
     return { url: loadImageAsContentPart(localPath).image_url };
-  } catch {
-    return { missing: path.basename(localPath) || localPath };
+  } catch (error) {
+    const label = path.basename(localPath) || localPath;
+    const msg = error instanceof Error ? error.message : String(error);
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || /not found/i.test(msg)) {
+      return { missing: label };
+    }
+    return { error: `${label}: ${msg}` };
   }
 }
 
-function normalizedImagePart(part: { image_url?: ImageUrlValue; detail?: "auto" | "low" | "high" }): { url?: string; missing?: string; detail?: "auto" | "low" | "high" } | undefined {
+function formatImageFallback(image: { missing?: string; error?: string }): string | undefined {
+  if (image.missing) return `[image unavailable: ${image.missing}]`;
+  if (image.error) return `[image unreadable: ${image.error}]`;
+  return undefined;
+}
+
+function normalizedImagePart(part: { image_url?: ImageUrlValue; detail?: "auto" | "low" | "high" }): { url?: string; missing?: string; error?: string; detail?: "auto" | "low" | "high" } | undefined {
   let rawUrl: string | undefined;
   let detail: "auto" | "low" | "high" | undefined;
   if (typeof part.image_url === "string" && part.image_url) {
@@ -277,7 +291,7 @@ export function serializeResponsesMessageContent(
     const image = normalizedImagePart(part);
     if (image) {
       if (image.url) parts.push({ type: "input_image", image_url: image.url, ...(image.detail ? { detail: image.detail } : {}) });
-      else if (image.missing) parts.push({ type: textType, text: `[image unavailable: ${image.missing}]` });
+      else { const fb = formatImageFallback(image); if (fb) parts.push({ type: textType, text: fb }); }
     } else if (typeof part.text === "string") {
       parts.push({ type: textType, text: part.text });
     }
@@ -302,8 +316,9 @@ export function transcriptToChatMessages(systemPrompt: string, items: Transcript
                 type: "image_url",
                 image_url: { url: image.url, ...(image.detail ? { detail: image.detail } : {}) },
               });
-            } else if (image.missing) {
-              parts.push({ type: "text", text: `[image unavailable: ${image.missing}]` });
+            } else {
+              const fb = formatImageFallback(image);
+              if (fb) parts.push({ type: "text", text: fb });
             }
           } else if (typeof p.text === "string" && p.text) {
             parts.push({ type: "text", text: p.text });
@@ -378,8 +393,9 @@ export function transcriptToAnthropicMessages(
                   source: { type: "url", url: image.url },
                 });
               }
-            } else if (image.missing) {
-              pushBlock(role, { type: "text", text: `[image unavailable: ${image.missing}]` });
+            } else {
+              const fb = formatImageFallback(image);
+              if (fb) pushBlock(role, { type: "text", text: fb });
             }
           } else if (typeof p.text === "string" && p.text) {
             pushBlock(role, { type: "text", text: p.text });

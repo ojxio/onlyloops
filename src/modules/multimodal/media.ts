@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ImageDetail } from "../../core/types.js";
 import { loadImageAsFileReferencePart } from "./index.js";
 
@@ -56,6 +57,13 @@ const DEFAULT_MAX_FRAMES = 12;
 const HARD_MAX_FRAMES = 32;
 const DEFAULT_FRAME_WIDTH = 384;
 const HARD_MAX_WIDTH = 1280;
+const LOCK_STALE_MS = 15_000;
+const LOCK_TIMEOUT_MS = 5_000;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms: number): void {
+  Atomics.wait(SLEEP_BUF, 0, 0, Math.max(1, ms));
+}
 
 function hasBinary(cmd: string): boolean {
   const res = spawnSync(cmd, ["-version"], { encoding: "utf-8", timeout: 5000 });
@@ -81,6 +89,18 @@ export function recommendOverviewSampling(durationSec: number): { fps: number; w
   if (dur > 300) fps = Math.min(fps, 0.2);
   fps = Math.max(0.02, Math.min(2, Number(fps.toFixed(3))));
   return { fps, width: DEFAULT_FRAME_WIDTH, maxFrames: DEFAULT_MAX_FRAMES };
+}
+
+export function validateVideoWindow(startSec?: number, endSec?: number): void {
+  if (startSec !== undefined && (!Number.isFinite(startSec) || startSec < 0)) {
+    throw new Error(`Invalid startSec: ${String(startSec)} (must be >= 0)`);
+  }
+  if (endSec !== undefined && (!Number.isFinite(endSec) || endSec <= 0)) {
+    throw new Error(`Invalid endSec: ${String(endSec)} (must be > 0)`);
+  }
+  if (startSec !== undefined && endSec !== undefined && endSec <= startSec) {
+    throw new Error(`Invalid time window: endSec (${endSec}) must be greater than startSec (${startSec}).`);
+  }
 }
 
 function inspectVideoWithFfprobe(filePath: string): VideoMetadata | undefined {
@@ -174,27 +194,65 @@ function extractFramesWithFfmpeg(filePath: string, outDir: string, opts: {
   width: number;
   contactSheet: boolean;
 }): ExtractVideoFramesResult {
-  const args: string[] = ["-hide_banner", "-loglevel", "error", "-y"];
-  if (opts.startSec !== undefined && opts.startSec > 0) args.push("-ss", String(opts.startSec));
-  args.push("-i", filePath);
-  if (opts.endSec !== undefined && opts.endSec > 0) {
-    const dur = opts.startSec !== undefined ? Math.max(0.1, opts.endSec - opts.startSec) : opts.endSec;
-    args.push("-t", String(dur));
-  }
-  const scaleFilter = `scale='min(${opts.width},iw)':-2`;
-  if (opts.contactSheet) {
-    const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(opts.maxFrames))));
-    const rows = Math.max(1, Math.ceil(opts.maxFrames / cols));
-    const sheetPath = path.join(outDir, "contact-sheet.jpg");
+  const frameDir = opts.contactSheet ? path.join(outDir, `.frames-${crypto.randomBytes(4).toString("hex")}`) : outDir;
+  fs.mkdirSync(frameDir, { recursive: true });
+  try {
+    const args: string[] = ["-hide_banner", "-loglevel", "error", "-y"];
+    if (opts.startSec !== undefined && opts.startSec > 0) args.push("-ss", String(opts.startSec));
+    args.push("-i", filePath);
+    if (opts.endSec !== undefined) {
+      const dur = opts.startSec !== undefined ? opts.endSec - opts.startSec : opts.endSec;
+      args.push("-t", String(dur));
+    }
+    const scaleFilter = `scale='min(${opts.width},iw)':-2`;
+    const pattern = path.join(frameDir, "frame-%03d.jpg");
     args.push(
-      "-vf", `fps=${opts.fps},${scaleFilter},tile=${cols}x${rows}`,
-      "-frames:v", "1",
+      "-vf", `fps=${opts.fps},${scaleFilter}`,
+      "-frames:v", String(opts.maxFrames),
       "-q:v", "4",
-      sheetPath,
+      pattern,
     );
     const res = spawnSync("ffmpeg", args, { encoding: "utf-8", timeout: 60_000 });
     if (res.error || res.status !== 0) {
-      throw new Error(`ffmpeg contact-sheet failed: ${(res.stderr || res.stdout || "").trim() || String(res.error)}`);
+      throw new Error(`ffmpeg frame extraction failed: ${(res.stderr || res.stdout || "").trim() || String(res.error)}`);
+    }
+    const files = fs.readdirSync(frameDir).filter((f) => /^frame-\d+\.jpg$/.test(f)).sort();
+    if (!opts.contactSheet) {
+      const frames: ExtractedFrame[] = files.map((f) => {
+        const full = path.join(frameDir, f);
+        return { path: full, bytes: fs.statSync(full).size };
+      });
+      return {
+        file: filePath,
+        outDir,
+        frames,
+        totalBytes: frames.reduce((acc, f) => acc + f.bytes, 0),
+        backend: "ffmpeg",
+      };
+    }
+
+    if (files.length === 0) {
+      return { file: filePath, outDir, frames: [], totalBytes: 0, backend: "ffmpeg" };
+    }
+    // Size the contact-sheet grid to the exact extracted frame count so short clips never pad empty black tiles.
+    const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(files.length))));
+    const rows = Math.max(1, Math.ceil(files.length / cols));
+    const sheetPath = path.join(outDir, "contact-sheet.jpg");
+    const stitch = spawnSync(
+      "ffmpeg",
+      [
+        "-hide_banner", "-loglevel", "error", "-y",
+        "-framerate", "1",
+        "-i", pattern,
+        "-vf", `tile=${cols}x${rows}`,
+        "-frames:v", "1",
+        "-q:v", "4",
+        sheetPath,
+      ],
+      { encoding: "utf-8", timeout: 30_000 },
+    );
+    if (stitch.error || stitch.status !== 0) {
+      throw new Error(`ffmpeg contact-sheet failed: ${(stitch.stderr || stitch.stdout || "").trim() || String(stitch.error)}`);
     }
     const bytes = fs.existsSync(sheetPath) ? fs.statSync(sheetPath).size : 0;
     return {
@@ -205,30 +263,11 @@ function extractFramesWithFfmpeg(filePath: string, outDir: string, opts: {
       totalBytes: bytes,
       backend: "ffmpeg",
     };
+  } finally {
+    if (opts.contactSheet) {
+      try { fs.rmSync(frameDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
   }
-  const pattern = path.join(outDir, "frame-%03d.jpg");
-  args.push(
-    "-vf", `fps=${opts.fps},${scaleFilter}`,
-    "-frames:v", String(opts.maxFrames),
-    "-q:v", "4",
-    pattern,
-  );
-  const res = spawnSync("ffmpeg", args, { encoding: "utf-8", timeout: 60_000 });
-  if (res.error || res.status !== 0) {
-    throw new Error(`ffmpeg frame extraction failed: ${(res.stderr || res.stdout || "").trim() || String(res.error)}`);
-  }
-  const files = fs.readdirSync(outDir).filter((f) => /^frame-\d+\.jpg$/.test(f)).sort();
-  const frames: ExtractedFrame[] = files.map((f) => {
-    const full = path.join(outDir, f);
-    return { path: full, bytes: fs.statSync(full).size };
-  });
-  return {
-    file: filePath,
-    outDir,
-    frames,
-    totalBytes: frames.reduce((acc, f) => acc + f.bytes, 0),
-    backend: "ffmpeg",
-  };
 }
 
 function extractFramesWithPythonCv2(filePath: string, outDir: string, opts: {
@@ -247,8 +286,8 @@ function extractFramesWithPythonCv2(filePath: string, outDir: string, opts: {
     "vfps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)",
     "total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)",
     "dur = total / vfps if vfps > 0 else 0.0",
-    "start = max(0.0, float(cfg.get('startSec') or 0.0))",
-    "end = float(cfg.get('endSec') or dur or 1e9)",
+    "start = max(0.0, float(cfg['startSec'])) if cfg.get('startSec') is not None else 0.0",
+    "end = float(cfg['endSec']) if cfg.get('endSec') is not None else (dur if dur > 0 else 1e9)",
     "step = 1.0 / max(0.01, float(cfg['fps']))",
     "max_n = int(cfg['maxFrames'])",
     "max_w = int(cfg['width'])",
@@ -307,6 +346,7 @@ function extractFramesWithPythonCv2(filePath: string, outDir: string, opts: {
 export function extractVideoFrames(rawPath: string, options: ExtractVideoFramesOptions = {}): ExtractVideoFramesResult {
   const filePath = path.resolve(rawPath);
   if (!fs.existsSync(filePath)) throw new Error(`Video file not found: ${filePath}`);
+  validateVideoWindow(options.startSec, options.endSec);
   const maxFrames = Math.max(1, Math.min(HARD_MAX_FRAMES, Math.floor(options.maxFrames ?? DEFAULT_MAX_FRAMES)));
   const width = Math.max(64, Math.min(HARD_MAX_WIDTH, Math.floor(options.width ?? DEFAULT_FRAME_WIDTH)));
   let fps = options.fps;
@@ -337,45 +377,101 @@ export function extractVideoFrames(rawPath: string, options: ExtractVideoFramesO
     : extractFramesWithPythonCv2(filePath, outDir, norm);
 }
 
+function withTranscriptLock<T>(transcriptPath: string, fn: () => T): T {
+  const lockPath = `${transcriptPath}.attach.lock`;
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let acquired = false;
+  while (Date.now() < deadline) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      try {
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, createdAtMs: Date.now() }));
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") throw error;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+          const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+          try {
+            fs.renameSync(lockPath, stalePath);
+            fs.rmSync(stalePath, { force: true });
+          } catch { /* another waiter won the stale rename */ }
+        }
+      } catch { /* lock released concurrently */ }
+      sleepMs(15);
+    }
+  }
+  if (!acquired) {
+    throw new Error(`Timed out waiting for transcript attach lock: ${lockPath}`);
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.rmSync(lockPath, { force: true }); } catch { /* ignore */ }
+  }
+}
+
 export function attachImagesToTranscript(
   transcriptPath: string,
-  imagePaths: string[],
-  options: { detail?: ImageDetail; text?: string } = {},
+  imageSources: string[],
+  options: { detail?: ImageDetail; text?: string; cwd?: string } = {},
 ): AttachImagesResult {
-  if (imagePaths.length === 0) throw new Error("At least one image path is required.");
+  if (imageSources.length === 0) throw new Error("At least one image path is required.");
   const resolvedTranscript = path.resolve(transcriptPath);
   if (!fs.existsSync(resolvedTranscript)) {
     throw new Error(`Transcript file not found: ${resolvedTranscript}`);
   }
   const attached: Array<{ path: string; url: string; bytes: number }> = [];
-  for (const raw of imagePaths) {
-    const full = path.resolve(raw);
-    const part = loadImageAsFileReferencePart(full, { detail: options.detail });
-    attached.push({ path: full, url: part.image_url, bytes: fs.statSync(full).size });
+  for (const raw of imageSources) {
+    const part = loadImageAsFileReferencePart(raw, { cwd: options.cwd, detail: options.detail });
+    let resolvedPath = raw;
+    let bytes = 0;
+    if (/^file:\/\//i.test(part.image_url)) {
+      resolvedPath = fileURLToPath(`file://${part.image_url.slice(7)}`);
+      bytes = fs.statSync(resolvedPath).size;
+    } else if (/^data:/i.test(part.image_url)) {
+      bytes = Buffer.byteLength(part.image_url, "utf-8");
+    }
+    attached.push({ path: resolvedPath, url: part.image_url, bytes });
   }
 
-  const parsed = JSON.parse(fs.readFileSync(resolvedTranscript, "utf-8")) as { items?: unknown[] };
-  if (!parsed || !Array.isArray(parsed.items)) {
-    throw new Error(`Invalid transcript JSON (missing items array): ${resolvedTranscript}`);
-  }
-  const parts: Array<Record<string, unknown>> = [];
-  const caption = options.text?.trim() || `Attached ${attached.length} local image(s): ${attached.map((a) => path.basename(a.path)).join(", ")}`;
-  parts.push({ type: "input_text", text: caption });
-  for (const a of attached) {
-    parts.push({
-      type: "input_image",
-      image_url: a.url,
-      ...(options.detail ? { detail: options.detail } : {}),
-    });
-  }
-  parsed.items.push({ type: "message", role: "user", content: parts });
-  const tmp = `${resolvedTranscript}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2) + "\n", "utf-8");
-    fs.renameSync(tmp, resolvedTranscript);
-  } catch (error) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw error;
-  }
-  return { transcriptPath: resolvedTranscript, attached };
+  return withTranscriptLock(resolvedTranscript, () => {
+    const rawParsed = JSON.parse(fs.readFileSync(resolvedTranscript, "utf-8")) as unknown;
+    const isTopLevelArray = Array.isArray(rawParsed);
+    const items = isTopLevelArray
+      ? (rawParsed as unknown[])
+      : rawParsed && typeof rawParsed === "object" && Array.isArray((rawParsed as { items?: unknown[] }).items)
+        ? (rawParsed as { items: unknown[] }).items
+        : undefined;
+    if (!items) {
+      throw new Error(`Invalid transcript JSON (expected {"items": [...]} or top-level array): ${resolvedTranscript}`);
+    }
+    const parts: Array<Record<string, unknown>> = [];
+    const caption = options.text?.trim() || `Attached ${attached.length} local image(s): ${attached.map((a) => path.basename(a.path)).join(", ")}`;
+    parts.push({ type: "input_text", text: caption });
+    for (const a of attached) {
+      parts.push({
+        type: "input_image",
+        image_url: a.url,
+        ...(options.detail ? { detail: options.detail } : {}),
+      });
+    }
+    items.push({ type: "message", role: "user", content: parts });
+    const serialized = JSON.stringify(isTopLevelArray ? items : rawParsed, null, 2) + "\n";
+    const tmp = `${resolvedTranscript}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+    try {
+      fs.writeFileSync(tmp, serialized, "utf-8");
+      fs.renameSync(tmp, resolvedTranscript);
+    } catch (error) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      throw error;
+    }
+    return { transcriptPath: resolvedTranscript, attached };
+  });
 }
