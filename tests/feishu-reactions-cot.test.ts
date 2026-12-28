@@ -498,8 +498,17 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       const start = (nativeCot = true) => new FeishuSessionBridge({
         gate: new ApprovalGate(), messenger, nativeCot, locale: "en",
         wiring: { store: new ChatBindingStore({ filePath }), ownerIds: [] },
-        createSession: () => ({ subscribe: () => () => {}, abort() {},
-          async run() { return { text: "Done", stopReason: "completed" }; } }),
+        createSession: () => {
+          let emit: ((ev: KernelEvent) => void) | undefined;
+          return {
+            subscribe(fn) { emit = fn; return () => { emit = undefined; }; },
+            abort() {},
+            async run() {
+              emit?.({ type: "reasoning_delta", sessionId: "s", turn: 1, delta: "thinking" });
+              return { text: "Done", stopReason: "completed" };
+            },
+          };
+        },
       });
       let bridge = start();
       const send = (chatId: string, text: string, messageId: string) => bridge.handleMessage({
@@ -556,10 +565,14 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       gate: new ApprovalGate(),
       onError: e => errors.push(e),
       createSession(): FeishuSessionHost {
+        let emit: ((ev: KernelEvent) => void) | undefined;
         return {
-          subscribe: () => () => {},
+          subscribe(fn) { emit = fn; return () => { emit = undefined; }; },
           abort() {},
-          async run() { return { text: "Fallback ok", stopReason: "completed" }; },
+          async run() {
+            emit?.({ type: "tool_start", sessionId: "s", turn: 1, callId: "c1", command: "echo hi" });
+            return { text: "Fallback ok", stopReason: "completed" };
+          },
         };
       },
     });
@@ -654,7 +667,15 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       gate: new ApprovalGate(),
       onError: error => errors.push(error),
       createSession(): FeishuSessionHost {
-        return { subscribe: () => () => {}, abort() {}, async run() { return { text: "answer", stopReason: "completed" }; } };
+        let emit: ((ev: KernelEvent) => void) | undefined;
+        return {
+          subscribe(fn) { emit = fn; return () => { emit = undefined; }; },
+          abort() {},
+          async run() {
+            emit?.({ type: "reasoning_delta", sessionId: "s", turn: 1, delta: "finishing" });
+            return { text: "answer", stopReason: "completed" };
+          },
+        };
       },
     });
 
@@ -795,10 +816,12 @@ describe("FeishuSessionBridge reactions & native CoT integration", () => {
       messenger,
       gate,
       createSession(sessionId): FeishuSessionHost {
+        let emit: ((ev: KernelEvent) => void) | undefined;
         return {
-          subscribe: () => () => {},
+          subscribe(fn) { emit = fn; return () => { emit = undefined; }; },
           abort() { gate.cancelSession(sessionId); },
           async run() {
+            emit?.({ type: "tool_start", sessionId, turn: 1, callId: "c1", command: "rm -rf /tmp/x" });
             const ok = await gate.requestApproval({ sessionId, command: "rm -rf /tmp/x", reason: "confirm" });
             return { text: ok ? "ok" : "", stopReason: ok ? "completed" : "cancelled" };
           },

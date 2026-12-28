@@ -12,7 +12,16 @@ import {
   type FeishuSessionHost,
 } from "../src/modules/protocol-im/index.js";
 
-function makeBridge(runImpl: () => Promise<{ text: string; stopReason: "completed" | "max_turns" | "cancelled" }>, opts?: { nativeCot?: boolean }) {
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+function makeBridge(
+  runImpl: (emit: (ev: KernelEvent) => void) => Promise<{ text: string; stopReason: "completed" | "max_turns" | "cancelled" }>,
+  opts?: { nativeCot?: boolean; createCotImpl?: () => Promise<{ cotId: string; messageId: string }> },
+) {
   const sentCards: FeishuCard[] = [];
   const cotCompleted: Array<{ reason: "done" | "error" }> = [];
   const cotEvents: FeishuCotEvent[] = [];
@@ -38,7 +47,7 @@ function makeBridge(runImpl: () => Promise<{ text: string; stopReason: "complete
     }),
     ...(opts?.nativeCot
       ? {
-          createCot: vi.fn(async () => ({ cotId: "cot_1", messageId: "om_cot_1" })),
+          createCot: vi.fn(opts.createCotImpl ?? (async () => ({ cotId: "cot_1", messageId: "om_cot_1" }))),
           appendCot: vi.fn(async (_cotId: string, _mid: string, events: FeishuCotEvent[]) => {
             cotEvents.push(...events);
           }),
@@ -50,13 +59,16 @@ function makeBridge(runImpl: () => Promise<{ text: string; stopReason: "complete
   };
 
   const listeners = new Set<(ev: KernelEvent) => void>();
+  const emit = (ev: KernelEvent) => {
+    for (const fn of listeners) fn(ev);
+  };
   const host: FeishuSessionHost = {
     subscribe(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
     },
     async run() {
-      return runImpl();
+      return runImpl(emit);
     },
     abort() {},
   };
@@ -96,16 +108,45 @@ describe("Feishu NO_REPLY silent suppression", () => {
     expect(isFeishuNoReply("")).toBe(false);
   });
 
-  it("suppresses outbound card delivery on exact NO_REPLY while settling reactions and CoT", async () => {
-    const ctx = makeBridge(async () => ({ text: "  NO_REPLY \n", stopReason: "completed" }), { nativeCot: true });
+  it("emits zero bubbles (no CoT Working, no final card) on quiet NO_REPLY", async () => {
+    const ctx = makeBridge(async (emit) => {
+      emit({ type: "reasoning_delta", sessionId: "s", turn: 1, delta: "   " });
+      emit({ type: "text_delta", sessionId: "s", turn: 1, delta: "NO_REPLY" });
+      emit({ type: "turn_end", sessionId: "s", turn: 1, stopReason: "stop", text: "NO_REPLY", usage: { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }, providerId: "p", model: "m" });
+      return { text: "  NO_REPLY \n", stopReason: "completed" };
+    }, { nativeCot: true });
     await ctx.sendMessage("om_1", "daily retro ping");
     await ctx.bridge.waitForBackgroundTasks();
 
+    expect(ctx.messenger.createCot).not.toHaveBeenCalled();
+    expect(ctx.messenger.completeCot).not.toHaveBeenCalled();
     expect(ctx.sentCards).toHaveLength(0);
     expect(ctx.messenger.sendCard).not.toHaveBeenCalled();
     expect(ctx.messenger.replyCard).not.toHaveBeenCalled();
-    expect(ctx.cotCompleted).toEqual([{ reason: "done" }]);
     expect(ctx.reactions.some((r) => r === "+OK")).toBe(true);
+    expect(ctx.onError).not.toHaveBeenCalled();
+    ctx.bridge.stop();
+  });
+
+  it("lazily starts and cleanly finishes CoT on tool_start even if final reply is NO_REPLY", async () => {
+    const gate = deferred<{ cotId: string; messageId: string }>();
+    const ctx = makeBridge(async (emit) => {
+      emit({ type: "tool_start", sessionId: "s", turn: 1, callId: "c1", command: "date" });
+      // Release createCot slightly after run() returns to verify finish() awaits the in-flight start.
+      setTimeout(() => gate.resolve({ cotId: "cot_late", messageId: "om_cot_late" }), 10);
+      return { text: "NO_REPLY", stopReason: "completed" };
+    }, { nativeCot: true, createCotImpl: () => gate.promise });
+
+    await ctx.sendMessage("om_2", "check quietly");
+    await ctx.bridge.waitForBackgroundTasks();
+
+    expect(ctx.messenger.createCot).toHaveBeenCalledTimes(1);
+    const eventTypes = ctx.cotEvents.map((e) => e.event_type);
+    expect(eventTypes[0]).toBe("RUN_STARTED");
+    expect(eventTypes).toContain("TOOL_CALL_START");
+    expect(eventTypes.at(-1)).toBe("RUN_FINISHED");
+    expect(ctx.cotCompleted).toEqual([{ reason: "done" }]);
+    expect(ctx.sentCards).toHaveLength(0);
     expect(ctx.onError).not.toHaveBeenCalled();
     ctx.bridge.stop();
   });
@@ -120,7 +161,7 @@ describe("Feishu NO_REPLY silent suppression", () => {
     ] as const) {
       const ctx = makeBridge(fn);
       await ctx.sendMessage(`om_${label}`, "check");
-        await ctx.bridge.waitForBackgroundTasks();
+      await ctx.bridge.waitForBackgroundTasks();
       expect(ctx.sentCards.length, `${label} should still send a card`).toBe(1);
       ctx.bridge.stop();
     }

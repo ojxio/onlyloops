@@ -586,7 +586,7 @@ export class FeishuSessionBridge {
     try {
       if (canCot) {
         const useThreadOrigin = Boolean(threadId || s.threadId || this.options.replyInThread);
-        const candidate = new FeishuNativeCotSession({
+        cot = new FeishuNativeCotSession({
           transport: {
             createCot: (chatId, opts) => messenger.createCot!(chatId, opts),
             appendCot: (cotId, messageId, events) => messenger.appendCot!(cotId, messageId, events),
@@ -597,12 +597,9 @@ export class FeishuSessionBridge {
           runId: `run-${Date.now()}`,
           originMessageId: useThreadOrigin ? anchor : undefined,
           replyInThread: useThreadOrigin && Boolean(anchor),
+          onStarted: handle => this.recordBotMessage(s, handle.messageId),
           onError: this.options.onError,
         });
-        if (await candidate.start()) {
-          cot = candidate;
-          this.recordBotMessage(s, candidate.messageId);
-        }
       }
       active.refresh = () => { void refreshApproval(); };
       const adapter = createIMAdapterModule({ tracker, onIMEvent: () => {} });
