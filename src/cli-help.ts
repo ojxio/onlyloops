@@ -246,7 +246,7 @@ Options
   --around <entry_id>      Target entry for search show
   -C, --context <n>        Entries before/after target for search show (default 3, max 50)
   --full                   Show full untruncated entry text in search show
-  --sessions-dir <dir>     Override settings.sessionsDir or ~/.onlyloops/sessions
+  --sessions-dir <dir>     Override ONLYLOOPS_SESSIONS_DIR, settings.sessionsDir, or ~/.onlyloops/sessions
   --json                   Emit NDJSON structured result (schema_version 1)`,
     sessions: `Usage: onlyloops sessions [options]
 
@@ -254,7 +254,7 @@ Browse recent sessions, newest first
   --limit <n>          Page size (default ${pageLimits.default_limit}, maximum ${pageLimits.max_limit})
   --cursor <token>     Continue from next_cursor
   --cwd <dir>          Filter by exact working directory
-  --sessions-dir <dir> Override settings.sessionsDir or ~/.onlyloops/sessions
+  --sessions-dir <dir> Override ONLYLOOPS_SESSIONS_DIR, settings.sessionsDir, or ~/.onlyloops/sessions
 
 Search
   --json               Compact page with one-line previews and shared file templates
