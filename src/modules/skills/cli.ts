@@ -7,7 +7,7 @@ function printSkillHelp(): void {
 Discover and inspect progressive-disclosure Agent Skills and Prompt Templates.
 
 Subcommands:
-  onlyloops skill list [--json] [--cwd <dir>]            List discovered skills and diagnostics
+  onlyloops skill list [--builtins] [--json] [--cwd <dir>]            List discovered skills and diagnostics
   onlyloops skill show <name> [--json] [--cwd <dir>]     Print full SKILL.md content for a skill
   onlyloops skill prompts [--json] [--cwd <dir>]         List discovered prompt templates`);
 }
@@ -27,7 +27,7 @@ export async function skillCommand(
   const json = Boolean(flags.json);
 
   if (sub === "list") {
-    const result = discoverSkills({ cwd, onlyloopsHome });
+    const result = discoverSkills({ cwd, onlyloopsHome, includeBuiltins: Boolean(flags.builtins) });
     if (json) {
       console.log(JSON.stringify(result, null, 2));
       return;
@@ -49,7 +49,7 @@ export async function skillCommand(
   if (sub === "show") {
     const name = positionals[1];
     if (!name) throw new Error("Usage: onlyloops skill show <name> [--json] [--cwd <dir>]");
-    const loaded = loadSkillContent(name, { cwd, onlyloopsHome });
+    const loaded = loadSkillContent(name, { cwd, onlyloopsHome, includeBuiltins: true });
     if (!loaded) {
       throw new Error(`Skill "${name}" not found. Run "onlyloops skill list" to see available skills.`);
     }

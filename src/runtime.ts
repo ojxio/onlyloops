@@ -15,6 +15,7 @@ import {
 } from "./modules/mcp-bridge/index.js";
 import { createMeterXRayModule } from "./modules/meter-xray/index.js";
 import { createMemorySearchModule } from "./modules/memory-search/index.js";
+import { createSkillsModule } from "./modules/skills/index.js";
 import { createSandboxGuardModule, type CommandGuardian, type SandboxMode } from "./modules/sandbox-guard/index.js";
 import { createTreeSessionModule } from "./modules/tree-session/index.js";
 import {
@@ -60,6 +61,8 @@ export interface AssembleKernelParams {
   memorySearchSessionsRoot?: string;
   /** Enable or disable the conditional memory-search prompt fragment (disabled in unscoped IM/Feishu hosts). */
   memorySearch?: boolean;
+  /** Advertise compact built-in skills hint (default: false; opt-in via true or ONLYLOOPS_BUILTIN_SKILLS=1). */
+  builtinSkills?: boolean;
 }
 
 export interface AssembledKernel {
@@ -112,6 +115,12 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
     enabled: params.memorySearch,
     env: searchEnv,
   });
+  const skillsMod = createSkillsModule({
+    includeDefaults: false,
+    includeBuiltins: true,
+    includeCatalogInPrompt: params.builtinSkills ?? process.env.ONLYLOOPS_BUILTIN_SKILLS === "1",
+    catalogFormat: "compact",
+  });
   const userInstructionsMod = createUserInstructionsModule({
     onlyloopsHome: params.onlyloopsHome,
     cwd: params.cwd,
@@ -155,6 +164,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
       userInstructionsMod,
       ...(hostSystemPromptMod ? [hostSystemPromptMod] : []),
       memorySearchMod,
+      skillsMod,
       ...(params.extraModules ?? []),
     ],
   });

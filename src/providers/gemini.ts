@@ -1,3 +1,4 @@
+import { prepareTranscriptImages } from "../modules/multimodal/index.js";
 import type {
   BashToolCall,
   ModelSpec,
@@ -9,7 +10,7 @@ import type {
   TranscriptItem,
   UsageMetrics,
 } from "../core/types.js";
-import { ProviderRequestError, buildRequestHeaders, hasUsableBashJson, parseBashToolCall, userAgent } from "./wire-format.js";
+import { ProviderRequestError, buildRequestHeaders, hasUsableBashJson, parseBashToolCall, resolveLocalImageUrl, userAgent } from "./wire-format.js";
 
 const BLOCKED_FINISH_REASONS = new Set([
   "SAFETY",
@@ -21,8 +22,8 @@ const BLOCKED_FINISH_REASONS = new Set([
 ]);
 
 function parseDataUrlParts(url: string): { mimeType: string; data: string } | undefined {
-  if (!url.startsWith("data:")) return undefined;
-  const idx = url.indexOf(";base64,");
+  if (!/^data:/i.test(url)) return undefined;
+  const idx = url.toLowerCase().indexOf(";base64,");
   if (idx === -1) return undefined;
   const mimeType = url.slice(5, idx).trim().toLowerCase();
   const data = url.slice(idx + 8).trim();
@@ -37,12 +38,26 @@ function serializeGeminiUserParts(
   for (const p of content) {
     if ((p.type === "input_text" || p.type === "text") && typeof p.text === "string") {
       parts.push({ text: p.text });
-    } else if (p.type === "input_image" && typeof p.image_url === "string") {
-      const dataUrl = parseDataUrlParts(p.image_url);
-      if (dataUrl) {
-        parts.push({ inlineData: { mimeType: dataUrl.mimeType, data: dataUrl.data } });
-      } else {
-        parts.push({ fileData: { fileUri: p.image_url, mimeType: "image/png" } });
+    } else if (p.type === "input_image" && p.image_url) {
+      const rawUrl = typeof p.image_url === "string"
+        ? p.image_url
+        : typeof p.image_url === "object" && typeof p.image_url.url === "string"
+          ? p.image_url.url
+          : "";
+      if (!rawUrl) continue;
+      const detail = typeof p.image_url === "object" ? (p.image_url.detail ?? p.detail) : p.detail;
+      const resolved = resolveLocalImageUrl(rawUrl, detail);
+      if (resolved.url) {
+        const dataUrl = parseDataUrlParts(resolved.url);
+        if (dataUrl) {
+          parts.push({ inlineData: { mimeType: dataUrl.mimeType, data: dataUrl.data } });
+        } else {
+          parts.push({ fileData: { fileUri: resolved.url, mimeType: "image/png" } });
+        }
+      } else if (resolved.missing) {
+        parts.push({ text: `[image unavailable: ${resolved.missing}]` });
+      } else if (resolved.error) {
+        parts.push({ text: `[image unreadable: ${resolved.error}]` });
       }
     }
   }
@@ -351,6 +366,7 @@ export async function completeGemini(
 ): Promise<ModelTurnResponse> {
   const url = buildGeminiEndpoint(provider.baseUrl, request.model);
   const matchedModel = provider.models.find((m) => m.id === request.model);
+  await prepareTranscriptImages(request.items);
   const body = buildGeminiRequestBody(request, matchedModel);
   const authHeaders: Record<string, string> | undefined = provider.apiKey
     ? provider.authMode === "oauth" || provider.authHeader === true

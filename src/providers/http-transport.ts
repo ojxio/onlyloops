@@ -1,3 +1,4 @@
+import { prepareTranscriptImages } from "../modules/multimodal/index.js";
 import { isDeepStrictEqual } from "node:util";
 import { isNativeAgentPlan, agentPlanFetch } from "../modules/discovery-router/agent-plan.js";
 import { CODEX_URL, readCodexLogin } from "../modules/discovery-router/codex-login.js";
@@ -126,6 +127,7 @@ export class HttpModelTransport implements ModelTransport {
     provider: ProviderConfig,
     request: ModelTurnRequest,
   ): Promise<ModelTurnResponse> {
+    await prepareTranscriptImages(request.items);
     if (isNativeAgentPlan(provider)) {
       const authPath = this.authStorePath;
       const link = authPath && readAuthStoreFile(authPath)[provider.id];

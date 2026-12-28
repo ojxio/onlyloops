@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { MessageContentPart, UserPromptInput } from "../../core/types.js";
 
 export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
@@ -11,6 +11,7 @@ export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 export const DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_RAW_IMAGE_INPUT_BYTES = 50 * 1024 * 1024;
 
 export interface LoadImageOptions {
   /** Base directory for resolving relative local file paths (defaults to `process.cwd()`). */
@@ -60,9 +61,10 @@ export function inferImageMimeType(filePath?: string, buffer?: Buffer): string |
 }
 
 export function parseDataUrl(url: string): { mediaType: string; data: string } | undefined {
-  if (!url.startsWith("data:")) return undefined;
+  if (!/^data:/i.test(url)) return undefined;
   const marker = ";base64,";
-  const idx = url.indexOf(marker);
+  const lower = url.toLowerCase();
+  const idx = lower.indexOf(marker);
   if (idx === -1) return undefined;
   const mediaType = url.slice(5, idx).trim().toLowerCase();
   const data = url.slice(idx + marker.length).trim();
@@ -94,30 +96,38 @@ export function createBase64ImagePart(
   };
 }
 
-export function loadImageAsContentPart(
-  source: string,
-  options: LoadImageOptions = {},
-): Extract<MessageContentPart, { type: "input_image" }> {
+type ValidatedImageSource =
+  | { kind: "passthrough"; part: Extract<MessageContentPart, { type: "input_image" }> }
+  | { kind: "local"; localPath: string; mimeType: string; size: number };
+
+function validateImageSource(source: string, options: LoadImageOptions = {}, defaultLocalMaxBytes = DEFAULT_MAX_IMAGE_BYTES): ValidatedImageSource {
   const trimmed = source.trim();
   if (!trimmed) throw new Error("Image source must be non-empty");
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
+  const inlineMaxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
+  const localMaxBytes = options.maxBytes ?? defaultLocalMaxBytes;
 
-  if (trimmed.startsWith("data:")) {
+  if (/^data:/i.test(trimmed)) {
     const parsed = parseDataUrl(trimmed);
     if (!parsed) throw new Error("Invalid base64 image data URL");
-    return createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes, detail: options.detail });
+    return {
+      kind: "passthrough",
+      part: createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes: inlineMaxBytes, detail: options.detail }),
+    };
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
     return {
-      type: "input_image",
-      image_url: trimmed,
-      ...(options.detail ? { detail: options.detail } : {}),
+      kind: "passthrough",
+      part: {
+        type: "input_image",
+        image_url: trimmed,
+        ...(options.detail ? { detail: options.detail } : {}),
+      },
     };
   }
 
-  const localPath = trimmed.startsWith("file://")
-    ? fileURLToPath(trimmed)
+  const localPath = /^file:\/\//i.test(trimmed)
+    ? fileURLToPath(`file://${trimmed.slice(7)}`)
     : path.resolve(options.cwd ?? process.cwd(), trimmed);
   if (!fs.existsSync(localPath)) {
     throw new Error(`Image file not found: ${localPath}`);
@@ -129,17 +139,47 @@ export function loadImageAsContentPart(
   if (stat.size === 0) {
     throw new Error(`Image file is empty: ${localPath}`);
   }
-  if (stat.size > maxBytes) {
-    throw new Error(`Image file exceeds max size of ${maxBytes} bytes: ${localPath}`);
+  if (stat.size > localMaxBytes) {
+    throw new Error(`Image exceeds max size of ${localMaxBytes} bytes: ${localPath}`);
   }
-  const buf = fs.readFileSync(localPath);
-  const mimeType = inferImageMimeType(localPath, buf);
+
+  const head = Buffer.alloc(Math.min(16, stat.size));
+  const fd = fs.openSync(localPath, "r");
+  try {
+    fs.readSync(fd, head, 0, head.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const mimeType = inferImageMimeType(localPath, head);
   if (!mimeType || !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
-    throw new Error(`Unsupported or unrecognized image format: ${localPath}`);
+    throw new Error(`Unsupported image file format: ${localPath}`);
   }
+  return { kind: "local", localPath, mimeType, size: stat.size };
+}
+
+export function loadImageAsContentPart(
+  source: string,
+  options: LoadImageOptions = {},
+): Extract<MessageContentPart, { type: "input_image" }> {
+  const checked = validateImageSource(source, options);
+  if (checked.kind === "passthrough") return checked.part;
+  const buf = fs.readFileSync(checked.localPath);
   return {
     type: "input_image",
-    image_url: `data:${mimeType};base64,${buf.toString("base64")}`,
+    image_url: `data:${checked.mimeType};base64,${buf.toString("base64")}`,
+    ...(options.detail ? { detail: options.detail } : {}),
+  };
+}
+
+export function loadImageAsFileReferencePart(
+  source: string,
+  options: LoadImageOptions = {},
+): Extract<MessageContentPart, { type: "input_image" }> {
+  const checked = validateImageSource(source, options, MAX_RAW_IMAGE_INPUT_BYTES);
+  if (checked.kind === "passthrough") return checked.part;
+  return {
+    type: "input_image",
+    image_url: pathToFileURL(checked.localPath).href,
     ...(options.detail ? { detail: options.detail } : {}),
   };
 }
@@ -154,7 +194,7 @@ export function buildUserPromptInput(
   const parts: MessageContentPart[] = [];
   if (trimmed) parts.push({ type: "input_text", text: trimmed });
   for (const img of images) {
-    parts.push(loadImageAsContentPart(img, options));
+    parts.push(loadImageAsFileReferencePart(img, options));
   }
   return parts;
 }
@@ -170,8 +210,11 @@ export function summarizeUserPrompt(input: UserPromptInput): string {
       imageCount += 1;
     }
   }
-  const body = texts.join("\n").trim();
-  if (body && imageCount > 0) return `${body} [${imageCount} image${imageCount > 1 ? "s" : ""}]`;
-  if (body) return body;
-  return imageCount > 0 ? `[${imageCount} image${imageCount > 1 ? "s" : ""}]` : "";
+  const textPart = texts.join("\n").trim();
+  if (imageCount === 0) return textPart;
+  const imgLabel = imageCount === 1 ? "[1 image]" : `[${imageCount} images]`;
+  return textPart ? `${textPart} ${imgLabel}` : imgLabel;
 }
+
+export * from "./media.js";
+export * from "./image-prep.js";

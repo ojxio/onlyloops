@@ -401,7 +401,7 @@ describe("Kernel, ACP v1, and Daemon multimodal input flows", () => {
       { type: "input_text", text: "inspect both" },
       { type: "input_image", image_url: TINY_PNG_DATA_URL },
       { type: "input_text", text: JSON.stringify(link) },
-      { type: "input_image", image_url: TINY_PNG_DATA_URL },
+      { type: "input_image", image_url: pathToFileURL(pngPath).href },
     ]);
 
     // Replay via session/load should emit both text and image user_message_chunks
@@ -470,7 +470,7 @@ describe("Kernel, ACP v1, and Daemon multimodal input flows", () => {
     expect(runOut.text).toBe("daemon vision ok");
     expect(receivedContent).toEqual([
       { type: "input_text", text: "review layout" },
-      { type: "input_image", image_url: TINY_PNG_DATA_URL },
+      { type: "input_image", image_url: pathToFileURL(pngPath).href },
     ]);
   });
   it("accounts for base64 padding at exact maxBytes boundary", () => {

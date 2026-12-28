@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadImageAsContentPart } from "../multimodal/index.js";
+import { loadImageAsFileReferencePart } from "../multimodal/index.js";
 import type { MessageContentPart, UserPromptInput } from "../../core/types.js";
 import type { FeishuBridgeOptions, FeishuMessage } from "./feishu-bridge.js";
 import type { FeishuHistory } from "./feishu-history.js";
@@ -184,7 +184,7 @@ export class FeishuInputContext {
       try {
         fs.mkdirSync(mediaDir, { recursive: true });
         await this.messenger.downloadResource(messageId, key, "image", dest);
-        images.push(loadImageAsContentPart(dest));
+        images.push(loadImageAsFileReferencePart(dest));
         addBounded(delivered, key);
       } catch (error) {
         this.history.report(error);
