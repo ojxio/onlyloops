@@ -17,35 +17,13 @@ import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
+  formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
   loadOnlyloopsSettings, resolveOnlyloopsHome, resolveSessionDir,
-  type AssembleKernelParams, type LarkCliEventOptions,
+  type LarkCliEventOptions,
 } from "./index.js";
 
-export function formatFeishuSearchScopeKey(profile: string, chatId: string): string {
-  const normalizedProfile = profile.trim();
-  const normalizedChatId = chatId.trim();
-  if (!normalizedProfile || !normalizedChatId) {
-    throw new Error("Feishu search scope requires non-empty profile and chatId.");
-  }
-  return `feishu:${encodeURIComponent(normalizedProfile)}:${encodeURIComponent(normalizedChatId)}`;
-}
-
-export function resolveFeishuMemorySearchParams(options: {
-  profile: string;
-  chatId?: string;
-  sessionsRoot: string;
-  configured?: boolean;
-}): Pick<AssembleKernelParams, "sessionScopeKey" | "memorySearchSessionsRoot" | "memorySearch"> {
-  const profile = options.profile.trim();
-  const chatId = options.chatId?.trim();
-  if (!profile || !chatId) return { memorySearch: false };
-  return {
-    sessionScopeKey: formatFeishuSearchScopeKey(profile, chatId),
-    memorySearchSessionsRoot: options.sessionsRoot,
-    memorySearch: options.configured,
-  };
-}
+export { formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams };
 
 export const profileHelp = `Usage:
   onlyloops feishu profile             List profiles and mark the current one

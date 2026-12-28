@@ -85,7 +85,7 @@ Update the supervisor and worker scripts together and restart the host once. A h
 import { upgradeContextModule, withUpgradeContext } from "./upgrade-notify.mjs";
 
 // In createRuntime, set withTurnContext: withUpgradeContext on FeishuSessionBridge.
-// Put upgradeContextModule before the sandbox guard in each chat kernel's modules.
+// Pass upgradeContextModule in assembleKernel({ preSandboxModules: [upgradeContextModule], ... }) so it runs before sandboxGuard.
 const messenger = new initialModule.LarkCliMessenger({ profile });
 const worker = await createReloadableWorker({
   hostHome: process.env.ONLYLOOPS_HOST_HOME,
@@ -118,3 +118,7 @@ The worker moves each result to `upgrade-outbox/<requestId>.json` before deliver
 ### Discover and request a host reload
 
 A supervisor writes `supervisor.pid` and `supervisor.json` (PID, process start time, host directory, and repository boundary) beside the `current` and `previous` release links, and cleans them up on exit. `onlyloops feishu status` verifies the supervisor process and release symlinks before reporting the active release, and `onlyloops feishu reload` validates that the release symlinks, repository path, and `reload-cli.mjs` all stay within the supervisor deployment boundary before forwarding a non-blocking turn-boundary reload.
+
+### Custom workers
+
+Custom `ONLYLOOPS_WORKER_SCRIPT` deployments should build each session kernel through the loaded release module's `assembleKernel(...)` and `resolveFeishuMemorySearchParams(...)` (both exported from `dist/index.js`, alongside `createMemorySearchModule`), passing guard modules that must reject commands before approval prompts (such as `upgradeContextModule`) via `preSandboxModules`, other extra modules via `extraModules`, and extra environment variables via `extraEnv`. Avoid hand-rolling `new OnlyLoopsKernel({ modules: [...] })`, which silently skips default modules such as scoped `memory-search` and detached jobs across releases.
