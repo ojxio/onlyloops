@@ -1,0 +1,134 @@
+import path from "node:path";
+import type { ImageDetail } from "../../core/types.js";
+import { attachImagesToTranscript, extractVideoFrames, inspectVideo } from "./media.js";
+
+const MEDIA_HELP = `Usage: onlyloops media <command> [options]
+
+Local media inspection, bounded video frame sampling, and lightweight file:// transcript attachment.
+
+Commands
+  video-meta <file> [--json]
+      Inspect duration, dimensions, fps, codec, audio stream, and recommended overview sampling.
+
+  video-frames <file> [options]
+      Extract bounded, compressed JPEG frames (or a contact sheet) via ffmpeg (or python3 cv2 fallback).
+      --start <sec>           Window start in seconds
+      --end <sec>             Window end in seconds
+      --fps <n>               Sampling rate in frames/sec (default: auto overview ~8-12 frames)
+      --max-frames <n>        Frame cap (default 12, max 32)
+      --width <px>            Max frame width in pixels (default 384, max 1280)
+      --contact-sheet         Stitch sampled frames into a single grid JPEG
+      --out <dir>             Output directory (default: temporary directory)
+      --attach [transcript]   Append lightweight file:// input_image parts to transcript.json
+                              (defaults to $ONLYLOOPS_SESSION/transcript.json when omitted)
+      --detail <low|high|auto> Image detail hint when attaching
+      --json                  Emit structured JSON
+
+  attach <img1> [img2...] [--transcript <path>] [--detail low|high|auto] [--text <caption...>] [--json]
+      Append local image file:// references to transcript.json without base64 bloat.`;
+
+function parseNum(raw: string | undefined, name: string): number {
+  const n = Number(raw);
+  if (!raw || !Number.isFinite(n) || n < 0) throw new Error(`Invalid numeric value for ${name}: ${String(raw)}`);
+  return n;
+}
+
+function defaultTranscriptPath(): string {
+  const sessionDir = process.env.ONLYLOOPS_SESSION?.trim();
+  if (!sessionDir) throw new Error("Missing transcript path. Pass --transcript <path> or run inside an OnlyLoops session.");
+  return path.join(sessionDir, "transcript.json");
+}
+
+function parseDetail(raw: string | undefined): ImageDetail | undefined {
+  if (!raw) return undefined;
+  if (raw === "auto" || raw === "low" || raw === "high") return raw;
+  throw new Error(`Invalid --detail "${raw}". Expected auto | low | high.`);
+}
+
+export async function mediaCliCommand(argv: string[]): Promise<void> {
+  const sub = argv[0];
+  if (!sub || sub === "-h" || sub === "--help" || sub === "help") {
+    console.log(MEDIA_HELP);
+    return;
+  }
+  const rest = argv.slice(1);
+  let asJson = false;
+  const positionals: string[] = [];
+  const opts: Record<string, string | boolean> = {};
+
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]!;
+    if (tok === "-h" || tok === "--help") { console.log(MEDIA_HELP); return; }
+    if (tok === "--json") { asJson = true; continue; }
+    if (tok === "--contact-sheet") { opts.contactSheet = true; continue; }
+    if (tok === "--attach") {
+      const next = rest[i + 1];
+      if (next && !next.startsWith("-")) { opts.attach = next; i++; }
+      else { opts.attach = true; }
+      continue;
+    }
+    if (tok.startsWith("--")) {
+      const key = tok.slice(2);
+      const next = rest[i + 1];
+      if (next === undefined) throw new Error(`Missing value for --${key}`);
+      opts[key] = next;
+      i++;
+      continue;
+    }
+    positionals.push(tok);
+  }
+
+  if (sub === "video-meta") {
+    const file = positionals[0];
+    if (!file) throw new Error("Usage: onlyloops media video-meta <file> [--json]");
+    const meta = inspectVideo(file);
+    if (asJson) { console.log(JSON.stringify(meta, null, 2)); return; }
+    console.log(
+      `file: ${meta.file}\nduration: ${meta.durationSec}s | ${meta.width}x${meta.height} @ ${meta.fps} fps | video: ${meta.videoCodec ?? "unknown"} | audio: ${meta.hasAudio ? (meta.audioCodec ?? "yes") : "none"} | backend: ${meta.backend}\n` +
+      `overview: onlyloops media video-frames ${JSON.stringify(meta.file)} --fps ${meta.recommendedOverview.fps} --width ${meta.recommendedOverview.width} --max-frames ${meta.recommendedOverview.maxFrames} --contact-sheet --attach`,
+    );
+    return;
+  }
+
+  if (sub === "video-frames") {
+    const file = positionals[0];
+    if (!file) throw new Error("Usage: onlyloops media video-frames <file> [options]");
+    const res = extractVideoFrames(file, {
+      startSec: typeof opts.start === "string" ? parseNum(opts.start, "--start") : undefined,
+      endSec: typeof opts.end === "string" ? parseNum(opts.end, "--end") : undefined,
+      fps: typeof opts.fps === "string" ? parseNum(opts.fps, "--fps") : undefined,
+      maxFrames: typeof opts["max-frames"] === "string" ? parseNum(opts["max-frames"], "--max-frames") : undefined,
+      width: typeof opts.width === "string" ? parseNum(opts.width, "--width") : undefined,
+      contactSheet: Boolean(opts.contactSheet),
+      outDir: typeof opts.out === "string" ? opts.out : undefined,
+    });
+    let attachment: ReturnType<typeof attachImagesToTranscript> | undefined;
+    if (opts.attach && res.frames.length > 0) {
+      const tPath = typeof opts.attach === "string" ? opts.attach : defaultTranscriptPath();
+      attachment = attachImagesToTranscript(tPath, res.frames.map((f) => f.path), {
+        detail: parseDetail(typeof opts.detail === "string" ? opts.detail : undefined),
+        text: typeof opts.text === "string" ? opts.text : `Video frames from ${path.basename(res.file)} (${res.frames.length} image(s))`,
+      });
+    }
+    const payload = { ...res, ...(attachment ? { attachment } : {}) };
+    if (asJson) { console.log(JSON.stringify(payload, null, 2)); return; }
+    console.log(`Extracted ${res.frames.length} image(s) (${res.totalBytes} B, backend=${res.backend}) into ${res.outDir}`);
+    for (const f of res.frames) console.log(`- ${f.path} (${f.bytes} B)`);
+    if (attachment) console.log(`Attached ${attachment.attached.length} file:// image(s) to ${attachment.transcriptPath}`);
+    return;
+  }
+
+  if (sub === "attach") {
+    if (positionals.length === 0) throw new Error("Usage: onlyloops media attach <img1> [img2...] [--transcript <path>] [--detail low|high|auto] [--text <caption...>]");
+    const tPath = typeof opts.transcript === "string" ? opts.transcript : defaultTranscriptPath();
+    const res = attachImagesToTranscript(tPath, positionals, {
+      detail: parseDetail(typeof opts.detail === "string" ? opts.detail : undefined),
+      text: typeof opts.text === "string" ? opts.text : undefined,
+    });
+    if (asJson) { console.log(JSON.stringify(res, null, 2)); return; }
+    console.log(`Attached ${res.attached.length} file:// image(s) to ${res.transcriptPath}`);
+    return;
+  }
+
+  throw new Error(`Unknown media subcommand "${sub}". Run "onlyloops media --help".`);
+}

@@ -175,3 +175,5 @@ export function summarizeUserPrompt(input: UserPromptInput): string {
   if (body) return body;
   return imageCount > 0 ? `[${imageCount} image${imageCount > 1 ? "s" : ""}]` : "";
 }
+
+export * from "./media.js";

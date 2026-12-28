@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import type { OnlyLoopsModule } from "../../core/types.js";
 import { resolveOnlyloopsHome } from "../user-instructions/index.js";
+import { BUILTIN_SKILLS } from "./builtins.js";
 
-export type ResourceSource = "user" | "project" | "explicit";
+export type ResourceSource = "builtin" | "user" | "project" | "explicit";
 
 export interface SkillEntry {
   name: string;
@@ -32,6 +33,7 @@ export interface SkillDiscoveryOptions {
   env?: NodeJS.ProcessEnv;
   paths?: string[];
   includeDefaults?: boolean;
+  includeBuiltins?: boolean;
 }
 
 export interface LoadedSkill {
@@ -46,6 +48,7 @@ export interface SkillsModuleOptions extends SkillDiscoveryOptions {
    * a host explicitly opts in to advertising `<available_skills>` in the system prompt.
    */
   includeCatalogInPrompt?: boolean;
+  catalogFormat?: "xml" | "compact";
 }
 
 export interface PromptTemplate {
@@ -63,6 +66,7 @@ export interface PromptTemplateOptions {
   env?: NodeJS.ProcessEnv;
   paths?: string[];
   includeDefaults?: boolean;
+  includeBuiltins?: boolean;
 }
 
 export interface ParsedFrontmatter {
@@ -307,6 +311,18 @@ export function discoverSkills(options: SkillDiscoveryOptions = {}): SkillDiscov
   }
 
   const byName = new Map<string, SkillEntry>();
+  if (options.includeBuiltins) {
+    for (const b of BUILTIN_SKILLS) {
+      byName.set(b.name, {
+        name: b.name,
+        description: b.description,
+        filePath: `builtin:${b.name}`,
+        baseDir: "builtin",
+        source: "builtin",
+        disableModelInvocation: false,
+      });
+    }
+  }
   const seenRealFiles = new Set<string>();
 
   for (const root of roots) {
@@ -362,6 +378,11 @@ export function loadSkillContent(name: string, options: SkillDiscoveryOptions = 
   const { skills } = discoverSkills(options);
   const skill = skills.find((s) => s.name === name);
   if (!skill) return undefined;
+  if (skill.source === "builtin") {
+    const builtin = BUILTIN_SKILLS.find((b) => b.name === skill.name);
+    if (!builtin) return undefined;
+    return { skill, body: builtin.body.trim(), raw: builtin.body };
+  }
   const raw = fs.readFileSync(skill.filePath, "utf-8");
   const { body } = parseFrontmatter(raw);
   return { skill, body: body.trim(), raw };
@@ -434,11 +455,20 @@ export function expandSkillCommand(
  * Injects ZERO resident context by default (`includeCatalogInPrompt: false`).
  * When explicitly enabled, snapshots `<available_skills>` once at module creation so prompt caches stay stable.
  */
+export function formatCompactSkillsHint(skills: SkillEntry[]): string {
+  const visible = skills.filter((s) => !s.disableModelInvocation);
+  if (visible.length === 0) return "";
+  const items = visible.map((s) => `${s.name} (${s.description})`).join("; ");
+  return `Skills (run \`onlyloops skill show <name>\` only when relevant): ${items}`;
+}
+
 export function createSkillsModule(options: SkillsModuleOptions = {}): OnlyLoopsModule {
   let fragment: string | undefined;
   if (options.includeCatalogInPrompt === true) {
     const { skills } = discoverSkills(options);
-    const catalog = formatSkillsForPrompt(skills);
+    const catalog = options.catalogFormat === "compact"
+      ? formatCompactSkillsHint(skills)
+      : formatSkillsForPrompt(skills);
     fragment = catalog || undefined;
   }
 

@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadImageAsContentPart } from "../modules/multimodal/index.js";
 import type {
   BashToolCall,
   ModelTurnResponse,
@@ -230,13 +233,37 @@ function parseDataUrlParts(url: string): { mediaType: string; data: string } | u
   return mediaType && data ? { mediaType, data } : undefined;
 }
 
-function normalizedImagePart(part: { image_url?: ImageUrlValue; detail?: "auto" | "low" | "high" }): { url: string; detail?: "auto" | "low" | "high" } | undefined {
-  if (typeof part.image_url === "string" && part.image_url) return { url: part.image_url, ...(part.detail ? { detail: part.detail } : {}) };
-  if (part.image_url && typeof part.image_url === "object" && typeof part.image_url.url === "string" && part.image_url.url) {
-    const detail = part.image_url.detail ?? part.detail;
-    return { url: part.image_url.url, ...(detail ? { detail } : {}) };
+function resolveLocalImageUrl(url: string): { url?: string; missing?: string } {
+  if (url.startsWith("data:") || url.startsWith("http://") || url.startsWith("https://")) {
+    return { url };
   }
-  return undefined;
+  let localPath: string | undefined;
+  if (url.startsWith("file://")) {
+    try { localPath = fileURLToPath(url); } catch { return { missing: url }; }
+  } else if (path.isAbsolute(url)) {
+    localPath = url;
+  }
+  if (!localPath) return { url };
+  try {
+    return { url: loadImageAsContentPart(localPath).image_url };
+  } catch {
+    return { missing: path.basename(localPath) || localPath };
+  }
+}
+
+function normalizedImagePart(part: { image_url?: ImageUrlValue; detail?: "auto" | "low" | "high" }): { url?: string; missing?: string; detail?: "auto" | "low" | "high" } | undefined {
+  let rawUrl: string | undefined;
+  let detail: "auto" | "low" | "high" | undefined;
+  if (typeof part.image_url === "string" && part.image_url) {
+    rawUrl = part.image_url;
+    detail = part.detail;
+  } else if (part.image_url && typeof part.image_url === "object" && typeof part.image_url.url === "string" && part.image_url.url) {
+    rawUrl = part.image_url.url;
+    detail = part.image_url.detail ?? part.detail;
+  }
+  if (!rawUrl) return undefined;
+  const resolved = resolveLocalImageUrl(rawUrl);
+  return { ...resolved, ...(detail ? { detail } : {}) };
 }
 
 export function serializeResponsesMessageContent(
@@ -249,7 +276,8 @@ export function serializeResponsesMessageContent(
   for (const part of content) {
     const image = normalizedImagePart(part);
     if (image) {
-      parts.push({ type: "input_image", image_url: image.url, ...(image.detail ? { detail: image.detail } : {}) });
+      if (image.url) parts.push({ type: "input_image", image_url: image.url, ...(image.detail ? { detail: image.detail } : {}) });
+      else if (image.missing) parts.push({ type: textType, text: `[image unavailable: ${image.missing}]` });
     } else if (typeof part.text === "string") {
       parts.push({ type: textType, text: part.text });
     }
@@ -269,10 +297,14 @@ export function transcriptToChatMessages(systemPrompt: string, items: Transcript
         for (const p of item.content) {
           const image = normalizedImagePart(p);
           if (image) {
-            parts.push({
-              type: "image_url",
-              image_url: { url: image.url, ...(image.detail ? { detail: image.detail } : {}) },
-            });
+            if (image.url) {
+              parts.push({
+                type: "image_url",
+                image_url: { url: image.url, ...(image.detail ? { detail: image.detail } : {}) },
+              });
+            } else if (image.missing) {
+              parts.push({ type: "text", text: `[image unavailable: ${image.missing}]` });
+            }
           } else if (typeof p.text === "string" && p.text) {
             parts.push({ type: "text", text: p.text });
           }
@@ -333,17 +365,21 @@ export function transcriptToAnthropicMessages(
         for (const p of item.content) {
           const image = normalizedImagePart(p);
           if (image) {
-            const parsed = parseDataUrlParts(image.url);
-            if (parsed) {
-              pushBlock(role, {
-                type: "image",
-                source: { type: "base64", media_type: parsed.mediaType, data: parsed.data },
-              });
-            } else if (/^https?:\/\//i.test(image.url)) {
-              pushBlock(role, {
-                type: "image",
-                source: { type: "url", url: image.url },
-              });
+            if (image.url) {
+              const parsed = parseDataUrlParts(image.url);
+              if (parsed) {
+                pushBlock(role, {
+                  type: "image",
+                  source: { type: "base64", media_type: parsed.mediaType, data: parsed.data },
+                });
+              } else if (/^https?:\/\//i.test(image.url)) {
+                pushBlock(role, {
+                  type: "image",
+                  source: { type: "url", url: image.url },
+                });
+              }
+            } else if (image.missing) {
+              pushBlock(role, { type: "text", text: `[image unavailable: ${image.missing}]` });
             }
           } else if (typeof p.text === "string" && p.text) {
             pushBlock(role, { type: "text", text: p.text });
