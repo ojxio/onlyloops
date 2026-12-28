@@ -30,10 +30,11 @@ export function resolveFeishuMemorySearchParams(
 ): Pick<AssembleKernelParams, "sessionScopeKey" | "memorySearchSessionsRoot" | "memorySearch"> {
   const profile = options.profile.trim();
   const chatId = options.chatId?.trim();
-  if (!profile || !chatId) return { memorySearch: false };
+  const sessionsRoot = options.sessionsRoot.trim();
+  if (!profile || !chatId || !sessionsRoot) return { memorySearch: false };
   return {
     sessionScopeKey: formatFeishuSearchScopeKey(profile, chatId),
-    memorySearchSessionsRoot: options.sessionsRoot,
+    memorySearchSessionsRoot: sessionsRoot,
     memorySearch: options.configured,
   };
 }

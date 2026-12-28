@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConfig } from "../src/core/types.js";
 import { formatFeishuSearchScopeKey as cliFormatScopeKey, resolveFeishuMemorySearchParams as cliResolveSearchParams } from "../src/feishu-cli.js";
 import {
@@ -91,6 +91,12 @@ describe("Feishu memory-search scope isolation", () => {
 
     expect(resolveFeishuMemorySearchParams({ profile: "dev", sessionsRoot: "/tmp/s" })).toEqual({ memorySearch: false });
     expect(resolveFeishuMemorySearchParams({ profile: " ", chatId: "oc_1", sessionsRoot: "/tmp/s" })).toEqual({ memorySearch: false });
+    expect(resolveFeishuMemorySearchParams({ profile: "dev", chatId: "oc_1", sessionsRoot: "   " })).toEqual({ memorySearch: false });
+    expect(resolveFeishuMemorySearchParams({ profile: "dev", chatId: "oc_1", sessionsRoot: " /tmp/s ", configured: false })).toEqual({
+      sessionScopeKey: "feishu:dev:oc_1",
+      memorySearchSessionsRoot: "/tmp/s",
+      memorySearch: false,
+    });
     expect(resolveFeishuMemorySearchParams({ profile: "dev", chatId: "oc_1", sessionsRoot: "/tmp/s", configured: false })).toEqual({
       sessionScopeKey: "feishu:dev:oc_1",
       memorySearchSessionsRoot: "/tmp/s",
@@ -163,5 +169,58 @@ describe("Feishu memory-search scope isolation", () => {
       expect(allowed.stderr).toBe("");
       expect(JSON.parse(allowed.stdout.trim()).data.target_entry_id).toBe(groupA1.entryId);
     }
+  });
+
+  it("runs preSandboxModules before sandboxGuard guardian", async () => {
+    const root = makeTempDir("ol-presandbox-");
+    const sessionDir = path.join(root, "im_pre");
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const guardian = vi.fn(async () => ({ allow: true as const, riskLevel: "low" as const }));
+    const blockedCmd = "systemctl --user restart onlyloops-host.service";
+    let step = 0;
+    const { kernel } = assembleKernel({
+      sessionId: "im_pre",
+      sessionDir,
+      cwd: root,
+      sandboxMode: "workspace-write",
+      guardian,
+      providers: [mockProvider],
+      preSandboxModules: [
+        {
+          name: "upgrade-guard-stub",
+          beforeBash(req) {
+            if (req.command === blockedCmd) {
+              return { allow: false, reason: "blocked before guardian" };
+            }
+          },
+        },
+      ],
+      transport: {
+        async complete() {
+          step++;
+          if (step === 1) {
+            return {
+              text: "",
+              toolCalls: [{ id: "tc_1", name: "bash", arguments: { command: blockedCmd } }],
+              usage: { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+              stopReason: "tool_calls",
+            };
+          }
+          return {
+            text: "done",
+            toolCalls: [],
+            usage: { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+            stopReason: "stop",
+          };
+        },
+      },
+    });
+    const res = await kernel.run("restart host");
+    expect(res.text).toBe("done");
+    expect(step).toBe(2);
+    expect(guardian).not.toHaveBeenCalled();
+    const tree = new SessionTree(sessionDir, "im_pre");
+    const resultEntry = tree.allEntries().find((e) => e.type === "tool_result");
+    expect(String(resultEntry?.data?.output ?? "")).toContain("blocked before guardian");
   });
 });

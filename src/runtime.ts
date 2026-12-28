@@ -41,6 +41,8 @@ export interface AssembleKernelParams {
   allowNetwork?: boolean;
   extraEnv?: Record<string, string>;
   extraSecrets?: string[];
+  /** Optional modules registered before sandboxGuard (e.g. upgradeContextModule so denied commands never hit guardian). */
+  preSandboxModules?: OnlyLoopsModule[];
   extraModules?: OnlyLoopsModule[];
   providers?: ProviderConfig[];
   transport?: ModelTransport;
@@ -145,6 +147,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
     maxTurns: params.maxTurns,
     modules: [
       discoveryRouter,
+      ...(params.preSandboxModules ?? []),
       sandboxGuard,
       createDetachedJobsModule(),
       treeMod,
