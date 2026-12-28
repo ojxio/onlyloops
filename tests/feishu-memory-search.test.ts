@@ -4,7 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ProviderConfig } from "../src/core/types.js";
-import { formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams } from "../src/feishu-cli.js";
+import { formatFeishuSearchScopeKey as cliFormatScopeKey, resolveFeishuMemorySearchParams as cliResolveSearchParams } from "../src/feishu-cli.js";
+import {
+  assembleKernel as indexAssembleKernel,
+  createMemorySearchModule,
+  formatFeishuSearchScopeKey,
+  resolveFeishuMemorySearchParams,
+} from "../src/index.js";
 import { resolveSearchDbPath, syncSessionIndex } from "../src/modules/memory-search/index.js";
 import { SessionTree } from "../src/modules/tree-session/index.js";
 import { assembleKernel } from "../src/runtime.js";
@@ -90,6 +96,10 @@ describe("Feishu memory-search scope isolation", () => {
       memorySearchSessionsRoot: "/tmp/s",
       memorySearch: false,
     });
+    expect(cliFormatScopeKey).toBe(formatFeishuSearchScopeKey);
+    expect(cliResolveSearchParams).toBe(resolveFeishuMemorySearchParams);
+    expect(indexAssembleKernel).toBe(assembleKernel);
+    expect(typeof createMemorySearchModule).toBe("function");
   });
 
   it("isolates search and show across chats, profiles, and legacy unscoped sessions", async () => {

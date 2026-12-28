@@ -8,6 +8,7 @@ export * from "./lark-cli.js";
 export * from "./personal-send.js";
 export * from "./feishu-peers.js";
 export * from "./feishu-profile.js";
+export * from "./feishu-memory-search.js";
 export * from "./feishu-wiring.js";
 export * from "./feishu-mentions.js";
 export * from "./i18n.js";
