@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { addBounded, setBounded } from "./feishu-anchors.js";
 import { FEISHU_CARD_MAX_BYTES, type FeishuCard } from "./feishu-cards.js";
 import type { FeishuMessenger } from "./feishu-openapi.js";
@@ -9,10 +11,28 @@ const MAX_CLAIMED_OPTION_CARDS = 2048;
 const MAX_WALK_DEPTH = 16;
 const PLAIN_TEXT_MAX_CHARS = 160;
 const SELECTED_PREFIX = "✓ ";
+const STORE_VERSION = 1;
 
 type ReplyOptionAction = Extract<IMCallbackAction, { kind: "reply_option" }>;
 type CardNode = Record<string, unknown>;
 type OptionButtonEntry = { button: CardNode; label: string; value?: string };
+
+export interface OptionCardMeta {
+  sessionId: string;
+  chatId?: string;
+  chatType?: "p2p" | "group";
+  threadId?: string;
+  anchor?: string;
+}
+
+interface StoredOptionCard extends OptionCardMeta {
+  card: FeishuCard;
+}
+
+/** Derive the sibling persistence file path for option card state from the bridge anchor `statePath`. */
+export function resolveOptionCardsPath(statePath?: string): string | undefined {
+  return statePath ? `${statePath}.options.json` : undefined;
+}
 
 const cardRecord = (x: unknown): CardNode | undefined =>
   x !== null && typeof x === "object" && !Array.isArray(x) ? x as CardNode : undefined;
@@ -108,14 +128,118 @@ export type ReplyOptionClaimResult =
 /**
  * Tracks recently sent answer cards containing `reply_option` buttons and
  * atomically claims each card by `open_message_id` before any async dispatch.
+ * When `statePath` is provided, unclaimed cards and claimed IDs persist atomically
+ * across hot reloads and restarts while still failing closed on missing state.
  */
 export class FeishuOptionCardLock {
-  private readonly cards = new Map<string, { sessionId: string; card: FeishuCard }>();
+  private readonly cards = new Map<string, StoredOptionCard>();
   private readonly claimed = new Set<string>();
 
-  record(messageId: string | undefined, sessionId: string, card: FeishuCard): void {
+  constructor(
+    private readonly statePath?: string,
+    private readonly onError?: (error: unknown) => void,
+  ) {
+    this.load();
+  }
+
+  private load(): void {
+    if (!this.statePath) return;
+    try {
+      if (!fs.existsSync(this.statePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(this.statePath, "utf-8")) as {
+        version?: unknown;
+        cards?: unknown;
+        claimed?: unknown;
+      };
+      if (parsed.version !== STORE_VERSION) return;
+      if (Array.isArray(parsed.claimed)) {
+        for (const id of parsed.claimed) {
+          if (typeof id === "string" && id) addBounded(this.claimed, id, MAX_CLAIMED_OPTION_CARDS);
+        }
+      }
+      if (Array.isArray(parsed.cards)) {
+        for (const raw of parsed.cards) {
+          if (!Array.isArray(raw) || raw.length !== 2) continue;
+          const [id, entry] = raw as [unknown, unknown];
+          const rec = cardRecord(entry);
+          const card = cardRecord(rec?.card);
+          const body = cardRecord(card?.body);
+          if (
+            typeof id !== "string" || !id || this.claimed.has(id) ||
+            !rec || typeof rec.sessionId !== "string" || !rec.sessionId ||
+            !card || !body || !Array.isArray(body.elements)
+          ) continue;
+          const stored: StoredOptionCard = {
+            sessionId: rec.sessionId,
+            card: rec.card as FeishuCard,
+            ...(typeof rec.chatId === "string" && rec.chatId ? { chatId: rec.chatId } : {}),
+            ...(rec.chatType === "p2p" || rec.chatType === "group" ? { chatType: rec.chatType } : {}),
+            ...(typeof rec.threadId === "string" && rec.threadId ? { threadId: rec.threadId } : {}),
+            ...(typeof rec.anchor === "string" && rec.anchor ? { anchor: rec.anchor } : {}),
+          };
+          setBounded(this.cards, id, stored, MAX_OPTION_CARDS);
+        }
+      }
+    } catch (error) {
+      this.onError?.(error);
+    }
+  }
+
+  private save(): void {
+    if (!this.statePath) return;
+    let tmp: string | undefined;
+    try {
+      fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
+      const payload = JSON.stringify({
+        version: STORE_VERSION,
+        cards: [...this.cards.entries()],
+        claimed: [...this.claimed.values()],
+      });
+      tmp = `${this.statePath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, payload, { encoding: "utf-8", mode: 0o600 });
+      fs.renameSync(tmp, this.statePath);
+    } catch (error) {
+      if (tmp) {
+        try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      }
+      this.onError?.(error);
+    }
+  }
+
+  record(
+    messageId: string | undefined,
+    sessionId: string,
+    card: FeishuCard,
+    meta?: Omit<OptionCardMeta, "sessionId">,
+  ): void {
     if (!messageId || this.claimed.has(messageId) || !hasReplyOptionButtons(card)) return;
-    setBounded(this.cards, messageId, { sessionId, card }, MAX_OPTION_CARDS);
+    const entry: StoredOptionCard = {
+      sessionId,
+      card,
+      ...(meta?.chatId ? { chatId: meta.chatId } : {}),
+      ...(meta?.chatType ? { chatType: meta.chatType } : {}),
+      ...(meta?.threadId ? { threadId: meta.threadId } : {}),
+      ...(meta?.anchor ? { anchor: meta.anchor } : {}),
+    };
+    setBounded(this.cards, messageId, entry, MAX_OPTION_CARDS);
+    this.save();
+  }
+
+  peek(messageId: string | undefined): OptionCardMeta | undefined {
+    if (!messageId || this.claimed.has(messageId)) return undefined;
+    const entry = this.cards.get(messageId);
+    if (!entry) return undefined;
+    return {
+      sessionId: entry.sessionId,
+      ...(entry.chatId ? { chatId: entry.chatId } : {}),
+      ...(entry.chatType ? { chatType: entry.chatType } : {}),
+      ...(entry.threadId ? { threadId: entry.threadId } : {}),
+      ...(entry.anchor ? { anchor: entry.anchor } : {}),
+    };
+  }
+
+  isClaimed(messageId: string | undefined): boolean {
+    return Boolean(messageId && this.claimed.has(messageId));
   }
 
   claim(action: ReplyOptionAction, locale?: string): ReplyOptionClaimResult {
@@ -123,12 +247,13 @@ export class FeishuOptionCardLock {
     if (!cardMessageId) return { claimed: false, reason: "missing_id" };
     if (this.claimed.has(cardMessageId)) return { claimed: false, reason: "duplicate" };
     const entry = this.cards.get(cardMessageId);
-    // Fail closed when card state is absent (e.g. after hot reload, restart, or cache eviction)
+    // Fail closed when card state is absent (e.g. stateless bridge, restart without statePath, or cache eviction)
     // so an already-clicked card whose PATCH failed cannot execute again.
     if (!entry) return { claimed: false, reason: "expired" };
     if (entry.sessionId !== action.sessionId) return { claimed: false, reason: "mismatch" };
     addBounded(this.claimed, cardMessageId, MAX_CLAIMED_OPTION_CARDS);
     this.cards.delete(cardMessageId);
+    this.save();
     const lockedCard = lockFeishuOptionCard(
       entry.card,
       { label: action.label, value: action.value },

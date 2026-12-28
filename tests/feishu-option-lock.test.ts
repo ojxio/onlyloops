@@ -632,4 +632,198 @@ describe("feishu reply_option locking", () => {
     const btnsChecked = optionButtons(lockedChecked);
     expect((btnsChecked[0]!.text as { content: string }).content).toBe("✓ Already");
   });
+
+  it("persists reply_option cards across hot reload/restart, enforces auth before claim, and prevents replay", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-opt-persist-"));
+    try {
+      const statePath = path.join(dir, "feishu-anchors.json");
+      const optionsPath = `${statePath}.options.json`;
+      const bindingsPath = path.join(dir, "chats.json");
+      const store = new ChatBindingStore({ filePath: bindingsPath });
+      store.set({
+        chatId: "oc_grp",
+        wired: true,
+        cwd: dir,
+        profile: "dev",
+        requireMention: true,
+        collaborators: ["ou_allowed"],
+        sandboxMode: "off",
+      });
+
+      const createdSessions: string[] = [];
+      const enqueued: Array<{ sessionId: string; text: string }> = [];
+      const replyAnchors: string[] = [];
+      const errors: unknown[] = [];
+      let patchCalls = 0;
+      let cardSeq = 0;
+
+      const makeBridge = (failPatch: boolean) => {
+        const messenger: FeishuMessenger = {
+          sendCard: vi.fn(async () => `om_card_${++cardSeq}`),
+          replyCard: vi.fn(async (anchor: string) => {
+            replyAnchors.push(anchor);
+            return `om_card_${++cardSeq}`;
+          }),
+          patchCard: vi.fn(async () => {
+            patchCalls += 1;
+            if (failPatch) throw new Error("patch unavailable");
+          }),
+        };
+        return new FeishuSessionBridge({
+          messenger,
+          gate: new ApprovalGate(),
+          statePath,
+          nativeCot: false,
+          reactions: false,
+          replyInThread: true,
+          locale: "zh-CN",
+          wiring: {
+            store: new ChatBindingStore({ filePath: bindingsPath }),
+            ownerIds: ["ou_owner"],
+            defaultCwd: dir,
+          },
+          onError: e => errors.push(e),
+          createSession(id): FeishuSessionHost {
+            createdSessions.push(id);
+            return {
+              subscribe: () => () => {},
+              abort() {},
+              async run(input) {
+                const text = extractText(input);
+                enqueued.push({ sessionId: id, text });
+                if (text === "ask") return { text: "**Confirm**\nOptions: opt:Merge | opt:Hold", stopReason: "completed" };
+                return { text: "**Merged**", stopReason: "completed" };
+              },
+            };
+          },
+        });
+      };
+
+      // Instance 1 sends an option card in a group thread.
+      const first = makeBridge(false);
+      await first.handleMessage({
+        chatId: "oc_grp",
+        chatType: "group",
+        messageId: "om_root",
+        threadId: "omt_thread_1",
+        senderId: "ou_owner",
+        senderType: "user",
+        text: "ask",
+        mentioned: true,
+      });
+      const cardId = `om_card_${cardSeq}`;
+      const originalSessionId = createdSessions[0]!;
+      expect(fs.existsSync(optionsPath)).toBe(true);
+      expect(fs.statSync(optionsPath).mode & 0o777).toBe(0o600);
+      first.stop();
+
+      // Instance 2 simulates a hot reload (empty in-memory sessions Map, loads persisted option cards).
+      createdSessions.length = 0;
+      replyAnchors.length = 0;
+      const second = makeBridge(true);
+
+      // 1. Forged sessionId fails closed without claiming or creating a session.
+      const forged = await second.handleCardCallback({
+        chat_id: "oc_grp",
+        open_message_id: cardId,
+        operator: { open_id: "ou_owner" },
+        action: { value: { kind: "reply_option", sessionId: "im_forged", label: "opt:Merge" } },
+      });
+      expect(forged.toast).toEqual({ type: "error", content: "Session unavailable" });
+      expect(createdSessions).toEqual([]);
+      expect(patchCalls).toBe(0);
+
+      // 2. Wrong chat_id fails closed without claiming or creating a session.
+      const wrongChat = await second.handleCardCallback({
+        chat_id: "oc_other",
+        open_message_id: cardId,
+        operator: { open_id: "ou_owner" },
+        action: { value: { kind: "reply_option", sessionId: originalSessionId, label: "opt:Merge" } },
+      });
+      expect(wrongChat.toast).toEqual({ type: "error", content: "Wrong chat" });
+      expect(createdSessions).toEqual([]);
+      expect(patchCalls).toBe(0);
+
+      // 3. Unauthorized actor fails closed without claiming or creating a session.
+      const unauth = await second.handleCardCallback({
+        chat_id: "oc_grp",
+        open_message_id: cardId,
+        operator: { open_id: "ou_stranger" },
+        action: { value: { kind: "reply_option", sessionId: originalSessionId, label: "opt:Merge" } },
+      });
+      expect(unauth.toast).toEqual({ type: "error", content: "Not authorized in this chat" });
+      expect(createdSessions).toEqual([]);
+      expect(patchCalls).toBe(0);
+
+      // 4. Authorized click after hot reload restores the original session and thread,
+      //    claims persistently even though patchCard throws.
+      const ok = await second.handleCardCallback({
+        chat_id: "oc_grp",
+        open_message_id: cardId,
+        operator: { open_id: "ou_allowed" },
+        action: { value: { kind: "reply_option", sessionId: originalSessionId, label: "opt:Merge" } },
+      });
+      await second.waitForBackgroundTasks();
+      expect(ok.toast).toEqual({ type: "info", content: "Action received" });
+      expect(createdSessions).toEqual([originalSessionId]);
+      expect(enqueued.at(-1)).toEqual({ sessionId: originalSessionId, text: "opt:Merge" });
+      expect(replyAnchors).toEqual(["om_root"]);
+      expect(patchCalls).toBe(1);
+      expect(errors).toHaveLength(1);
+      second.stop();
+
+      // 5. Instance 3 simulates a cold restart after claimed click whose PATCH failed:
+      //    redelivery MUST still reject as already selected without patching or enqueueing.
+      createdSessions.length = 0;
+      const third = makeBridge(false);
+      const replay = await third.handleCardCallback({
+        chat_id: "oc_grp",
+        open_message_id: cardId,
+        operator: { open_id: "ou_owner" },
+        action: { value: { kind: "reply_option", sessionId: originalSessionId, label: "opt:Hold" } },
+      });
+      expect(replay.toast).toEqual({ type: "error", content: "该选项已提交，请勿重复点击" });
+      expect(createdSessions).toEqual([]);
+      expect(patchCalls).toBe(1);
+      expect(enqueued.filter(e => e.text.startsWith("opt:"))).toHaveLength(1);
+      third.stop();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("degrades safely on corrupt persisted state and fails closed for legacy metadata-less cards", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-opt-corrupt-"));
+    try {
+      const statePath = path.join(dir, "anchors.json");
+      const optionsPath = `${statePath}.options.json`;
+      fs.writeFileSync(optionsPath, "{not valid json", "utf-8");
+      const errors: unknown[] = [];
+      const lock = new FeishuOptionCardLock(optionsPath, e => errors.push(e));
+      expect(errors).toHaveLength(1);
+      expect(lock.peek("om_x")).toBeUndefined();
+
+      // Legacy entry without chatId must not allow restoring a missing session.
+      const card = makeRichOptionCard("im_legacy", ["Yes", "No"]);
+      lock.record("om_legacy", "im_legacy", card);
+      const bridge = new FeishuSessionBridge({
+        messenger: { sendCard: vi.fn(async () => "x"), replyCard: vi.fn(async () => "y"), patchCard: vi.fn(async () => {}) },
+        gate: new ApprovalGate(),
+        statePath,
+        nativeCot: false,
+        reactions: false,
+        createSession: () => ({ subscribe: () => () => {}, abort() {}, async run() { return { text: "ok", stopReason: "completed" }; } }),
+      });
+      const res = await bridge.handleCardCallback({
+        chat_id: "oc_any",
+        open_message_id: "om_legacy",
+        operator: { open_id: "ou_1" },
+        action: { value: { kind: "reply_option", sessionId: "im_legacy", label: "Yes" } },
+      });
+      expect(res.toast).toEqual({ type: "error", content: "Session unavailable" });
+      bridge.stop();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -22,7 +22,7 @@ import { FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, ty
 import { FeishuAnchorStore, addBounded, isFeishuAddressedElsewhere, type FeishuInboundMention } from "./feishu-anchors.js";
 import { FeishuInbox, isElsewhere, type AdmittedMessage, type FeishuMessage } from "./feishu-inbox.js";
 import { FeishuWiringController, type FeishuWiringOptions } from "./feishu-wiring-controller.js";
-import { FeishuOptionCardLock } from "./feishu-option-lock.js";
+import { FeishuOptionCardLock, resolveOptionCardsPath } from "./feishu-option-lock.js";
 export { FeishuOpenApiClient, isFeishuAddressedElsewhere };
 export type { FeishuClientOptions, FeishuInboundMention, FeishuMessage, FeishuMessenger, FeishuQuotedMessage, FeishuWiringOptions };
 
@@ -90,13 +90,14 @@ export class FeishuSessionBridge {
   private readonly reactions?: FeishuReactionStateMachine;
   private readonly personal?: PersonalSendGate;
   private readonly directory: FeishuMentionDirectory;
-  private readonly optionCards = new FeishuOptionCardLock();
+  private readonly optionCards: FeishuOptionCardLock;
   private source?: LarkCliEventSource;
 
   constructor(private readonly options: FeishuBridgeOptions) {
     this.directory = new FeishuMentionDirectory(options.mentionsPath);
     this.messenger = options.messenger ?? new LarkCliMessenger({ profile: options.profile });
     this.anchors = new FeishuAnchorStore(options.statePath);
+    this.optionCards = new FeishuOptionCardLock(resolveOptionCardsPath(options.statePath), options.onError);
     this.history = new FeishuHistory(this.messenger, this.anchors, options.onError);
     if (options.wiring) {
       this.wiringCtrl = new FeishuWiringController<AdmittedMessage>({
@@ -702,7 +703,7 @@ export class FeishuSessionBridge {
         const outId = await this.send(s, card, anchor, threadId);
         terminalDelivered = true;
         this.recordBotMessage(s, outId);
-        this.optionCards.record(outId, s.id, card);
+        this.optionCards.record(outId, s.id, card, { chatId: s.chatId, chatType: s.chatType, threadId: threadId ?? s.threadId, anchor: anchor ?? s.anchor ?? outId });
         await this.reactions?.flush();
       } catch (error) {
         reportTerminalError(error);
@@ -739,10 +740,13 @@ export class FeishuSessionBridge {
         return await this.wiringCtrl.handleCardAction(action);
       }
       const s = action.sessionId ? this.sessions.get(action.sessionId) : undefined;
+      const optMeta = !s && action.kind === "reply_option" ? this.optionCards.peek(action.cardMessageId) : undefined;
+      const meta = optMeta?.chatId && optMeta.sessionId === action.sessionId ? optMeta : undefined;
+      const targetChat = s?.chatId ?? meta?.chatId;
       const chat = (payload as { chat_id?: unknown })?.chat_id;
-      if (s && chat !== undefined && chat !== s.chatId) return toast("error", "Wrong chat");
-      if (s && this.wiringCtrl && s.chatType !== "p2p") {
-        const binding = this.wiringCtrl.getBinding(s.chatId);
+      if (targetChat && chat !== undefined && chat !== targetChat) return toast("error", "Wrong chat");
+      if (targetChat && this.wiringCtrl && (s?.chatType ?? meta?.chatType) !== "p2p") {
+        const binding = this.wiringCtrl.getBinding(targetChat);
         const ownerChat = !binding && this.options.wiring?.allowOwnerChats && this.wiringCtrl.isOwner(action.actorId);
         if (!binding?.wired && !ownerChat) return toast("error", "Chat is not wired");
         if (binding && !this.wiringCtrl.isAuthorized(binding, action.actorId)) return toast("error", "Not authorized in this chat");
@@ -753,9 +757,17 @@ export class FeishuSessionBridge {
         catch (error) { s?.offered.add(action.providerId); throw error; }
         return toast("info", "Provider enabled");
       }
-      if (!s || ((this.closing || s.stale) && action.kind === "reply_option") || (s.stale && action.kind === "pick_model")) {
-        return toast("error", "Session unavailable");
-      }
+      if (!s && action.kind === "reply_option" && this.optionCards.isClaimed(action.cardMessageId)) return toast("error", getIMMessages(this.options.locale).optionAlreadySelected);
+      if ((!s && !meta) || ((this.closing || s?.stale) && action.kind === "reply_option") || (s?.stale && action.kind === "pick_model")) return toast("error", "Session unavailable");
+      if (action.kind === "reply_option") return await this.optionCards.handle(action, {
+        messenger: this.messenger, locale: this.options.locale, onError: this.options.onError, track: task => this.trackBackground(task),
+        enqueue: () => {
+          const target = s ?? this.conversation({ chatId: meta!.chatId!, chatType: meta!.chatType, threadId: meta!.threadId, messageId: meta!.anchor ?? action.cardMessageId, senderId: action.actorId, text: "" }, meta!.sessionId, this.wiringCtrl?.getBinding(meta!.chatId!));
+          const optText = action.value ?? action.label;
+          return this.enqueue(target, { input: feishuInput({ chatId: target.chatId, text: optText, senderType: "user" }, optText), displayTitle: sanitizeDisplayTitle(optText, 80, "Task"), textSummary: optText, senderId: action.actorId });
+        },
+      });
+      if (!s) return toast("error", "Session unavailable");
       switch (action.kind) {
         case "stop": this.stopTurn(s); break;
         case "pick_model":
@@ -770,14 +782,6 @@ export class FeishuSessionBridge {
           s.active?.refresh?.();
           break;
         }
-        case "reply_option": return await this.optionCards.handle(action, {
-          messenger: this.messenger, locale: this.options.locale, onError: this.options.onError,
-          track: task => this.trackBackground(task),
-          enqueue: () => {
-            const optText = action.value ?? action.label;
-            return this.enqueue(s, { input: feishuInput({ chatId: s.chatId, text: optText, senderType: "user" }, optText), displayTitle: sanitizeDisplayTitle(optText, 80, "Task"), textSummary: optText, senderId: action.actorId });
-          },
-        });
       }
       return toast("info", "Action received");
     } catch (error) { this.options.onError?.(error); return toast("error", "Action failed"); }
