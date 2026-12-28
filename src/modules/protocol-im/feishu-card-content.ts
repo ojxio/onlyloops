@@ -54,3 +54,11 @@ export function readCard(card: Node) {
   visit(body.elements ?? card.elements ?? localized.zh_cn ?? localized.en_us, 0);
   return { text: lines.filter(Boolean).join("\n"), progress: progress && !final, final };
 }
+
+/** Exact trimmed final-reply sentinel indicating Feishu outbound delivery should be skipped. */
+export const FEISHU_NO_REPLY_TOKEN = "NO_REPLY";
+
+/** Return true only when the final assistant text equals `FEISHU_NO_REPLY_TOKEN` after trimming. */
+export function isFeishuNoReply(text: string): boolean {
+  return text.trim() === FEISHU_NO_REPLY_TOKEN;
+}

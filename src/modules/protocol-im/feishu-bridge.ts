@@ -1,4 +1,5 @@
 import { startsWithToken } from "./feishu-tokens.js";
+import { isFeishuNoReply } from "./feishu-card-content.js";
 import { createHash } from "node:crypto";
 import type { Conversation, FeishuSessionHost, TurnMessage } from "./feishu-conversation.js";
 import { FeishuHistory, type ReadFeishuHistory } from "./feishu-history.js";
@@ -640,6 +641,7 @@ export class FeishuSessionBridge {
       unsubscribeGate = gate.subscribe(a => { if (a.sessionId === s.id) return refreshApproval(); });
       let answer = "Stopped";
       let outcome: "done" | "aborted" | "failed" = "aborted";
+      let suppressReply = false;
       try {
         if (!active.stop) {
           if (model && model !== s.model) this.applyModel(s, model);
@@ -651,6 +653,7 @@ export class FeishuSessionBridge {
             ? this.options.withTurnContext({ chatId: s.chatId, messageId: anchor }, run)
             : run());
           active.stop ||= result.stopReason === "cancelled";
+          suppressReply = !active.stop && result.stopReason === "completed" && isFeishuNoReply(result.text);
           answer = result.text || (active.stop ? "Stopped" : result.stopReason);
           outcome = active.stop ? "aborted" : result.stopReason === "max_turns" ? "failed" : "done";
           tracker.finish(outcome, answer);
@@ -697,6 +700,10 @@ export class FeishuSessionBridge {
       }
       try {
         await this.reactions?.flush();
+        if (suppressReply) {
+          terminalDelivered = true;
+          return;
+        }
         const mentions = await this.directory.forCard(s.chatId, this.options);
         const card = renderFeishuFinalCard(tracker.snapshot, answer, { mentions });
         const outId = await this.send(s, card, anchor, threadId);

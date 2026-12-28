@@ -1,6 +1,7 @@
 export * from "./adapter.js";
 export * from "./primitives.js";
 export * from "./feishu-cards.js";
+export { FEISHU_NO_REPLY_TOKEN, isFeishuNoReply } from "./feishu-card-content.js";
 export * from "./feishu-cot.js";
 export * from "./feishu-reactions.js";
 export * from "./feishu-bridge.js";

@@ -25,6 +25,7 @@ const FEISHU_CARD_FORMAT_HINT = [
   "- Only when the user must choose among concrete alternatives, put decision options on their own line as `选项：A | B` (or `Options: A | B`, up to 4 short labels). Pure reports, answers, and confirmations need no options.",
   "- Only fold details in `<details><summary>Summary</summary>...</details>` when they are long enough to affect readability. Keep short lists expanded.",
   "- Final answer only: optional last line `提醒：<note>` (or `Reminder: <note>`, <= 30 chars) for mobile preview.",
+  "- If no reply is needed (e.g., quiet check-in or nothing new to report), reply with exact text `NO_REPLY` to send no card.",
 ].join("\n");
 
 /**
