@@ -25,6 +25,7 @@ export interface FeishuNativeCotOptions {
   runId: string;
   originMessageId?: string;
   replyInThread?: boolean;
+  onStarted?(handle: FeishuCotHandle): void;
   onError?(error: unknown): void;
   now?: () => number;
 }
@@ -127,6 +128,7 @@ export class FeishuNativeCotSession {
   private textBuf = "";
   private started = false;
   private closed = false;
+  private startPromise?: Promise<FeishuCotHandle | undefined>;
   private flushing?: Promise<void>;
   private readonly now: () => number;
 
@@ -146,36 +148,50 @@ export class FeishuNativeCotSession {
     return this.handle?.cotId;
   }
 
+  private ensureStarted(): void {
+    if (!this.closed && !this.started && !this.startPromise) {
+      void this.start();
+    }
+  }
+
   async start(): Promise<FeishuCotHandle | undefined> {
-    try {
-      const handle = await this.options.transport.createCot(this.options.chatId, {
-        originMessageId: this.options.originMessageId,
-        replyInThread: this.options.replyInThread,
-      });
-      this.handle = handle;
-      const threadId = this.options.threadId || handle.messageId;
-      this.started = true;
-      this.queue.unshift([
-        makeEvent(
-          "RUN_STARTED",
-          {
-            threadId,
-            runId: this.options.runId,
-            input: {
-              statusText: {
-                running: { zh_cn: "执行任务中", en_us: "Working" },
+    if (this.closed) return undefined;
+    if (this.handle) return this.handle;
+    if (this.startPromise) return this.startPromise;
+    const pending = (async () => {
+      try {
+        const handle = await this.options.transport.createCot(this.options.chatId, {
+          originMessageId: this.options.originMessageId,
+          replyInThread: this.options.replyInThread,
+        });
+        this.handle = handle;
+        const threadId = this.options.threadId || handle.messageId;
+        this.started = true;
+        this.options.onStarted?.(handle);
+        this.queue.unshift([
+          makeEvent(
+            "RUN_STARTED",
+            {
+              threadId,
+              runId: this.options.runId,
+              input: {
+                statusText: {
+                  running: { zh_cn: "执行任务中", en_us: "Working" },
+                },
               },
             },
-          },
-          this.now(),
-        ),
-      ]);
-      this.scheduleDrain();
-      return handle;
-    } catch (error) {
-      this.options.onError?.(error);
-      return undefined;
-    }
+            this.now(),
+          ),
+        ]);
+        this.scheduleDrain();
+        return handle;
+      } catch (error) {
+        this.options.onError?.(error);
+        return undefined;
+      }
+    })();
+    this.startPromise = pending;
+    return pending;
   }
 
   pushText(text: string): void {
@@ -203,6 +219,7 @@ export class FeishuNativeCotSession {
     for (let i = 0; i < events.length; i += MAX_EVENTS_PER_BATCH) {
       this.queue.push(events.slice(i, i + MAX_EVENTS_PER_BATCH));
     }
+    this.ensureStarted();
     this.scheduleDrain();
   }
 
@@ -210,6 +227,7 @@ export class FeishuNativeCotSession {
     if (this.closed) return;
     if (ev.type === "reasoning_delta") {
       this.reasoningBuf += ev.delta;
+      if (ev.delta.trim()) this.ensureStarted();
       return;
     }
     if (ev.type === "text_delta") {
@@ -247,6 +265,10 @@ export class FeishuNativeCotSession {
 
   async finish(status: "done" | "aborted" | "failed"): Promise<void> {
     if (this.closed) return;
+    // Wait for any in-flight lazy createCot so we never orphan a Working bubble.
+    if (this.startPromise && !this.handle) {
+      await this.startPromise;
+    }
     this.flushReasoning();
     this.textBuf = "";
     this.openTools.clear();
@@ -318,6 +340,7 @@ export class FeishuNativeCotSession {
     }
     events.push(makeEvent("TOOL_CALL_END", { toolCallId }, ts + events.length));
     this.queue.push(events);
+    this.ensureStarted();
     this.scheduleDrain();
   }
 
