@@ -1459,7 +1459,7 @@ describe("Feishu holistic IM: thread continuity, mention-free admission, display
       expect(Array.isArray(inputs[0])).toBe(true);
       const parts = inputs[0] as Array<{ type: string; text?: string; image_url?: string }>;
       expect(parts.some((p) => p.type === "input_text" && p.text?.includes("what is this screenshot?"))).toBe(true);
-      expect(parts.some((p) => p.type === "input_image" && p.image_url?.startsWith("data:image/png;base64,"))).toBe(true);
+      expect(parts.some((p) => p.type === "input_image" && p.image_url?.startsWith("file://"))).toBe(true);
 
       // Per-chat profile resolution & path-traversal guard
       const profilesDir = path.join(tmpDir, "profiles");

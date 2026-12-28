@@ -233,7 +233,7 @@ function parseDataUrlParts(url: string): { mediaType: string; data: string } | u
   return mediaType && data ? { mediaType, data } : undefined;
 }
 
-function resolveLocalImageUrl(url: string): { url?: string; missing?: string } {
+export function resolveLocalImageUrl(url: string): { url?: string; missing?: string } {
   if (url.startsWith("data:") || url.startsWith("http://") || url.startsWith("https://")) {
     return { url };
   }

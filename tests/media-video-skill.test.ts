@@ -15,6 +15,7 @@ import {
   formatCompactSkillsHint,
   loadSkillContent,
 } from "../src/modules/skills/index.js";
+import { buildGeminiRequestBody } from "../src/providers/gemini.js";
 import {
   serializeResponsesMessageContent,
   transcriptToAnthropicMessages,
@@ -90,6 +91,16 @@ describe("builtin video-understanding skill & media helper", () => {
     const anthBlocks = anthMsgs[0]!.content as Array<Record<string, unknown>>;
     expect(anthBlocks[0]).toMatchObject({ type: "image", source: { type: "base64", media_type: "image/png" } });
     expect(anthBlocks[1]).toEqual({ type: "text", text: "[image unavailable: deleted.png]" });
+
+    const gemBody = buildGeminiRequestBody({
+      model: "gemini-2.5-pro",
+      systemPrompt: "sys",
+      items: [{ type: "message", role: "user", content: [{ type: "input_image", image_url: fileUrl }, { type: "input_image", image_url: missingUrl }] }],
+      tools: [],
+    });
+    const gemParts = ((gemBody.contents as Array<{ parts: Array<Record<string, unknown>> }>)[0]!).parts;
+    expect(gemParts[0]).toMatchObject({ inlineData: { mimeType: "image/png" } });
+    expect(gemParts[1]).toEqual({ text: "[image unavailable: deleted.png]" });
   });
 
   it("inspects a synthetic MP4, extracts frames + contact sheet, and attaches lightweight file:// refs", () => {

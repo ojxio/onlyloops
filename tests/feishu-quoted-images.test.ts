@@ -7,7 +7,7 @@ import { ApprovalGate, FeishuSessionBridge, parseFeishuInboundEvent } from "../s
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const explain = { history: [], quote: undefined, text: "explain" };
-const image = { type: "input_image", image_url: `data:image/png;base64,${png}` };
+const image = { type: "input_image", image_url: expect.stringMatching(/^file:\/\/.*\.img$/) };
 const reply = { senderType: "user" as const, chatId: "chat", threadId: "thread", messageId: "reply", parentId: "parent", mentioned: true, text: "explain" };
 
 function setup(kind = "image", chatId = "chat") {

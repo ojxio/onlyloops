@@ -1,5 +1,5 @@
 import type { MessageContentPart, TranscriptContentPart, UserPromptInput } from "../../core/types.js";
-import { createBase64ImagePart, loadImageAsContentPart, parseDataUrl } from "../multimodal/index.js";
+import { createBase64ImagePart, loadImageAsFileReferencePart, parseDataUrl } from "../multimodal/index.js";
 
 export function extractPromptInput(prompt: unknown, cwd: string): UserPromptInput {
   if (typeof prompt === "string") return prompt;
@@ -21,7 +21,7 @@ export function extractPromptInput(prompt: unknown, cwd: string): UserPromptInpu
         parts.push(createBase64ImagePart(block.data, mimeType));
         hasImage = true;
       } else if (typeof block.uri === "string" && block.uri.trim()) {
-        parts.push(loadImageAsContentPart(block.uri, { cwd }));
+        parts.push(loadImageAsFileReferencePart(block.uri, { cwd }));
         hasImage = true;
       }
       continue;

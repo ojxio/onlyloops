@@ -9,7 +9,7 @@ import type {
   TranscriptItem,
   UsageMetrics,
 } from "../core/types.js";
-import { ProviderRequestError, buildRequestHeaders, hasUsableBashJson, parseBashToolCall, userAgent } from "./wire-format.js";
+import { ProviderRequestError, buildRequestHeaders, hasUsableBashJson, parseBashToolCall, resolveLocalImageUrl, userAgent } from "./wire-format.js";
 
 const BLOCKED_FINISH_REASONS = new Set([
   "SAFETY",
@@ -37,12 +37,23 @@ function serializeGeminiUserParts(
   for (const p of content) {
     if ((p.type === "input_text" || p.type === "text") && typeof p.text === "string") {
       parts.push({ text: p.text });
-    } else if (p.type === "input_image" && typeof p.image_url === "string") {
-      const dataUrl = parseDataUrlParts(p.image_url);
-      if (dataUrl) {
-        parts.push({ inlineData: { mimeType: dataUrl.mimeType, data: dataUrl.data } });
-      } else {
-        parts.push({ fileData: { fileUri: p.image_url, mimeType: "image/png" } });
+    } else if (p.type === "input_image" && p.image_url) {
+      const rawUrl = typeof p.image_url === "string"
+        ? p.image_url
+        : typeof p.image_url === "object" && typeof p.image_url.url === "string"
+          ? p.image_url.url
+          : "";
+      if (!rawUrl) continue;
+      const resolved = resolveLocalImageUrl(rawUrl);
+      if (resolved.url) {
+        const dataUrl = parseDataUrlParts(resolved.url);
+        if (dataUrl) {
+          parts.push({ inlineData: { mimeType: dataUrl.mimeType, data: dataUrl.data } });
+        } else {
+          parts.push({ fileData: { fileUri: resolved.url, mimeType: "image/png" } });
+        }
+      } else if (resolved.missing) {
+        parts.push({ text: `[image unavailable: ${resolved.missing}]` });
       }
     }
   }

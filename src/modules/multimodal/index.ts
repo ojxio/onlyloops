@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { MessageContentPart, UserPromptInput } from "../../core/types.js";
 
 export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
@@ -144,6 +144,62 @@ export function loadImageAsContentPart(
   };
 }
 
+export function loadImageAsFileReferencePart(
+  source: string,
+  options: LoadImageOptions = {},
+): Extract<MessageContentPart, { type: "input_image" }> {
+  const trimmed = source.trim();
+  if (!trimmed) throw new Error("Image source must be non-empty");
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
+
+  if (trimmed.startsWith("data:")) {
+    const parsed = parseDataUrl(trimmed);
+    if (!parsed) throw new Error("Invalid base64 image data URL");
+    return createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes, detail: options.detail });
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return {
+      type: "input_image",
+      image_url: trimmed,
+      ...(options.detail ? { detail: options.detail } : {}),
+    };
+  }
+
+  const localPath = trimmed.startsWith("file://")
+    ? fileURLToPath(trimmed)
+    : path.resolve(options.cwd ?? process.cwd(), trimmed);
+  if (!fs.existsSync(localPath)) {
+    throw new Error(`Image file not found: ${localPath}`);
+  }
+  const stat = fs.statSync(localPath);
+  if (!stat.isFile()) {
+    throw new Error(`Image path is not a regular file: ${localPath}`);
+  }
+  if (stat.size === 0) {
+    throw new Error(`Image file is empty: ${localPath}`);
+  }
+  if (stat.size > maxBytes) {
+    throw new Error(`Image exceeds max size of ${maxBytes} bytes: ${localPath}`);
+  }
+  const head = Buffer.alloc(16);
+  const fd = fs.openSync(localPath, "r");
+  try {
+    fs.readSync(fd, head, 0, 16, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const mimeType = inferImageMimeType(localPath, head);
+  if (!mimeType || !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
+    throw new Error(`Unsupported image file format: ${localPath}`);
+  }
+  return {
+    type: "input_image",
+    image_url: pathToFileURL(localPath).href,
+    ...(options.detail ? { detail: options.detail } : {}),
+  };
+}
+
 export function buildUserPromptInput(
   text: string | undefined,
   images?: string[],
@@ -154,7 +210,7 @@ export function buildUserPromptInput(
   const parts: MessageContentPart[] = [];
   if (trimmed) parts.push({ type: "input_text", text: trimmed });
   for (const img of images) {
-    parts.push(loadImageAsContentPart(img, options));
+    parts.push(loadImageAsFileReferencePart(img, options));
   }
   return parts;
 }

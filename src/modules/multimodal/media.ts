@@ -3,9 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import type { ImageDetail } from "../../core/types.js";
-import { DEFAULT_MAX_IMAGE_BYTES, inferImageMimeType, SUPPORTED_IMAGE_MIME_TYPES } from "./index.js";
+import { loadImageAsFileReferencePart } from "./index.js";
 
 export interface VideoMetadata {
   file: string;
@@ -351,19 +350,8 @@ export function attachImagesToTranscript(
   const attached: Array<{ path: string; url: string; bytes: number }> = [];
   for (const raw of imagePaths) {
     const full = path.resolve(raw);
-    if (!fs.existsSync(full)) throw new Error(`Image file not found: ${full}`);
-    const stat = fs.statSync(full);
-    if (stat.size > DEFAULT_MAX_IMAGE_BYTES) {
-      throw new Error(`Image exceeds max size (${DEFAULT_MAX_IMAGE_BYTES} bytes): ${full}`);
-    }
-    const head = Buffer.alloc(16);
-    const fd = fs.openSync(full, "r");
-    try { fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
-    const mime = inferImageMimeType(full, head);
-    if (!mime || !SUPPORTED_IMAGE_MIME_TYPES.has(mime)) {
-      throw new Error(`Unsupported image file: ${full}`);
-    }
-    attached.push({ path: full, url: pathToFileURL(full).href, bytes: stat.size });
+    const part = loadImageAsFileReferencePart(full, { detail: options.detail });
+    attached.push({ path: full, url: part.image_url, bytes: fs.statSync(full).size });
   }
 
   const parsed = JSON.parse(fs.readFileSync(resolvedTranscript, "utf-8")) as { items?: unknown[] };
