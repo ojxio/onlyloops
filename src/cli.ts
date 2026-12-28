@@ -103,7 +103,15 @@ async function main(): Promise<void> {
   const cwd = typeof parsed.flags.cwd === "string" ? path.resolve(parsed.flags.cwd) : process.cwd();
   // For listings --cwd only filters records, never the project selecting the store.
   const { settings } = loadOnlyloopsSettings({ cwd: parsed.command === "sessions" || parsed.command === "search" ? process.cwd() : cwd });
-  const sessionsRoot = typeof parsed.flags["sessions-dir"] === "string" ? path.resolve(parsed.flags["sessions-dir"]) : settings.sessionsDir ? path.resolve(settings.sessionsDir) : DEFAULT_SESSIONS_ROOT;
+  const envSessionsDir = process.env.ONLYLOOPS_SESSIONS_DIR?.trim();
+  const sessionsRoot =
+    typeof parsed.flags["sessions-dir"] === "string"
+      ? path.resolve(parsed.flags["sessions-dir"])
+      : envSessionsDir
+        ? path.resolve(envSessionsDir)
+        : settings.sessionsDir
+          ? path.resolve(settings.sessionsDir)
+          : DEFAULT_SESSIONS_ROOT;
   if (parsed.command === "sessions") return sessionsCommand(sessionsRoot, parsed);
   if (parsed.command === "search") return searchCommand(sessionsRoot, parsed);
   const sandboxMode = (typeof parsed.flags.sandbox === "string" ? parsed.flags.sandbox : (settings.sandbox ?? "off")) as SandboxMode;

@@ -136,4 +136,46 @@ describe("onlyloops search CLI", () => {
       fs.chmodSync(roRoot, 0o755);
     }
   });
+
+  it("resolves ONLYLOOPS_SESSIONS_DIR between --sessions-dir and settings.sessionsDir", () => {
+    const home = makeTempDir();
+    const settingsDir = path.join(home, "from-settings");
+    const envDir = path.join(home, "from-env");
+    const flagDir = path.join(home, "from-flag");
+    for (const [dir, sid, marker] of [
+      [settingsDir, "sess_settings", "needle_from_settings"],
+      [envDir, "sess_env", "needle_from_env"],
+      [flagDir, "sess_flag", "needle_from_flag"],
+    ] as const) {
+      const sDir = path.join(dir, sid);
+      fs.mkdirSync(sDir, { recursive: true });
+      const tree = new SessionTree(sDir, sid);
+      tree.append("session_meta", { cwd: home, sessionId: sid });
+      tree.append("user_message", { text: marker });
+    }
+    fs.writeFileSync(path.join(home, "settings.json"), JSON.stringify({ sessionsDir: settingsDir }), "utf8");
+    const baseEnv = { ONLYLOOPS_HOME: home };
+
+    // Blank ONLYLOOPS_SESSIONS_DIR falls back to settings.sessionsDir.
+    const fromSettings = runCli(["search", "status", "--json"], { ...baseEnv, ONLYLOOPS_SESSIONS_DIR: "   " });
+    expect(fromSettings.status).toBe(0);
+    expect(JSON.parse(fromSettings.stdout.trim()).data.db_path).toBe(path.join(settingsDir, "search.db"));
+
+    // Non-empty ONLYLOOPS_SESSIONS_DIR overrides settings.sessionsDir for bare `onlyloops search`.
+    const fromEnv = runCli(["search", "needle_from_env", "--json"], { ...baseEnv, ONLYLOOPS_SESSIONS_DIR: ` ${envDir} ` });
+    expect(fromEnv.status).toBe(0);
+    const envData = JSON.parse(fromEnv.stdout.trim()).data;
+    expect(envData.sessions_dir).toBe(envDir);
+    expect(envData.items.map((x: { session_id: string }) => x.session_id)).toEqual(["sess_env"]);
+
+    // Explicit --sessions-dir overrides ONLYLOOPS_SESSIONS_DIR.
+    const fromFlag = runCli(["search", "needle_from_flag", "--sessions-dir", flagDir, "--json"], {
+      ...baseEnv,
+      ONLYLOOPS_SESSIONS_DIR: envDir,
+    });
+    expect(fromFlag.status).toBe(0);
+    const flagData = JSON.parse(fromFlag.stdout.trim()).data;
+    expect(flagData.sessions_dir).toBe(flagDir);
+    expect(flagData.items.map((x: { session_id: string }) => x.session_id)).toEqual(["sess_flag"]);
+  });
 });
