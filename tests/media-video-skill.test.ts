@@ -5,6 +5,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  clearPreparedImageCache,
+  getCachedPreparedImage,
+  getPreparedImageCacheStats,
+  prepareImageBufferForPrompt,
+  prepareTranscriptImages,
+} from "../src/modules/multimodal/image-prep.js";
+import {
   attachImagesToTranscript,
   extractVideoFrames,
   inspectVideo,
@@ -252,5 +259,67 @@ describe("builtin video-understanding skill & media helper", () => {
     expect(show.status).toBe(0);
     expect(show.stdout).toContain("# Video Understanding");
     expect(show.stdout).toContain("onlyloops media video-meta");
+  });
+
+  it("compresses oversized 4K PNGs with sharp to Codex/Claude limits, preserves alpha, and caches by file mtime/size", async () => {
+    clearPreparedImageCache();
+    const sharpMod = await import("sharp");
+    const sharp = sharpMod.default;
+    const dir = makeTmp("ol-img-prep-");
+
+    // 1. Small 1x1 PNG passes through untouched (no re-encoding)
+    const smallRes = await prepareImageBufferForPrompt(TINY_PNG, "image/png");
+    expect(smallRes.resized).toBe(false);
+    expect(smallRes.reencoded).toBe(false);
+    expect(smallRes.preparedBytes).toBe(TINY_PNG.length);
+
+    // 2. Oversized 4K opaque PNG (3840x2160 noisy pattern -> multi-MB PNG)
+    const w = 3840;
+    const h = 2160;
+    const rawRgb = Buffer.allocUnsafe(w * h * 3);
+    for (let i = 0; i < rawRgb.length; i += 3) {
+      const px = i / 3;
+      rawRgb[i] = (px * 37) & 0xff;
+      rawRgb[i + 1] = ((px >> 3) * 53) & 0xff;
+      rawRgb[i + 2] = ((px >> 6) * 97) & 0xff;
+    }
+    const bigPng = await sharp(rawRgb, { raw: { width: w, height: h, channels: 3 } }).png({ compressionLevel: 6 }).toBuffer();
+    expect(bigPng.length).toBeGreaterThan(2 * 1024 * 1024);
+
+    const prepared = await prepareImageBufferForPrompt(bigPng, "image/png");
+    expect(prepared.resized).toBe(true);
+    expect(prepared.reencoded).toBe(true);
+    expect(prepared.preparedWidth).toBeLessThanOrEqual(1568);
+    expect(prepared.preparedHeight).toBeLessThanOrEqual(1568);
+    expect(prepared.preparedBytes).toBeLessThanOrEqual(Math.round(1.5 * 1024 * 1024));
+    expect(prepared.mimeType).toBe("image/jpeg");
+
+    // Low detail clamps further to <= 1024px and <= 512 KiB
+    const preparedLow = await prepareImageBufferForPrompt(bigPng, "image/png", { detail: "low" });
+    expect(preparedLow.preparedWidth).toBeLessThanOrEqual(1024);
+    expect(preparedLow.preparedBytes).toBeLessThanOrEqual(512 * 1024);
+
+    // 3. Oversized RGBA PNG preserves alpha channel via WebP/PNG
+    const alphaPng = await sharp({
+      create: { width: 2200, height: 1100, channels: 4, background: { r: 40, g: 120, b: 220, alpha: 0.5 } },
+    }).png().toBuffer();
+    const alphaRes = await prepareImageBufferForPrompt(alphaPng, "image/png");
+    expect(alphaRes.resized).toBe(true);
+    expect(alphaRes.preparedWidth).toBeLessThanOrEqual(1568);
+    expect(["image/webp", "image/png"]).toContain(alphaRes.mimeType);
+
+    // 4. prepareTranscriptImages populates LRU cache used by resolveLocalImageUrl
+    const bigPath = path.join(dir, "4k.png");
+    fs.writeFileSync(bigPath, bigPng);
+    const fileUrl = pathToFileURL(bigPath).href;
+    expect(getCachedPreparedImage(fileUrl)).toBeUndefined();
+    await prepareTranscriptImages([
+      { type: "message", role: "user", content: [{ type: "input_image", image_url: fileUrl }] },
+    ]);
+    expect(getPreparedImageCacheStats().entries).toBeGreaterThanOrEqual(1);
+    const cachedUrl = getCachedPreparedImage(fileUrl);
+    expect(cachedUrl).toMatch(/^data:image\/jpeg;base64,/);
+    expect(resolveLocalImageUrl(fileUrl).url).toBe(cachedUrl);
+    expect(cachedUrl!.length).toBeLessThan(bigPng.length);
   });
 });

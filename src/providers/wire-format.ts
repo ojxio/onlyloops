@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadImageAsContentPart } from "../modules/multimodal/index.js";
+import { getCachedPreparedImage, loadImageAsContentPart } from "../modules/multimodal/index.js";
 import type {
   BashToolCall,
   ModelTurnResponse,
@@ -233,7 +233,9 @@ function parseDataUrlParts(url: string): { mediaType: string; data: string } | u
   return mediaType && data ? { mediaType, data } : undefined;
 }
 
-export function resolveLocalImageUrl(url: string): { url?: string; missing?: string; error?: string } {
+export function resolveLocalImageUrl(url: string, detail?: "auto" | "low" | "high"): { url?: string; missing?: string; error?: string } {
+  const cached = getCachedPreparedImage(url, detail);
+  if (cached) return { url: cached };
   if (/^data:/i.test(url) || /^https?:\/\//i.test(url)) {
     return { url };
   }
@@ -252,7 +254,7 @@ export function resolveLocalImageUrl(url: string): { url?: string; missing?: str
     const label = path.basename(localPath) || localPath;
     const msg = error instanceof Error ? error.message : String(error);
     const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT" || /not found/i.test(msg)) {
+    if (code === "ENOENT" || msg.startsWith("Image file not found:")) {
       return { missing: label };
     }
     return { error: `${label}: ${msg}` };
@@ -276,7 +278,7 @@ function normalizedImagePart(part: { image_url?: ImageUrlValue; detail?: "auto" 
     detail = part.image_url.detail ?? part.detail;
   }
   if (!rawUrl) return undefined;
-  const resolved = resolveLocalImageUrl(rawUrl);
+  const resolved = resolveLocalImageUrl(rawUrl, detail);
   return { ...resolved, ...(detail ? { detail } : {}) };
 }
 

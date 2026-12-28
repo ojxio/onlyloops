@@ -215,3 +215,4 @@ export function summarizeUserPrompt(input: UserPromptInput): string {
 }
 
 export * from "./media.js";
+export * from "./image-prep.js";

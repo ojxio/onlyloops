@@ -1,3 +1,4 @@
+import { prepareTranscriptImages } from "../modules/multimodal/index.js";
 import type {
   BashToolCall,
   ModelSpec,
@@ -44,7 +45,8 @@ function serializeGeminiUserParts(
           ? p.image_url.url
           : "";
       if (!rawUrl) continue;
-      const resolved = resolveLocalImageUrl(rawUrl);
+      const detail = typeof p.image_url === "object" ? (p.image_url.detail ?? p.detail) : p.detail;
+      const resolved = resolveLocalImageUrl(rawUrl, detail);
       if (resolved.url) {
         const dataUrl = parseDataUrlParts(resolved.url);
         if (dataUrl) {
