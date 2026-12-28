@@ -11,6 +11,7 @@ export const SUPPORTED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 export const DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_RAW_IMAGE_INPUT_BYTES = 50 * 1024 * 1024;
 
 export interface LoadImageOptions {
   /** Base directory for resolving relative local file paths (defaults to `process.cwd()`). */
@@ -99,17 +100,18 @@ type ValidatedImageSource =
   | { kind: "passthrough"; part: Extract<MessageContentPart, { type: "input_image" }> }
   | { kind: "local"; localPath: string; mimeType: string; size: number };
 
-function validateImageSource(source: string, options: LoadImageOptions = {}): ValidatedImageSource {
+function validateImageSource(source: string, options: LoadImageOptions = {}, defaultLocalMaxBytes = DEFAULT_MAX_IMAGE_BYTES): ValidatedImageSource {
   const trimmed = source.trim();
   if (!trimmed) throw new Error("Image source must be non-empty");
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
+  const inlineMaxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
+  const localMaxBytes = options.maxBytes ?? defaultLocalMaxBytes;
 
   if (/^data:/i.test(trimmed)) {
     const parsed = parseDataUrl(trimmed);
     if (!parsed) throw new Error("Invalid base64 image data URL");
     return {
       kind: "passthrough",
-      part: createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes, detail: options.detail }),
+      part: createBase64ImagePart(parsed.data, parsed.mediaType, { maxBytes: inlineMaxBytes, detail: options.detail }),
     };
   }
 
@@ -137,8 +139,8 @@ function validateImageSource(source: string, options: LoadImageOptions = {}): Va
   if (stat.size === 0) {
     throw new Error(`Image file is empty: ${localPath}`);
   }
-  if (stat.size > maxBytes) {
-    throw new Error(`Image exceeds max size of ${maxBytes} bytes: ${localPath}`);
+  if (stat.size > localMaxBytes) {
+    throw new Error(`Image exceeds max size of ${localMaxBytes} bytes: ${localPath}`);
   }
 
   const head = Buffer.alloc(Math.min(16, stat.size));
@@ -173,7 +175,7 @@ export function loadImageAsFileReferencePart(
   source: string,
   options: LoadImageOptions = {},
 ): Extract<MessageContentPart, { type: "input_image" }> {
-  const checked = validateImageSource(source, options);
+  const checked = validateImageSource(source, options, MAX_RAW_IMAGE_INPUT_BYTES);
   if (checked.kind === "passthrough") return checked.part;
   return {
     type: "input_image",

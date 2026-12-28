@@ -6,7 +6,7 @@ import type { ImageDetail, ImageUrlValue, TranscriptItem } from "../../core/type
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   inferImageMimeType,
-  loadImageAsContentPart,
+  MAX_RAW_IMAGE_INPUT_BYTES,
   parseDataUrl,
   SUPPORTED_IMAGE_MIME_TYPES,
 } from "./index.js";
@@ -22,7 +22,6 @@ export const LOW_DETAIL_MAX_DIMENSION = 1024;
 export const LOW_DETAIL_MAX_PIXELS = LOW_DETAIL_MAX_DIMENSION * LOW_DETAIL_MAX_DIMENSION;
 export const LOW_DETAIL_TARGET_BYTES = 512 * 1024;
 export const MAX_PREPARED_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
-export const MAX_RAW_IMAGE_INPUT_BYTES = 50 * 1024 * 1024;
 const DATA_URL_COMPRESS_THRESHOLD_CHARS = 512 * 1024;
 
 export interface ImagePrepLimits {
@@ -225,21 +224,12 @@ export async function prepareImageBufferForPrompt(
     };
 
     if (hasAlpha) {
-      // Preserve alpha via WebP (or compressed PNG if smaller)
+      // Preserve alpha cleanly via fast WebP encoding (avoids multi-second palette-PNG passes on 4K RGBA screenshots).
       const webpOut = await buildBase().webp({ quality: pass === 0 ? 85 : pass === 1 ? 72 : 60 }).toBuffer({ resolveWithObject: true });
       bestBuf = webpOut.data;
       bestMime = "image/webp";
       bestW = webpOut.info.width;
       bestH = webpOut.info.height;
-      if (pass === 0 && bestBuf.length <= limits.targetMaxBytes && sourceMime === "image/png") {
-        const pngOut = await buildBase().png({ compressionLevel: 9, palette: true }).toBuffer({ resolveWithObject: true });
-        if (pngOut.data.length <= bestBuf.length) {
-          bestBuf = pngOut.data;
-          bestMime = "image/png";
-          bestW = pngOut.info.width;
-          bestH = pngOut.info.height;
-        }
-      }
       if (bestBuf.length <= limits.targetMaxBytes) break;
     } else {
       const qualities = pass === 0 ? [85, 75, 65] : [60, 50];
@@ -292,7 +282,7 @@ function extractLocalPathFromUrl(url: string): string | undefined {
 
 export function getCachedPreparedImage(url: string, detail?: ImageDetail): string | undefined {
   if (/^data:/i.test(url)) {
-    if (url.length <= DATA_URL_COMPRESS_THRESHOLD_CHARS) return undefined;
+    if (detail !== "low" && url.length <= DATA_URL_COMPRESS_THRESHOLD_CHARS) return undefined;
     return cacheGet(dataUrlCacheKey(url, detail));
   }
   const localPath = extractLocalPathFromUrl(url);
@@ -311,15 +301,21 @@ export async function prepareImageUrlForPrompt(url: string, detail?: ImageDetail
   if (/^https?:\/\//i.test(url)) return;
 
   if (/^data:/i.test(url)) {
-    if (url.length <= DATA_URL_COMPRESS_THRESHOLD_CHARS) return;
+    if (detail !== "low" && url.length <= DATA_URL_COMPRESS_THRESHOLD_CHARS) return;
     const key = dataUrlCacheKey(url, detail);
     if (cacheGet(key)) return;
-    const parsed = parseDataUrl(url);
-    if (!parsed || !SUPPORTED_IMAGE_MIME_TYPES.has(parsed.mediaType)) return;
-    const buf = Buffer.from(parsed.data, "base64");
-    if (buf.length === 0 || buf.length > DEFAULT_MAX_IMAGE_BYTES) return;
-    const res = await prepareImageBufferForPrompt(buf, parsed.mediaType, { detail });
-    cacheSet(key, res.dataUrl);
+    try {
+      const parsed = parseDataUrl(url);
+      if (!parsed || !SUPPORTED_IMAGE_MIME_TYPES.has(parsed.mediaType)) return;
+      const buf = Buffer.from(parsed.data, "base64");
+      if (buf.length === 0 || buf.length > MAX_RAW_IMAGE_INPUT_BYTES) return;
+      const res = await prepareImageBufferForPrompt(buf, parsed.mediaType, { detail });
+      if (res.preparedBytes <= DEFAULT_MAX_IMAGE_BYTES) {
+        cacheSet(key, res.dataUrl);
+      }
+    } catch {
+      // Fall back to original data URL if preparation fails.
+    }
     return;
   }
 
@@ -340,7 +336,11 @@ export async function prepareImageUrlForPrompt(url: string, detail?: ImageDetail
     const mime = inferImageMimeType(localPath, buf);
     if (!mime || !SUPPORTED_IMAGE_MIME_TYPES.has(mime)) return;
     const res = await prepareImageBufferForPrompt(buf, mime, { detail });
-    cacheSet(key, res.dataUrl);
+    // Never cache oversized uncompressed passthrough payloads (e.g. corrupt >20 MiB files or missing sharp);
+    // let sync wire-format resolution enforce DEFAULT_MAX_IMAGE_BYTES and emit a structured error.
+    if (res.preparedBytes <= DEFAULT_MAX_IMAGE_BYTES) {
+      cacheSet(key, res.dataUrl);
+    }
   } catch {
     // Let sync wire-format resolution report structured missing/unreadable diagnostics.
   }
@@ -377,7 +377,3 @@ export async function prepareTranscriptImages(items: TranscriptItem[]): Promise<
   if (tasks.length > 0) await Promise.all(tasks);
 }
 
-/** Fallback helper used only by tests verifying sync resolution without sharp pre-pass. */
-export function loadRawImageDataUrl(localPath: string): string {
-  return loadImageAsContentPart(localPath).image_url;
-}

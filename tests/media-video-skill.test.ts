@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadImageAsFileReferencePart } from "../src/modules/multimodal/index.js";
 import {
   clearPreparedImageCache,
   getCachedPreparedImage,
@@ -263,8 +264,12 @@ describe("builtin video-understanding skill & media helper", () => {
 
   it("compresses oversized 4K PNGs with sharp to Codex/Claude limits, preserves alpha, and caches by file mtime/size", async () => {
     clearPreparedImageCache();
-    const sharpMod = await import("sharp");
-    const sharp = sharpMod.default;
+    let sharp: (typeof import("sharp"))["default"];
+    try {
+      sharp = (await import("sharp")).default;
+    } catch {
+      return;
+    }
     const dir = makeTmp("ol-img-prep-");
 
     // 1. Small 1x1 PNG passes through untouched (no re-encoding)
@@ -321,5 +326,50 @@ describe("builtin video-understanding skill & media helper", () => {
     expect(cachedUrl).toMatch(/^data:image\/jpeg;base64,/);
     expect(resolveLocalImageUrl(fileUrl).url).toBe(cachedUrl);
     expect(cachedUrl!.length).toBeLessThan(bigPng.length);
+
+    // 5. Real >20 MiB (21+ MiB) local image is accepted by loadImageAsFileReferencePart and compressed under budget
+    const rawRgba = Buffer.allocUnsafe(w * h * 4);
+    for (let i = 0; i < rawRgba.length; i += 4) {
+      const px = i / 4;
+      rawRgba[i] = ((px * 73) ^ (px >> 7)) & 0xff;
+      rawRgba[i + 1] = ((px * 139) ^ (px >> 5)) & 0xff;
+      rawRgba[i + 2] = ((px * 197) ^ (px >> 3)) & 0xff;
+      rawRgba[i + 3] = 255;
+    }
+    const huge21m = await sharp(rawRgba, { raw: { width: w, height: h, channels: 4 } }).png({ compressionLevel: 0 }).toBuffer();
+    expect(huge21m.length).toBeGreaterThan(20 * 1024 * 1024);
+    const hugePath = path.join(dir, "huge_21m.png");
+    fs.writeFileSync(hugePath, huge21m);
+    const refPart = loadImageAsFileReferencePart(hugePath);
+    expect(refPart.image_url).toBe(pathToFileURL(hugePath).href);
+    await prepareTranscriptImages([
+      { type: "message", role: "user", content: [refPart] },
+    ]);
+    const hugeResolved = resolveLocalImageUrl(refPart.image_url);
+    expect(hugeResolved.url).toMatch(/^data:image\/(webp|jpeg|png);base64,/);
+    expect(hugeResolved.url!.length).toBeLessThan(2.5 * 1024 * 1024);
+
+    // 6. Corrupt >20 MiB PNG (valid signature + garbage) must NOT be cached and must fail with structured error
+    const corruptPath = path.join(dir, "corrupt_21m.png");
+    const corruptBuf = Buffer.alloc(21 * 1024 * 1024, 0x41);
+    TINY_PNG.subarray(0, 12).copy(corruptBuf, 0);
+    fs.writeFileSync(corruptPath, corruptBuf);
+    const corruptUrl = pathToFileURL(corruptPath).href;
+    await prepareTranscriptImages([
+      { type: "message", role: "user", content: [{ type: "input_image", image_url: corruptUrl }] },
+    ]);
+    expect(getCachedPreparedImage(corruptUrl)).toBeUndefined();
+    const corruptResolved = resolveLocalImageUrl(corruptUrl);
+    expect(corruptResolved.url).toBeUndefined();
+    expect(corruptResolved.error).toContain("exceeds max size");
+
+    // 7. Oversized data: URL branch is compressed and cached cleanly
+    const bigDataUrl = `data:image/png;base64,${bigPng.toString("base64")}`;
+    await prepareTranscriptImages([
+      { type: "message", role: "user", content: [{ type: "input_image", image_url: bigDataUrl }] },
+    ]);
+    const dataCached = getCachedPreparedImage(bigDataUrl);
+    expect(dataCached).toMatch(/^data:image\/jpeg;base64,/);
+    expect(dataCached!.length).toBeLessThan(bigDataUrl.length);
   });
 });

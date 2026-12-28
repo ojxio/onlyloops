@@ -366,6 +366,7 @@ export async function completeGemini(
 ): Promise<ModelTurnResponse> {
   const url = buildGeminiEndpoint(provider.baseUrl, request.model);
   const matchedModel = provider.models.find((m) => m.id === request.model);
+  await prepareTranscriptImages(request.items);
   const body = buildGeminiRequestBody(request, matchedModel);
   const authHeaders: Record<string, string> | undefined = provider.apiKey
     ? provider.authMode === "oauth" || provider.authHeader === true
