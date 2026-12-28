@@ -174,7 +174,79 @@ describe("http-transport & meter-xray accounting", () => {
     expect(seenReqs[0]?.promptCacheKey).toBe("fl_test_1");
     expect(meterMod.meter.snapshot().contextWindow).toBe(1_000_000);
     expect(meterMod.meter.snapshot().contextTokens).toBe(1025);
+    expect(meterMod.meter.snapshot().totalCacheWriteTokens).toBe(0);
     expect(meterMod.meter.snapshot().cacheHitRate).toBeCloseTo(0.6, 4);
+    const meterLogPath = path.join(dir, "log", "meter.jsonl");
+    const rows = fs.readFileSync(meterLogPath, "utf-8").trim().split(/\r?\n/).map((line) => JSON.parse(line));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      sessionId: "fl_test_1",
+      model: "demo/gemini-2.5-pro",
+      turn: 1,
+      toolCalls: 0,
+      usage: { inputTokens: 400, cachedInputTokens: 600, cacheWriteTokens: 0, outputTokens: 25 },
+      totalInputTokens: 400,
+      totalCachedInputTokens: 600,
+      totalCacheWriteTokens: 0,
+      totalOutputTokens: 25,
+    });
+    expect(rows[0].line).toContain("[meter] turn 1");
+    expect(rows[0].line).not.toContain("cacheWrite");
+  });
+
+  it("exposes totalCacheWriteTokens in snapshots, status lines, and meter.jsonl", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "onlyloops-meter-cw-"));
+    try {
+      const meter = new SessionMeter(200_000);
+      const snap = meter.recordTurn(
+        { inputTokens: 1000, cachedInputTokens: 3000, cacheWriteTokens: 2000, outputTokens: 50 },
+        "claude-sonnet-4-5",
+        0,
+      );
+      expect(snap.totalCacheWriteTokens).toBe(2000);
+      expect(snap.cacheHitRate).toBeCloseTo(0.5, 4);
+      expect(meter.formatStatusLine()).toContain("in 6.0k (cached 50%, cacheWrite 2.0k)");
+
+      const meterMod = createMeterXRayModule({ sessionDir: dir });
+      let step = 0;
+      const kernel = new OnlyLoopsKernel({
+        cwd: dir,
+        sessionDir: dir,
+        sessionId: "fl_test_cw",
+        transport: {
+          async complete(provider, req) {
+            step += 1;
+            const first = step === 1;
+            return {
+              text: first ? "" : "final text",
+              toolCalls: first ? [{ id: "tc_1", name: "bash", arguments: { command: "echo ok" } }] : [],
+              usage: first
+                ? { inputTokens: 500, cachedInputTokens: 0, cacheWriteTokens: 1500, outputTokens: 20 }
+                : { inputTokens: 200, cachedInputTokens: 1500, cacheWriteTokens: 300, outputTokens: 40 },
+              stopReason: first ? "tool_calls" : "stop",
+              providerId: provider.id,
+              model: req.model,
+            };
+          },
+        },
+        defaultTarget: { provider: OPENAI_PROVIDER, model: "claude-sonnet-4-5" },
+        modules: [meterMod],
+      });
+      await kernel.run("check cacheWrite");
+      const rows = fs.readFileSync(path.join(dir, "log", "meter.jsonl"), "utf-8").trim().split(/\r?\n/).map((l) => JSON.parse(l));
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ turn: 1, toolCalls: 1, totalCacheWriteTokens: 1500 });
+      expect(rows[0].line).toContain("cacheWrite 1.5k");
+      expect(rows[1]).toMatchObject({
+        turn: 2,
+        toolCalls: 0,
+        usage: { inputTokens: 200, cachedInputTokens: 1500, cacheWriteTokens: 300, outputTokens: 40 },
+        totalCacheWriteTokens: 1800,
+      });
+      expect(rows[1].line).toContain("cacheWrite 1.8k");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("requests and replays encrypted reasoning items across turns without item IDs while preserving prompt_cache_key", async () => {

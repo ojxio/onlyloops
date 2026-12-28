@@ -9,6 +9,7 @@ export interface MeterSnapshot {
   contextWindow?: number;
   totalInputTokens: number;
   totalCachedInputTokens: number;
+  totalCacheWriteTokens: number;
   totalOutputTokens: number;
   cacheHitRate: number;
   costUsd: number;
@@ -317,6 +318,7 @@ export class SessionMeter {
       contextWindow: this.contextWindow,
       totalInputTokens: this.totalInput,
       totalCachedInputTokens: this.totalCachedInput,
+      totalCacheWriteTokens: this.totalCacheWrite,
       totalOutputTokens: this.totalOutput,
       cacheHitRate: denom > 0 ? this.totalCachedInput / denom : 0,
       costUsd: Number(this.totalCostUsd.toFixed(6)),
@@ -349,13 +351,16 @@ export class SessionMeter {
 
   formatStatusLine(options?: MeterStatusLineOptions): string {
     const s = this.snapshot();
-    const totalPrompt = s.totalInputTokens + s.totalCachedInputTokens + this.totalCacheWrite;
+    const totalPrompt = s.totalInputTokens + s.totalCachedInputTokens + s.totalCacheWriteTokens;
     const ctx = s.contextWindow ? `${fmtK(s.contextTokens)}/${fmtK(s.contextWindow)}` : fmtK(s.contextTokens);
     const cachePct = `${Math.round(s.cacheHitRate * 100)}%`;
+    const cacheDetail = s.totalCacheWriteTokens > 0
+      ? `cached ${cachePct}, cacheWrite ${fmtK(s.totalCacheWriteTokens)}`
+      : `cached ${cachePct}`;
     const cost = s.costUsd > 0 ? ` | cost $${s.costUsd.toFixed(4)}` : "";
     const transcript = s.transcriptBytes !== undefined ? ` | transcript ${fmtBytes(s.transcriptBytes)}` : "";
     const edits = s.transcriptEdits > 0 ? ` | ctx_edits ${s.transcriptEdits}` : "";
-    const base = `[meter] turn ${s.turn} | ctx ${ctx}${transcript} | in ${fmtK(totalPrompt)} (cached ${cachePct}) | out ${fmtK(s.totalOutputTokens)}${cost} | ${s.elapsedSeconds}s${edits}`;
+    const base = `[meter] turn ${s.turn} | ctx ${ctx}${transcript} | in ${fmtK(totalPrompt)} (${cacheDetail}) | out ${fmtK(s.totalOutputTokens)}${cost} | ${s.elapsedSeconds}s${edits}`;
     const hint = this.buildContextHint(options);
     return hint ? `${base}\n${hint}` : base;
   }
@@ -365,6 +370,9 @@ export function createMeterXRayModule(options?: MeterXRayOptions): OnlyLoopsModu
   const meter = new SessionMeter(options?.contextWindow);
   const editLogPath = options?.sessionDir
     ? path.join(options.sessionDir, "log", "context-edits.jsonl")
+    : undefined;
+  const meterLogPath = options?.sessionDir
+    ? path.join(options.sessionDir, "log", "meter.jsonl")
     : undefined;
   if (editLogPath) fs.mkdirSync(path.dirname(editLogPath), { recursive: true });
   let overflowRecoveriesThisTurn = 0;
@@ -438,6 +446,22 @@ export function createMeterXRayModule(options?: MeterXRayOptions): OnlyLoopsModu
       };
       const contextHint = meter.buildContextHint(statusOpts);
       const line = meter.formatStatusLine(statusOpts);
+      if (meterLogPath) {
+        fs.appendFileSync(
+          meterLogPath,
+          JSON.stringify({
+            timestamp: new Date().toISOString(),
+            sessionId: ctx.sessionId,
+            model: target.model,
+            providerId: target.provider.id,
+            toolCalls: response.toolCalls.length,
+            usage: response.usage,
+            ...snap,
+            line,
+          }) + "\n",
+          "utf-8",
+        );
+      }
       emit({
         type: "module_event",
         sessionId: ctx.sessionId,

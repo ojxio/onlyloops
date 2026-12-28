@@ -249,6 +249,16 @@ describe("scoped Feishu history", () => {
       const read = vi.fn(async () => ({ messages: [row(1)], hasMore: false }));
       const module = createFeishuHistoryModule(read);
       expect(module.beforeBash!({ command: "read_unseen_scope_messages other" } as never, {} as never)).toBeUndefined();
+      const scoped = createFeishuHistoryModule(read, { chatId: "oc_current" });
+      const chained = scoped.beforeBash!({ command: "read_unseen_scope_messages --chat oc_current 2>&1" } as never, {} as never);
+      expect(chained?.request?.runBuiltin).toBeTypeOf("function");
+      const chainedRes = await chained!.request!.runBuiltin!({ command: "read_unseen_scope_messages --chat oc_current 2>&1", cwd: sessionDir, timeoutSeconds: 5, maxOutputChars: 1000 });
+      expect(chainedRes.exitCode).toBe(2);
+      expect(chainedRes.output).toContain("standalone bash command");
+      const wrong = scoped.beforeBash!({ command: "read_unseen_scope_messages --chat oc_other" } as never, {} as never);
+      const wrongRes = await wrong!.request!.runBuiltin!({ command: "read_unseen_scope_messages --chat oc_other", cwd: sessionDir, timeoutSeconds: 5, maxOutputChars: 1000 });
+      expect(wrongRes.exitCode).toBe(2);
+      expect(wrongRes.output).toContain("only accepts the current chat: oc_current");
       let turn = 0;
       const kernel = new OnlyLoopsKernel({ cwd: sessionDir, sessionDir,
         modules: [createSandboxGuardModule({ guardian, knownSecrets: ["message 1"] }), module],

@@ -178,8 +178,18 @@ export function createFeishuHistoryModule(read: ReadFeishuHistory, options: { ch
       const invalid = parts.length > 1 && (parts.length !== chatIndex + 2 || !requestedChat ||
         (options.chatId !== undefined && requestedChat !== options.chatId));
       if (invalid) {
-        return { request: { runBuiltin: async (run) => ({
-          output: options.chatId ? `History command only accepts the current chat: ${options.chatId}` : "Expected --chat <current chat>",
+        const usage = options.chatId
+          ? `${FEISHU_HISTORY_COMMAND} --chat ${options.chatId}`
+          : `${FEISHU_HISTORY_COMMAND} --chat <current chat>`;
+        const output = !requestedChat
+          ? `Expected standalone command: ${usage}`
+          : parts.length !== chatIndex + 2
+            ? `Run \`${usage}\` as a standalone bash command without redirections, pipes, or chained commands.`
+            : options.chatId !== undefined && requestedChat !== options.chatId
+              ? `History command only accepts the current chat: ${options.chatId}. Run it as a standalone bash command.`
+              : `Expected standalone command: ${usage}`;
+        return { request: { runBuiltin: async () => ({
+          output,
           exitCode: 2, truncated: false, aborted: false, timedOut: false, durationMs: 0, backend: "feishu",
         }) } };
       }
