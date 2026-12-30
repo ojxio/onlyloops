@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  ApprovalGate,
-  buildCookieHeader,
-  buildSegments,
-  PersonalSendLedger,
   concatBytes,
-  createFeishuPeerTransport,
-  createPersonalSendModule,
   decodeFields,
   decodePacket,
   decodePutMessageResponse,
@@ -16,12 +10,20 @@ import {
   encVarintField,
   encodePacket,
   encodePutMessageRequest,
+} from "../src/modules/protocol-im/personal-proto.js";
+import {
+  ApprovalGate,
+  buildCookieHeader,
+  buildSegments,
+  createFeishuPeerTransport,
+  createPersonalSendModule,
   FeishuSessionBridge,
   NativeFeishuPersonalTransport,
   parsePersonalSendCommand,
   PersonalSendAmbiguousError,
   PersonalSendDefiniteError,
   PersonalSendGate,
+  PersonalSendLedger,
   PersonalSendUnknownError,
   renderFeishuPersonalSendCard,
   type FeishuCard,
@@ -494,4 +496,101 @@ describe("PR #48 refactor quality regressions", () => {
     ledger.finish("d1", "cancelled");
     expect(ledger.recordPending({ draftId: "d3", draftKey: "k1", accountId: "a", ownerActorId: "o", targetId: "t", clientMessageKey: "c3" })).toBe(true);
   });
+
+  it("runs full bridge -> beforeBash -> ephemeral confirm click -> cmd=5/8 -> 0600 ledger -> recall (cmd=9) end to end", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-e2e-ps-"));
+    const ledgerFile = path.join(dir, "ledger.json");
+    const seenCmds: number[] = [];
+    try {
+      const ledger = new PersonalSendLedger(ledgerFile);
+      const messenger = makeEphemeralMessenger();
+      const transport = new NativeFeishuPersonalTransport({
+        credentials: SYNTH_CREDS,
+        chatMap: { oc_target: "9001" },
+        fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+          if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+          const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+          seenCmds.push(pkt.cmd);
+          if (pkt.cmd === 64) {
+            return makePacketResponse(64, encMapEntry(1, "9001", concatBytes(encStringField(1, "9001"), encStringField(4, "Target Group"))));
+          }
+          if (pkt.cmd === 5) {
+            return makePacketResponse(5, encBytesField(1, encodeNativeMsg({ id: "6666", chatId: "9001", fromId: "7001001" })));
+          }
+          if (pkt.cmd === 8) {
+            return makePacketResponse(8, encMapEntry(1, "6666", encodeNativeMsg({ id: "6666", chatId: "9001", fromId: "7001001" })));
+          }
+          if (pkt.cmd === 9) {
+            return makePacketResponse(9, new Uint8Array(0));
+          }
+          throw new Error(`unexpected cmd ${pkt.cmd}`);
+        }) as unknown as typeof fetch,
+      });
+
+      const bridge = new FeishuSessionBridge({
+        messenger,
+        personalTransport: transport,
+        personalLedger: ledger,
+        personalOwnerIds: ["owner"],
+        gate: new ApprovalGate(),
+        createSession: (_id, ctx) => {
+          const mod = createPersonalSendModule(ctx!.draftPersonalSend!, ctx!.recallPersonalSend);
+          return {
+            run: async () => {
+              const sendHook = mod.beforeBash!({
+                command: 'onlyloops feishu send --as me --to oc_target --text "E2E hello"',
+                cwd: dir,
+                timeoutSeconds: 10,
+              });
+              const sendRes = await sendHook!.request!.runBuiltin!({
+                command: "",
+                cwd: dir,
+                timeoutSeconds: 10,
+                maxOutputChars: 4000,
+              });
+              expect(sendRes.exitCode).toBe(0);
+              expect(JSON.parse(sendRes.output)).toMatchObject({ status: "pending", targetId: "9001" });
+
+              const recallHook = mod.beforeBash!({
+                command: "onlyloops feishu recall --as me --message-id 6666",
+                cwd: dir,
+                timeoutSeconds: 10,
+              });
+              const recallRes = await recallHook!.request!.runBuiltin!({
+                command: "",
+                cwd: dir,
+                timeoutSeconds: 10,
+                maxOutputChars: 4000,
+              });
+              expect(recallRes.exitCode).toBe(0);
+              expect(JSON.parse(recallRes.output)).toEqual({ status: "recalled", nativeMessageId: "6666" });
+              return { text: "ok", stopReason: "completed" };
+            },
+            abort: () => {},
+            subscribe: () => () => {},
+          };
+        },
+      });
+
+      await bridge.handleMessage({ chatId: "confirm", chatType: "p2p", messageId: "m1", senderId: "owner", senderType: "user", text: "go" });
+      await bridge.waitForBackgroundTasks();
+      expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(1);
+      const sendBtn = messenger.sendEphemeralCard.mock.calls[0]![2].body.elements.find((e: { tag: string }) => e.tag === "button")!.behaviors[0].value;
+      const cb = await bridge.handleCardCallback({
+        event: { operator: { open_id: "owner" }, context: { open_chat_id: "confirm", open_message_id: "eph-1" }, action: { value: sendBtn } },
+      });
+      expect(cb.toast.type).toBe("info");
+      expect(seenCmds).toEqual([64, 9, 5, 8]);
+      expect(ledger.hasEcho("6666")).toBe(true);
+      expect(fs.statSync(ledgerFile).mode & 0o777).toBe(0o600);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  
 });
+
+});
+

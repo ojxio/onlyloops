@@ -6,7 +6,6 @@ export * from "./feishu-cot.js";
 export * from "./feishu-reactions.js";
 export * from "./feishu-bridge.js";
 export * from "./lark-cli.js";
-export * from "./personal-proto.js";
 export * from "./personal-gateway-transport.js";
 export * from "./personal-send-validate.js";
 export * from "./personal-send-ledger.js";

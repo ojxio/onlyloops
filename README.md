@@ -328,3 +328,18 @@ Full CLI reference, configuration files (`auth.json`, `models.json`, `mcp.json`,
 In the lineage of [FreeHand](https://github.com/microsoft/FreeHand), [pi](https://pi.dev), and Codex.
 
 Released under the [MIT License](LICENSE).
+
+### Unified Feishu Send & Recall (`--as bot|me`)
+
+```bash
+# Bot identity (works from any terminal via lark-cli --as bot)
+onlyloops feishu send --as bot --to oc_CHAT --text "Hello" [--reply-to om_MSG] [--in-thread]
+onlyloops feishu recall --as bot --message-id om_MSG
+
+# Opt in to native personal identity (requires --owner; zero Python/Avatar/OpenAPI --as user)
+onlyloops feishu up --owner ou_OWNER --personal-credentials ~/.onlyloops/personal-creds.json [--personal-chats-file chats-map.json]
+```
+
+When `--personal-credentials` is configured, owner Feishu sessions also intercept:
+- `onlyloops feishu send --as me --to <target> --text "..." [--reply-to <nativeId>] [--in-thread] [--mention <nativeUid[:name]>]` (or `--json <<'EOF'`) — always creates an owner-only ephemeral confirmation card before sending via the native Web gateway (`cmd=5` + mandatory `cmd=8` readback) and records state in a per-profile `0600` ledger.
+- `onlyloops feishu recall --as me --message-id <nativeId>` — recalls via native `DeleteMessageRequest` (`cmd=9`).

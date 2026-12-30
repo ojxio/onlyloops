@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { addBounded } from "./feishu-anchors.js";
 import type { FeishuMessenger } from "./feishu-openapi.js";
 import type { IMLocale } from "./i18n.js";
 import { PersonalSendDefiniteError } from "./personal-gateway-transport.js";
@@ -109,17 +110,6 @@ const MAX_ECHO_IDS = 1024;
 const DEFAULT_CONFIRM_TIMEOUT_MS = 120_000;
 const DEFAULT_SEND_TIMEOUT_MS = 30_000;
 
-function addEcho(set: Set<string>, id?: string): void {
-  if (!id) return;
-  if (set.has(id)) {
-    set.delete(id);
-  } else if (set.size >= MAX_ECHO_IDS) {
-    const oldest = set.values().next().value;
-    if (oldest !== undefined) set.delete(oldest);
-  }
-  set.add(id);
-}
-
 function isEphemeralMessenger(
   m: FeishuMessenger,
 ): m is FeishuMessenger & {
@@ -159,8 +149,8 @@ export class PersonalSendGate {
   }
 
   recordSentEcho(receipt: { nativeMessageId?: string; messageId?: string }): void {
-    addEcho(this.echoIds, receipt.nativeMessageId);
-    addEcho(this.echoIds, receipt.messageId);
+    if (receipt.nativeMessageId) addBounded(this.echoIds, receipt.nativeMessageId, MAX_ECHO_IDS);
+    if (receipt.messageId) addBounded(this.echoIds, receipt.messageId, MAX_ECHO_IDS);
     this.options.ledger?.addEcho(receipt.nativeMessageId);
     this.options.ledger?.addEcho(receipt.messageId);
   }

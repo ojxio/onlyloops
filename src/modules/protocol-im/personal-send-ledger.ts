@@ -7,6 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { addBounded } from "./feishu-anchors.js";
 
 export type PersonalLedgerStatus =
   | "pending"
@@ -205,13 +206,7 @@ export class PersonalSendLedger {
 
   addEcho(id?: string): void {
     if (!id) return;
-    if (this.echoIds.has(id)) {
-      this.echoIds.delete(id);
-    } else if (this.echoIds.size >= MAX_ECHO_IDS) {
-      const oldest = this.echoIds.values().next().value;
-      if (oldest !== undefined) this.echoIds.delete(oldest);
-    }
-    this.echoIds.add(id);
+    addBounded(this.echoIds, id, MAX_ECHO_IDS);
     this.persist();
   }
 
