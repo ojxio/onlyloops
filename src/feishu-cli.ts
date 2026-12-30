@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
+  createPersonalSendModule, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PersonalSendLedger,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
@@ -45,6 +46,7 @@ export function parseFeishuArgs(args: string[]) {
     "no-model-display": { type: "boolean" },
     "app-id": { type: "string" }, "bot-provider": { type: "string" },
     "sessions-dir": { type: "string" }, "chats-file": { type: "string" }, "mentions-file": { type: "string" },
+    "personal-credentials": { type: "string" }, "personal-chats-file": { type: "string" },
     "allow-chat": { type: "string", multiple: true }, "allow-user": { type: "string", multiple: true },
   } });
   for (const [key, value] of Object.entries(values)) {
@@ -459,7 +461,22 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   }
   const root = path.resolve(opts["sessions-dir"] ?? path.join(resolveOnlyloopsHome(), "sessions"));
   const gate = new ApprovalGate();
+  let personalTransport: NativeFeishuPersonalTransport | undefined;
+  let personalLedger: PersonalSendLedger | undefined;
+  if (opts["personal-credentials"]) {
+    const creds = loadPersonalCredentialsFile(path.resolve(opts["personal-credentials"]));
+    let chatMap: Record<string, string> | undefined;
+    if (opts["personal-chats-file"]) {
+      const parsedMap = JSON.parse(readFileSync(path.resolve(opts["personal-chats-file"]), "utf8")) as unknown;
+      if (!parsedMap || typeof parsedMap !== "object" || Array.isArray(parsedMap)) throw new Error("Invalid --personal-chats-file JSON object");
+      chatMap = parsedMap as Record<string, string>;
+    }
+    personalLedger = new PersonalSendLedger(path.join(resolveOnlyloopsHome(), "personal-send-ledger.json"));
+    personalTransport = new NativeFeishuPersonalTransport({ credentials: creds, chatMap });
+  }
+  const personalOwnerIds = opts.owner ? [opts.owner] : undefined;
   const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
+    personalTransport, personalLedger, personalOwnerIds, personalBotIds: details.botIds,
     messenger: bot && new LarkCliMessenger({ appId: bot.appId, runner: bot.runner }),
     nativeCot: !opts["no-native-cot"],
     showModel: !opts["no-model-display"],
@@ -475,11 +492,13 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       }
       const cwd = path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd());
       const memorySearchConfigured = context?.chatId ? loadOnlyloopsSettings({ cwd }).settings.memorySearch : false;
+      const extraModules = [
+        ...(context?.readUnseenScopeMessages ? [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })] : []),
+        ...(context?.draftPersonalSend ? [createPersonalSendModule(context.draftPersonalSend)] : []),
+      ];
       return assembleKernel({ ...resolveSessionDir(root, id), providers,
-        ...(context?.readUnseenScopeMessages ? {
-          extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })],
-          runtimeState: { feishuHistoryCommand: FEISHU_HISTORY_COMMAND },
-        } : {}),
+        ...(extraModules.length ? { extraModules } : {}),
+        ...(context?.readUnseenScopeMessages ? { runtimeState: { feishuHistoryCommand: FEISHU_HISTORY_COMMAND } } : {}),
         cwd, model: binding?.model ?? model,
         sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),
         ...resolveFeishuMemorySearchParams({

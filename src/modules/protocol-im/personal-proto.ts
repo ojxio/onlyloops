@@ -284,6 +284,7 @@ export function decodePullMessagesResponse(buf: Uint8Array): Map<string, NativeM
 
 export interface NativeChatInfo {
   id: string;
+  name: string;
   chatMode: number;
 }
 
@@ -302,7 +303,8 @@ export function decodePullChatsResponse(buf: Uint8Array): Map<string, NativeChat
     const chatFields = decodeFields(valBytes);
     map.set(key, {
       id: getString(chatFields, 1) || key,
-      chatMode: getVarint(chatFields, 12),
+      name: getString(chatFields, 4),
+      chatMode: getVarint(chatFields, 39),
     });
   }
   return map;

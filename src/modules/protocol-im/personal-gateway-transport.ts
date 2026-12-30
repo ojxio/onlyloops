@@ -140,23 +140,43 @@ function isNativeNumericId(id: string): boolean {
   return id.length > 0 && /^\d+$/.test(id);
 }
 
-function buildSegments(text: string, mentions?: Array<{ id: string; name?: string }>): PersonalSegment[] {
+export function buildSegments(text: string, mentions?: Array<{ id: string; name?: string }>): PersonalSegment[] {
   if (!mentions?.length) return [{ kind: "text", text }];
   const segments: PersonalSegment[] = [];
-  let remaining = text;
-  for (const m of mentions) {
-    const label = m.name ? `@${m.name}` : undefined;
-    if (label && remaining.includes(label)) {
-      const idx = remaining.indexOf(label);
-      if (idx > 0) segments.push({ kind: "text", text: remaining.slice(0, idx) });
-      segments.push({ kind: "mention", userId: m.id, text: label });
-      remaining = remaining.slice(idx + label.length);
-    } else {
-      segments.push({ kind: "mention", userId: m.id, text: label ?? `@${m.id}` });
-      segments.push({ kind: "text", text: " " });
+  const remainingMentions = mentions.map((m) => ({
+    id: m.id,
+    label: m.name ? `@${m.name}` : undefined,
+    used: false,
+  }));
+  let cursor = 0;
+  while (cursor < text.length) {
+    let bestIdx = -1;
+    let bestItem: (typeof remainingMentions)[number] | undefined;
+    for (const item of remainingMentions) {
+      if (item.used || !item.label) continue;
+      const idx = text.indexOf(item.label, cursor);
+      if (idx >= 0 && (bestIdx < 0 || idx < bestIdx)) {
+        bestIdx = idx;
+        bestItem = item;
+      }
     }
+    if (!bestItem || bestIdx < 0 || !bestItem.label) break;
+    if (bestIdx > cursor) segments.push({ kind: "text", text: text.slice(cursor, bestIdx) });
+    segments.push({ kind: "mention", userId: bestItem.id, text: bestItem.label });
+    bestItem.used = true;
+    cursor = bestIdx + bestItem.label.length;
   }
-  if (remaining) segments.push({ kind: "text", text: remaining });
+  const trailing = text.slice(cursor);
+  const unused = remainingMentions.filter((m) => !m.used);
+  if (unused.length) {
+    const prefix: PersonalSegment[] = [];
+    for (const item of unused) {
+      prefix.push({ kind: "mention", userId: item.id, text: item.label ?? `@${item.id}` });
+      prefix.push({ kind: "text", text: " " });
+    }
+    segments.unshift(...prefix);
+  }
+  if (trailing) segments.push({ kind: "text", text: trailing });
   return segments;
 }
 
@@ -181,7 +201,6 @@ export interface NativeFeishuPersonalTransportOptions {
  * Python nor any Avatar runtime binary, and never uses OpenAPI `--as user`.
  */
 export class NativeFeishuPersonalTransport implements PersonalTransport {
-  readonly accountId: string;
   readonly accountLabel?: string;
   private credentials?: PersonalGatewayCredentials;
   private appId?: string;
@@ -194,11 +213,18 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
       throw new Error("NativeFeishuPersonalTransport requires credentials or credentialsPath");
     }
     this.credentials = options.credentials;
-    this.accountId = options.credentials?.user_id ?? "personal-pending";
     this.accountLabel = options.accountLabel;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 15_000;
     this.chatMap = new Map(Object.entries(options.chatMap ?? {}));
+  }
+
+  get accountId(): string {
+    return this.credentials?.user_id ?? "";
+  }
+
+  async getAccountId(): Promise<string> {
+    return this.getCredentials().user_id;
   }
 
   private getCredentials(): PersonalGatewayCredentials {
@@ -227,14 +253,17 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
         redirect: "manual",
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+      if ((res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
+        throw new PersonalSendDefiniteError(`Personal session expired or unauthorized (HTTP ${res.status})`, "auth_expired");
+      }
       if (!res.ok) {
-        this.appId = DEFAULT_APP_ID;
-        return this.appId;
+        throw new PersonalSendDefiniteError(`Personal messenger bootstrap returned HTTP ${res.status}`, "bootstrap_failed");
       }
       const html = await res.text();
       this.appId = extractTeaAppId(html) ?? DEFAULT_APP_ID;
       return this.appId;
-    } catch {
+    } catch (error) {
+      if (error instanceof PersonalSendDefiniteError) throw error;
       throw new PersonalSendDefiniteError("Personal messenger bootstrap request failed", "bootstrap_failed");
     }
   }
@@ -289,8 +318,17 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
       throw new PersonalSendAmbiguousError(`Personal gateway command ${cmd} returned HTTP ${res.status}`, "gateway_http_ambiguous");
     }
 
-    const body = new Uint8Array(await res.arrayBuffer());
-    const decoded = decodePacket(body);
+    let decoded;
+    try {
+      const body = new Uint8Array(await res.arrayBuffer());
+      decoded = decodePacket(body);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (phase === "pre_send") {
+        throw new PersonalSendDefiniteError(`Personal gateway command ${cmd} returned invalid packet: ${msg}`, "gateway_bad_packet");
+      }
+      throw new PersonalSendAmbiguousError(`Personal gateway command ${cmd} response unreadable: ${msg}`, "gateway_bad_packet");
+    }
     if (decoded.status !== 0) {
       if (phase === "pre_send") {
         throw new PersonalSendDefiniteError(`Personal gateway command ${cmd} rejected with native status ${decoded.status}`, "gateway_native_rejected");
@@ -316,26 +354,36 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
     return decodeSearchResponse(payload).filter((item) => item.kind === 1);
   }
 
+  private async verifyChatOwnership(nativeChatId: string, openChatId?: string): Promise<PersonalResolvedTarget | null> {
+    const payload = await this.call(64, encodePullChatsRequest([nativeChatId]), "pre_send");
+    const chat = decodePullChatsResponse(payload).get(nativeChatId);
+    if (!chat || chat.id !== nativeChatId) return null;
+    return {
+      id: chat.id,
+      openChatId,
+      label: chat.name || openChatId || chat.id,
+      kind: "chat",
+      ownershipVerified: true,
+    };
+  }
+
   async resolveTarget(to: string): Promise<PersonalResolvedTarget | PersonalResolvedTarget[] | null> {
     const trimmed = to.trim();
     if (!trimmed) return null;
     if (trimmed.startsWith("user:")) {
       const uid = trimmed.slice(5).trim();
       if (!uid || !isNativeNumericId(uid)) return null;
-      return { id: `user:${uid}`, label: `DM (${uid})`, kind: "dm", ownershipVerified: true };
+      const chatPayload = await this.call(13, encodePutChatRequest(uid), "pre_send");
+      const resolvedChatId = decodePutChatResponse(chatPayload);
+      if (!resolvedChatId || !isNativeNumericId(resolvedChatId)) return null;
+      return { id: resolvedChatId, label: `DM (${uid})`, kind: "dm", ownershipVerified: true };
     }
     const mapped = this.chatMap.get(trimmed);
     if (mapped && isNativeNumericId(mapped)) {
-      return {
-        id: mapped,
-        openChatId: trimmed.startsWith("oc_") ? trimmed : undefined,
-        label: trimmed,
-        kind: "chat",
-        ownershipVerified: true,
-      };
+      return this.verifyChatOwnership(mapped, trimmed.startsWith("oc_") ? trimmed : undefined);
     }
     if (isNativeNumericId(trimmed)) {
-      return { id: trimmed, label: trimmed, kind: "chat", ownershipVerified: true };
+      return this.verifyChatOwnership(trimmed);
     }
     if (trimmed.startsWith("oc_")) {
       // Never pass an OpenAPI oc_ ID directly as a native chat ID.
@@ -387,20 +435,11 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
     let chatId = request.targetId.trim();
     if (!chatId) throw new PersonalSendDefiniteError("Missing destination chatId", "target_missing");
 
-    // Pre-send DM resolution via cmd=13 (PutChatRequest).
-    if (chatId.startsWith("user:")) {
-      const uid = chatId.slice(5).trim();
-      if (!uid || !isNativeNumericId(uid)) {
-        throw new PersonalSendDefiniteError("Invalid destination native user_id", "user_id_invalid");
-      }
-      const chatPayload = await this.call(13, encodePutChatRequest(uid), "pre_send");
-      const resolvedChat = decodePutChatResponse(chatPayload);
-      if (!resolvedChat) {
-        throw new PersonalSendDefiniteError("Personal DM chat resolution returned no chat_id", "dm_resolve_failed");
-      }
-      chatId = resolvedChat;
-    } else if (!isNativeNumericId(chatId)) {
+    if (!isNativeNumericId(chatId)) {
       throw new PersonalSendDefiniteError("Native numeric chat ID is required", "chat_id_invalid");
+    }
+    if (request.mentions?.some((m) => !isNativeNumericId(m.id))) {
+      throw new PersonalSendDefiniteError("Personal mention userId must be a native numeric ID", "mention_id_invalid");
     }
 
     // Advisory topic-group check (cmd=64): topic groups (chatMode=3) reject isReplyInThread=true.

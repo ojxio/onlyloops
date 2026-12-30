@@ -3,6 +3,7 @@ import type { FeishuMessenger } from "./feishu-openapi.js";
 import type { IMLocale } from "./i18n.js";
 import { PersonalSendDefiniteError } from "./personal-gateway-transport.js";
 import { renderFeishuPersonalSendCard } from "./personal-send-cards.js";
+import type { PersonalSendLedger } from "./personal-send-ledger.js";
 import type { IMCallbackAction } from "./primitives.js";
 import { redact } from "./redact.js";
 
@@ -61,6 +62,7 @@ export class PersonalSendUnknownError extends Error {
 }
 export interface PersonalTransport {
   accountId?: string;
+  getAccountId?(): Promise<string>;
   accountLabel?: string;
   resolveTarget?(to: string, accountId: string): Promise<PersonalResolvedTarget | PersonalResolvedTarget[] | null>;
   resolveReply?(replyTo: string, target: PersonalResolvedTarget, accountId: string): Promise<PersonalReplyAnchor | null>;
@@ -92,7 +94,7 @@ export interface PersonalSendOutcome extends PersonalSendReceipt {
   errorCode?: string;
 }
 export interface PersonalDraftStartResult {
-  status: "pending" | "failed";
+  status: "pending" | "replayed" | "unknown" | "failed";
   draftId?: string;
   reused?: boolean;
   cardMessageId?: string;
@@ -126,6 +128,7 @@ export interface PersonalSendGateOptions {
   accountLabel?: string;
   ownerIds?: string[];
   botIds?: string[];
+  ledger?: PersonalSendLedger;
   locale?: IMLocale | string;
   timeoutMs?: number;
   sendTimeoutMs?: number;
@@ -165,10 +168,7 @@ export function isReceiptVerified(
   receipt: PersonalSendReceipt | null | undefined,
   expected: { accountId: string; targetId: string; clientMessageKey: string },
 ): receipt is PersonalSendReceipt {
-  if (!receipt || receipt.accountId !== expected.accountId || !receipt.targetId) return false;
-  const targetMatch = receipt.targetId === expected.targetId
-    || (expected.targetId.startsWith("user:") && /^\d+$/.test(receipt.targetId));
-  if (!targetMatch) return false;
+  if (!receipt || receipt.accountId !== expected.accountId || receipt.targetId !== expected.targetId) return false;
   const hasNativeId = typeof receipt.nativeMessageId === "string" && receipt.nativeMessageId.trim().length > 0;
   const keyMatched = Boolean(expected.clientMessageKey) && receipt.clientMessageKey === expected.clientMessageKey;
   return hasNativeId || keyMatched;
@@ -203,12 +203,17 @@ export class PersonalSendGate {
   constructor(private readonly options: PersonalSendGateOptions) {
     this.botIds = new Set(options.botIds ?? []);
     this.ownerIds = options.ownerIds?.length ? new Set(options.ownerIds) : undefined;
+    options.ledger?.recoverOnStartup();
   }
 
-  isOwnPersonalEcho(messageId?: string): boolean { return Boolean(messageId && this.echoIds.has(messageId)); }
+  isOwnPersonalEcho(messageId?: string): boolean {
+    return Boolean(messageId && (this.echoIds.has(messageId) || this.options.ledger?.hasEcho(messageId)));
+  }
   recordSentEcho(receipt: { nativeMessageId?: string; messageId?: string }): void {
     addEcho(this.echoIds, receipt.nativeMessageId);
     addEcho(this.echoIds, receipt.messageId);
+    this.options.ledger?.addEcho(receipt.nativeMessageId);
+    this.options.ledger?.addEcho(receipt.messageId);
   }
   isPersonalTargetAllowlisted(_id: string): boolean { return false; }
   revokePersonalTargetAllowlist(_id: string): boolean { return false; }
@@ -284,7 +289,18 @@ export class PersonalSendGate {
     if (this.ownerIds && !this.ownerIds.has(ownerActorId)) {
       return { status: "failed", error: "Only the verified owner may send personal messages", errorCode: "owner_unauthorized" };
     }
-    const accountId = (input.accountId ?? this.options.accountId ?? personalTransport.accountId ?? "").trim();
+    let resolvedAccount = (input.accountId ?? this.options.accountId ?? personalTransport.accountId ?? "").trim();
+    if (!resolvedAccount && personalTransport.getAccountId) {
+      try { resolvedAccount = (await personalTransport.getAccountId()).trim(); }
+      catch (e) {
+        return {
+          status: "failed",
+          error: redact(e instanceof Error ? e.message : String(e)),
+          errorCode: e instanceof PersonalSendDefiniteError ? e.code : "account_missing",
+        };
+      }
+    }
+    const accountId = resolvedAccount;
     if (!accountId) return { status: "failed", error: "Personal account is not configured", errorCode: "account_missing" };
     if (this.options.accountId && input.accountId && input.accountId !== this.options.accountId) {
       return { status: "failed", error: "Personal account mismatch", errorCode: "account_mismatch" };
@@ -370,6 +386,20 @@ export class PersonalSendGate {
       mentions,
     });
 
+    const durable = this.options.ledger?.findByKey(draftKey);
+    if (durable && (durable.status === "sent" || durable.status === "committing" || durable.status === "unknown")) {
+      const outcomeStatus = durable.status === "sent" ? "sent" : "unknown";
+      const errorCode = outcomeStatus === "unknown" ? (durable.errorCode ?? "durable_unresolved") : undefined;
+      return {
+        status: outcomeStatus === "sent" ? "replayed" : "unknown",
+        draftId: durable.draftId, reused: true, targetId: durable.targetId, errorCode,
+        outcome: Promise.resolve({
+          status: outcomeStatus, draftId: durable.draftId, targetId: durable.targetId, accountId: durable.accountId,
+          nativeMessageId: durable.nativeMessageId, messageId: durable.messageId, clientMessageKey: durable.clientMessageKey, errorCode,
+        }),
+      };
+    }
+
     const existing = this.pendingBySession.get(input.sessionId);
     if (existing && existing.active && existing.draftKey === draftKey && existing.openMessageId) {
       return {
@@ -409,6 +439,12 @@ export class PersonalSendGate {
 
     const executeSend = async () => {
       release(); // Invalidate buttons before awaiting transport or card replacement.
+      if (this.options.ledger && !this.options.ledger.claimCommit(draftId, clientMessageKey)) {
+        const outcome: PersonalSendOutcome = { status: "failed", draftId, targetId: request.targetId, accountId, error: "Draft already claimed or closed", errorCode: "already_claimed" };
+        await this.track(this.replaceEphemeralCard(slot, outcome));
+        resolveOutcome(outcome);
+        return;
+      }
       const work = (async (): Promise<PersonalSendOutcome> => {
         const timeoutMs = this.options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS;
         let receipt: PersonalSendReceipt | null = null;
@@ -425,6 +461,7 @@ export class PersonalSendGate {
         } catch (error) { sendError = error; } finally { if (timerId) clearTimeout(timerId); }
 
         if (sendError instanceof PersonalSendDefiniteError) {
+          this.options.ledger?.finish(draftId, "failed", { errorCode: sendError.code });
           return { status: "failed", draftId, targetId: request.targetId, accountId, clientMessageKey, error: redact(sendError.message), errorCode: sendError.code };
         }
         const expected = { accountId, targetId: request.targetId, clientMessageKey };
@@ -437,13 +474,16 @@ export class PersonalSendGate {
         }
         if (verified) {
           this.recordSentEcho(verified);
+          this.options.ledger?.finish(draftId, "sent", { nativeMessageId: verified.nativeMessageId, messageId: verified.messageId, clientMessageKey });
           return { status: "sent", draftId, ...verified };
         }
+        const errorCode = timedOut ? "send_timeout" : sendError ? "send_ambiguous_error" : "receipt_unverified";
+        this.options.ledger?.finish(draftId, "unknown", { nativeMessageId: receipt?.nativeMessageId, messageId: receipt?.messageId, clientMessageKey, errorCode });
         return {
           status: "unknown", draftId, targetId: request.targetId, accountId,
           nativeMessageId: receipt?.nativeMessageId, messageId: receipt?.messageId, clientMessageKey,
           error: sendError instanceof Error ? redact(sendError.message) : "Delivery receipt could not be verified",
-          errorCode: timedOut ? "send_timeout" : sendError ? "send_ambiguous_error" : "receipt_unverified",
+          errorCode,
         };
       })();
       const outcome = await this.track(work);
@@ -456,6 +496,7 @@ export class PersonalSendGate {
       cancel: async (status) => {
         if (!slot.active) return;
         release();
+        this.options.ledger?.finish(draftId, status);
         const outcome: PersonalSendOutcome = { status, draftId, targetId: request.targetId, accountId };
         await this.track(this.replaceEphemeralCard(slot, outcome));
         resolveOutcome(outcome);
@@ -471,6 +512,7 @@ export class PersonalSendGate {
     timer.unref?.();
     input.signal?.addEventListener("abort", onAbort, { once: true });
 
+    this.options.ledger?.recordPending({ draftId, draftKey, accountId, ownerActorId, targetId: request.targetId, clientMessageKey });
     this.drafts.set(draftId, slot);
     this.pendingBySession.set(input.sessionId, slot);
     try {
@@ -479,6 +521,7 @@ export class PersonalSendGate {
       return { status: "pending", draftId, reused: false, cardMessageId: cardId, targetId: request.targetId, targetLabel: request.targetLabel, redacted, outcome: result };
     } catch (error) {
       release();
+      this.options.ledger?.finish(draftId, "failed", { errorCode: "card_send_failed" });
       const msg = redact(error instanceof Error ? error.message : String(error));
       resolveOutcome({ status: "failed", draftId, targetId: request.targetId, accountId, error: msg, errorCode: "card_send_failed" });
       return { status: "failed", draftId, targetId: request.targetId, error: msg, errorCode: "card_send_failed" };

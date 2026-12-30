@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApprovalGate,
   buildCookieHeader,
+  buildSegments,
+  PersonalSendLedger,
   concatBytes,
   createFeishuPeerTransport,
   createPersonalSendModule,
@@ -116,7 +118,7 @@ describe("native Feishu personal gateway codec & transport (zero Python, zero Av
       expect((init!.headers as Record<string, string>)["x-appid"]).toBe("161999");
       if (pkt.cmd === 64) {
         // chatMode = 3 (topic group)
-        const chatVal = concatBytes(encStringField(1, "9001"), encVarintField(12, 3));
+        const chatVal = concatBytes(encStringField(1, "9001"), encStringField(4, "Group A"), encVarintField(39, 3));
         return makePacketResponse(64, encMapEntry(1, "9001", chatVal));
       }
       if (pkt.cmd === 8 && seenCmds.filter((c) => c.cmd === 8).length === 1) {
@@ -228,8 +230,13 @@ describe("native Feishu personal gateway codec & transport (zero Python, zero Av
     const transport = new NativeFeishuPersonalTransport({
       credentials: SYNTH_CREDS,
       chatMap: { oc_auto: "9100" },
-      fetchImpl: vi.fn(async (url: string | URL | Request) => {
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
         if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) {
+          const cid = new TextDecoder().decode(decodeFields(pkt.payload).find(f => f.field === 1)!.bytes!);
+          return makePacketResponse(64, encMapEntry(1, cid, concatBytes(encStringField(1, cid), encStringField(4, "Auto Group"))));
+        }
         throw new Error("socket dropped");
       }) as unknown as typeof fetch,
     });
@@ -260,5 +267,140 @@ describe("native Feishu personal gateway codec & transport (zero Python, zero Av
     // Card shows untracked hint when only nativeMessageId is present.
     const card = renderFeishuPersonalSendCard({ draftId: "d1", targetId: "9001", text: "done", status: "sent", nativeMessageId: "555", locale: "zh-CN" });
     expect(JSON.stringify(card)).toContain("暂不能跟踪后续回复");
+  });
+});
+
+describe("PR #48 CR regressions", () => {
+  it("resolves lazy accountId, fails closed on 302/401/403 auth expiry, and wraps bad packets as definite on pre_send", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-pcred-"));
+    const credFile = path.join(dir, "creds.json");
+    fs.writeFileSync(credFile, JSON.stringify(SYNTH_CREDS), { mode: 0o600 });
+    try {
+      const tLazy = new NativeFeishuPersonalTransport({
+        credentialsPath: credFile,
+        fetchImpl: vi.fn(async () => new Response("", { status: 302, headers: { location: "https://accounts.feishu.cn/login" } })) as unknown as typeof fetch,
+      });
+      expect(tLazy.accountId).toBe("");
+      expect(await tLazy.getAccountId()).toBe("7001001");
+      expect(tLazy.accountId).toBe("7001001");
+      await expect(tLazy.searchGroups("x")).rejects.toMatchObject({ name: "PersonalSendDefiniteError", code: "auth_expired" });
+
+      const tBad = new NativeFeishuPersonalTransport({
+        credentials: SYNTH_CREDS,
+        fetchImpl: vi.fn(async (url: string | URL | Request) => {
+          if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+          return new Response(Buffer.from([0xff, 0xff]), { status: 200 });
+        }) as unknown as typeof fetch,
+      });
+      await expect(tBad.resolveTarget("9001")).rejects.toMatchObject({ name: "PersonalSendDefiniteError", code: "gateway_bad_packet" });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies bare numeric chat ownership via cmd=64, rejects out-of-range/missing chats, and resolves DM consistently", async () => {
+    const t = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) {
+          const cid = new TextDecoder().decode(decodeFields(pkt.payload).find(f => f.field === 1)!.bytes!);
+          if (cid === "9999") return makePacketResponse(64, new Uint8Array(0));
+          return makePacketResponse(64, encMapEntry(1, cid, concatBytes(encStringField(1, cid), encStringField(4, "Real Group Name"), encVarintField(39, 3))));
+        }
+        if (pkt.cmd === 13) return makePacketResponse(13, encBytesField(1, encStringField(1, "8002")));
+        if (pkt.cmd === 8) return makePacketResponse(8, encMapEntry(1, "5555", encodeNativeMsg({ id: "5555", chatId: "8002", fromId: "7001001" })));
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+    expect(await t.resolveTarget("9999")).toBeNull();
+    expect(await t.resolveTarget("9001")).toMatchObject({ id: "9001", label: "Real Group Name", ownershipVerified: true });
+    const dm = await t.resolveTarget("user:7002002");
+    expect(dm).toMatchObject({ id: "8002", kind: "dm", ownershipVerified: true });
+    // verifyReceipt and resolveReply now match the exact resolved numeric DM chatId!
+    expect(await t.verifyReceipt({ nativeMessageId: "5555", targetId: "8002", accountId: "7001001" }))
+      .toMatchObject({ nativeMessageId: "5555", targetId: "8002" });
+    expect(await t.resolveReply("5555", dm as { id: string; ownershipVerified: boolean }))
+      .toMatchObject({ nativeMessageId: "5555", targetChatId: "8002" });
+  });
+
+  it("orders buildSegments mentions left-to-right regardless of array order and rejects non-numeric mention IDs", async () => {
+    const segs = buildSegments("Hello @Bob and @Alice!", [{ id: "2", name: "Alice" }, { id: "1", name: "Bob" }]);
+    expect(segs).toEqual([
+      { kind: "text", text: "Hello " },
+      { kind: "mention", userId: "1", text: "@Bob" },
+      { kind: "text", text: " and " },
+      { kind: "mention", userId: "2", text: "@Alice" },
+      { kind: "text", text: "!" },
+    ]);
+    const t = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      fetchImpl: vi.fn(async () => new Response("<html></html>", { status: 200 })) as unknown as typeof fetch,
+    });
+    await expect(t.sendAsMe({
+      accountId: "7001001", targetId: "9001", text: "@Bot", mentions: [{ id: "ou_not_numeric", name: "Bot" }], clientMessageKey: "k",
+    })).rejects.toMatchObject({ name: "PersonalSendDefiniteError", code: "mention_id_invalid" });
+  });
+
+  it("persists 0600 ledger across restart, converts committing to unknown, replays sent/unknown, and wires draftPersonalSend in bridge", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-pledger-"));
+    const ledgerFile = path.join(dir, "ledger.json");
+    try {
+      const l1 = new PersonalSendLedger(ledgerFile);
+      l1.recordPending({ draftId: "d1", draftKey: "k1", accountId: "7001001", ownerActorId: "owner", targetId: "9001", clientMessageKey: "cmk1" });
+      expect(l1.claimCommit("d1", "cmk1")).toBe(true);
+      expect(fs.statSync(ledgerFile).mode & 0o777).toBe(0o600);
+
+      // Restart recovery converts committing -> unknown.
+      const l2 = new PersonalSendLedger(ledgerFile);
+      expect(l2.recoverOnStartup()).toEqual({ unknown: 1, expired: 0 });
+      expect(l2.get("d1")).toMatchObject({ status: "unknown", originalStatus: "committing" });
+
+      // Bridge passes host-bound draftPersonalSend into createSession context.
+      let capturedDraft: ((p: { to: string; text: string }) => Promise<unknown>) | undefined;
+      const messenger = makeEphemeralMessenger();
+      const sendAsMe = vi.fn(async (req: { targetId: string; accountId: string; clientMessageKey: string }) => ({
+        nativeMessageId: "7777", targetId: req.targetId, accountId: req.accountId, clientMessageKey: req.clientMessageKey,
+      }));
+      const bridge = new FeishuSessionBridge({
+        messenger,
+        personalLedger: l2,
+        personalTransport: {
+          accountId: "7001001",
+          resolveTarget: async () => ({ id: "9001", label: "Group", ownershipVerified: true }),
+          sendAsMe,
+        },
+        personalOwnerIds: ["owner"],
+        gate: new ApprovalGate(),
+        createSession: (_id, ctx) => {
+          capturedDraft = ctx?.draftPersonalSend;
+          return {
+            run: async () => {
+              const res = await capturedDraft!({ to: "9001", text: "From active turn" });
+              expect(res).toMatchObject({ status: "pending", targetId: "9001" });
+              return { text: "Draft created", stopReason: "completed" };
+            },
+            abort: () => {},
+            subscribe: () => () => {},
+          };
+        },
+      });
+      await bridge.handleMessage({ chatId: "c1", chatType: "p2p", messageId: "m1", senderId: "owner", senderType: "user", text: "send it" });
+      await bridge.waitForBackgroundTasks();
+      expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(1);
+      const sendBtn = messenger.sendEphemeralCard.mock.calls[0]![2].body.elements.find((e: { tag: string }) => e.tag === "button")!.behaviors[0].value;
+      await bridge.handleCardCallback({ event: { operator: { open_id: "owner" }, context: { open_chat_id: "c1", open_message_id: "eph-1" }, action: { value: sendBtn } } });
+      expect(sendAsMe).toHaveBeenCalledTimes(1);
+      expect(l2.hasEcho("7777")).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
