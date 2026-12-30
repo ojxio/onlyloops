@@ -264,11 +264,13 @@ describe("native Feishu personal gateway codec & transport (zero Python, zero Av
     const recallFn = vi.fn(async (id: string) => ({ status: "recalled" as const, nativeMessageId: id }));
     const mod = createPersonalSendModule(async () => ({ status: "pending", draftId: "pd-1", reused: false }), recallFn);
     expect(mod.promptFragment).toBeUndefined();
-    const helpHook = mod.beforeBash!({ command: "onlyloops feishu send --as me --help", cwd: "/tmp", timeoutSeconds: 10 });
+    const helpHook = mod.beforeBash!({ command: "onlyloops feishu send --help", cwd: "/tmp", timeoutSeconds: 10 });
     const helpOut = await helpHook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
     expect(helpOut.exitCode).toBe(0);
     expect(helpOut.output).toContain("onlyloops feishu send --as bot");
     expect(helpOut.output).toContain("onlyloops feishu recall --as me");
+    expect(helpOut.output).toContain("native numeric user IDs");
+    expect(helpOut.output).toContain("standalone bash command");
     const flagHook = mod.beforeBash!({ command: 'onlyloops feishu send --as me --to 9001 --text "hi there" --in-thread', cwd: "/tmp", timeoutSeconds: 10 });
     const flagOut = await flagHook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
     expect(JSON.parse(flagOut.output)).toMatchObject({ status: "pending", draftId: "pd-1" });

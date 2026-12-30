@@ -3,7 +3,7 @@ import { addBounded } from "./feishu-anchors.js";
 import type { FeishuMessenger } from "./feishu-openapi.js";
 import type { IMLocale } from "./i18n.js";
 import { PersonalSendDefiniteError } from "./personal-gateway-transport.js";
-import { renderFeishuPersonalSendCard } from "./personal-send-cards.js";
+import { buildPersonalJumpUrl, renderFeishuPersonalSendCard } from "./personal-send-cards.js";
 import type { PersonalSendLedger } from "./personal-send-ledger.js";
 import {
   computeDraftKey,
@@ -348,7 +348,12 @@ export class PersonalSendGate {
         messageId: verified.messageId,
         clientMessageKey: request.clientMessageKey,
       });
-      return { status: "sent", draftId, ...verified };
+      const jumpUrl = buildPersonalJumpUrl({
+        openChatId: request.openChatId,
+        targetId: verified.targetId ?? request.targetId,
+        threadId: verified.threadId ?? request.threadId,
+      });
+      return { status: "sent", draftId, ...verified, ...(jumpUrl ? { jumpUrl } : {}) };
     }
 
     const errorCode = timedOut

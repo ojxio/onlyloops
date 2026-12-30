@@ -28,13 +28,15 @@ export type RecallPersonalMessageFn = (
 export const FEISHU_SEND_HELP = [
   "Usage:",
   "  onlyloops feishu send --as bot --to <oc_chat|om_msg> --text <text> [--reply-to <om_...>] [--in-thread]",
-  "  onlyloops feishu send --as me  --to <oc_|nativeId|user:uid|name> --text <text> [--reply-to <nativeId>] [--in-thread] [--mention <uid[:name]>]",
+  "  onlyloops feishu send --as me  --to <oc_|nativeId|user:uid|name> --text <text> [--reply-to <nativeId>] [--in-thread] [--mention <nativeNumericUid[:name]>]",
   "  onlyloops feishu send --as me  --json <<'EOF'",
   '  {"to":"...","text":"multiline...","replyTo":"<nativeId>","replyInThread":true,"mentions":[{"id":"<uid>","name":"Name"}]}',
   "  EOF",
   "  onlyloops feishu recall --as bot --message-id <om_...>",
   "  onlyloops feishu recall --as me  --message-id <nativeId>",
   "",
+  "Rules: run as a single standalone bash command (no &&, ;, pipes, or subshells).",
+  "Mentions (--mention / JSON mentions[].id) require native numeric user IDs, not ou_... open IDs.",
   "Personal sends (--as me) always require owner confirmation on an owner-only ephemeral card.",
   "After a pending draft is created, reply with exact text NO_REPLY (never echo draft text into a public reply card).",
   "Do not supply approved, ownerActorId, accountId, sessionId, allowlist, or requireConfirmation.",
@@ -173,9 +175,10 @@ function validateJsonPayload(jsonRaw: string): ParsedAction {
 
 function isPersonalFeishuInvocation(command: string): boolean {
   const trimmed = command.trim();
+  if (!/^onlyloops[ \t]+feishu[ \t]+(send|recall)(?:[ \t]|$)/.test(trimmed)) return false;
   return (
-    /^onlyloops[ \t]+feishu[ \t]+(send|recall)(?:[ \t]|$)/.test(trimmed) &&
-    /(?:^|[ \t])--as(?:[ \t]+|=)me(?:[ \t]|$)/.test(trimmed)
+    /(?:^|[ \t])--as(?:[ \t]+|=)me(?:[ \t]|$)/.test(trimmed) ||
+    /(?:^|[ \t])(?:--help|-h)(?:[ \t]|$)/.test(trimmed)
   );
 }
 

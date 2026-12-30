@@ -71,6 +71,7 @@ export type PersonalSendOutcomeStatus =
 export interface PersonalSendOutcome extends PersonalSendReceipt {
   status: PersonalSendOutcomeStatus;
   draftId?: string;
+  jumpUrl?: string;
   error?: string;
   errorCode?: string;
 }
