@@ -1,0 +1,264 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ApprovalGate,
+  buildCookieHeader,
+  concatBytes,
+  createFeishuPeerTransport,
+  createPersonalSendModule,
+  decodeFields,
+  decodePacket,
+  decodePutMessageResponse,
+  encBytesField,
+  encMapEntry,
+  encStringField,
+  encVarintField,
+  encodePacket,
+  encodePutMessageRequest,
+  FeishuSessionBridge,
+  NativeFeishuPersonalTransport,
+  parsePersonalSendCommand,
+  PersonalSendAmbiguousError,
+  PersonalSendDefiniteError,
+  PersonalSendGate,
+  PersonalSendUnknownError,
+  renderFeishuPersonalSendCard,
+  type FeishuCard,
+  type LarkCliMessenger,
+  type PersonalGatewayCredentials,
+} from "../src/index.js";
+
+const SYNTH_CREDS: PersonalGatewayCredentials = {
+  region: "feishu",
+  user_id: "7001001",
+  cookies: [
+    { name: "session", value: "s-root", domain: ".feishu.cn", path: "/" },
+    { name: "session_gw", value: "s-gw", domain: "internal-api-lark-api.feishu.cn", path: "/im/gateway/" },
+    { name: "other_site", value: "bad", domain: "evil.feishu.cn.attacker.com", path: "/" },
+  ],
+};
+
+function makeEphemeralMessenger() {
+  let seq = 0;
+  return {
+    sendCard: vi.fn(async () => "pub-card"),
+    replyCard: vi.fn(async () => "pub-reply"),
+    patchCard: vi.fn(async () => {}),
+    sendEphemeralCard: vi.fn(async (_chat: string, _openId: string, _card: FeishuCard) => `eph-${++seq}`),
+    deleteEphemeralCard: vi.fn(async (_id: string) => {}),
+  };
+}
+
+function encodeNativeMsg(m: { id: string; fromId?: string; rootId?: string; parentId?: string; chatId: string; threadId?: string }) {
+  return concatBytes(
+    encStringField(1, m.id),
+    ...(m.fromId ? [encStringField(3, m.fromId)] : []),
+    ...(m.rootId ? [encStringField(8, m.rootId)] : []),
+    ...(m.parentId ? [encStringField(9, m.parentId)] : []),
+    encStringField(10, m.chatId),
+    ...(m.threadId ? [encStringField(20, m.threadId)] : []),
+  );
+}
+
+function makePacketResponse(cmd: number, payload: Uint8Array, status = 0): Response {
+  const pkt = concatBytes(
+    encVarintField(2, 1),
+    encVarintField(3, cmd),
+    ...(status ? [encVarintField(4, status)] : []),
+    encBytesField(5, payload),
+  );
+  return new Response(Buffer.from(pkt), { status: 200, headers: { "content-type": "application/x-protobuf" } });
+}
+
+describe("native Feishu personal gateway codec & transport (zero Python, zero Avatar)", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("matches cookies strictly by host suffix and path boundary", () => {
+    const hdr = buildCookieHeader(SYNTH_CREDS.cookies, "https://internal-api-lark-api.feishu.cn/im/gateway/");
+    expect(hdr).toBe("session_gw=s-gw; session=s-root");
+    expect(hdr).not.toContain("evil");
+    expect(() => buildCookieHeader(SYNTH_CREDS.cookies, "https://example.org/")).toThrow(PersonalSendDefiniteError);
+  });
+
+  it("encodes rich text segments and decodes PutMessageResponse cleanly", () => {
+    const wire = encodePutMessageRequest({
+      chatId: "9001",
+      cid: "cid1234567",
+      text: "fallback",
+      segments: [
+        { kind: "text", text: "Hi ", bold: true },
+        { kind: "mention", userId: "7002", text: "@Alice" },
+        { kind: "link", text: " doc", url: "https://example.org/doc" },
+        { kind: "emoji", key: "OK" },
+      ],
+      replyTo: "5001",
+      rootId: "5000",
+      replyInThread: true,
+    });
+    const fields = decodeFields(wire);
+    expect(fields.find((f) => f.field === 3)?.bytes && new TextDecoder().decode(fields.find((f) => f.field === 3)!.bytes)).toBe("9001");
+    expect(fields.find((f) => f.field === 4)?.bytes && new TextDecoder().decode(fields.find((f) => f.field === 4)!.bytes)).toBe("5000");
+    expect(fields.find((f) => f.field === 5)?.bytes && new TextDecoder().decode(fields.find((f) => f.field === 5)!.bytes)).toBe("5001");
+    expect(Number(fields.find((f) => f.field === 12)?.varint)).toBe(1);
+
+    const decoded = decodePutMessageResponse(encBytesField(1, encodeNativeMsg({ id: "888", chatId: "9001", fromId: "7001001" })));
+    expect(decoded).toMatchObject({ id: "888", chatId: "9001", fromId: "7001001" });
+  });
+
+  it("resolves topic group (chatMode=3), nested reply rootId, executes cmd=5 send + mandatory cmd=8 readback", async () => {
+    const seenCmds: Array<{ cmd: number; payload: Uint8Array }> = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/messenger/")) {
+        return new Response('<html><script>window.__feishuMeta={"teaAppId":"161999"}</script></html>', { status: 200 });
+      }
+      const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+      seenCmds.push({ cmd: pkt.cmd, payload: pkt.payload });
+      expect((init!.headers as Record<string, string>)["x-appid"]).toBe("161999");
+      if (pkt.cmd === 64) {
+        // chatMode = 3 (topic group)
+        const chatVal = concatBytes(encStringField(1, "9001"), encVarintField(12, 3));
+        return makePacketResponse(64, encMapEntry(1, "9001", chatVal));
+      }
+      if (pkt.cmd === 8 && seenCmds.filter((c) => c.cmd === 8).length === 1) {
+        // Parent lookup returns nested rootId = 5000
+        const msgVal = encodeNativeMsg({ id: "5001", chatId: "9001", rootId: "5000", fromId: "7002" });
+        return makePacketResponse(8, encMapEntry(1, "5001", msgVal));
+      }
+      if (pkt.cmd === 5) {
+        const msgVal = encodeNativeMsg({ id: "99001", chatId: "9001", rootId: "5000", fromId: "7001001" });
+        return makePacketResponse(5, encBytesField(1, msgVal));
+      }
+      if (pkt.cmd === 8) {
+        const msgVal = encodeNativeMsg({ id: "99001", chatId: "9001", rootId: "5000", fromId: "7001001" });
+        return makePacketResponse(8, encMapEntry(1, "99001", msgVal));
+      }
+      throw new Error(`Unexpected cmd ${pkt.cmd}`);
+    }) as unknown as typeof fetch;
+
+    const transport = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_group_a: "9001" },
+      fetchImpl,
+    });
+
+    const target = await transport.resolveTarget("oc_group_a");
+    expect(target).toMatchObject({ id: "9001", openChatId: "oc_group_a", ownershipVerified: true });
+    expect(await transport.resolveTarget("oc_unmapped")).toBeNull();
+
+    const receipt = await transport.sendAsMe({
+      accountId: "7001001",
+      targetId: "9001",
+      text: "Hello topic",
+      replyTo: "5001",
+      replyInThread: true,
+      clientMessageKey: "cmk_abc123",
+    });
+    expect(receipt).toMatchObject({ nativeMessageId: "99001", targetId: "9001", rootId: "5000" });
+
+    // Confirm topic group cleared isReplyInThread (field 12 absent) and resolved true rootId = 5000.
+    const putReq = decodeFields(seenCmds.find((c) => c.cmd === 5)!.payload);
+    expect(new TextDecoder().decode(putReq.find((f) => f.field === 4)!.bytes)).toBe("5000");
+    expect(putReq.find((f) => f.field === 12)).toBeUndefined();
+  });
+
+  it("classifies cmd=5 readback mismatch and negative temp IDs as ambiguous (unknown) without retrying", async () => {
+    const fetchMismatch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+      const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+      if (pkt.cmd === 5) return makePacketResponse(5, encBytesField(1, encodeNativeMsg({ id: "777", chatId: "9001" })));
+      if (pkt.cmd === 8) return makePacketResponse(8, encMapEntry(1, "777", encodeNativeMsg({ id: "777", chatId: "WRONG_CHAT" })));
+      throw new Error(`Unexpected cmd ${pkt.cmd}`);
+    }) as unknown as typeof fetch;
+
+    const t1 = new NativeFeishuPersonalTransport({ credentials: SYNTH_CREDS, fetchImpl: fetchMismatch });
+    await expect(t1.sendAsMe({ accountId: "7001001", targetId: "9001", text: "hi", clientMessageKey: "k1" }))
+      .rejects.toBeInstanceOf(PersonalSendAmbiguousError);
+    // Exactly 1 messenger GET + 1 cmd=5 + 1 cmd=8 (zero retry!)
+    expect(fetchMismatch).toHaveBeenCalledTimes(3);
+
+    const fetchTempId = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+      return makePacketResponse(5, encBytesField(1, encodeNativeMsg({ id: "-100", chatId: "9001" })));
+    }) as unknown as typeof fetch;
+
+    const t2 = new NativeFeishuPersonalTransport({ credentials: SYNTH_CREDS, fetchImpl: fetchTempId });
+    await expect(t2.sendAsMe({ accountId: "7001001", targetId: "9001", text: "hi", clientMessageKey: "k2" }))
+      .rejects.toBeInstanceOf(PersonalSendAmbiguousError);
+  });
+
+  it("handles end-to-end DM resolution (cmd=13), ephemeral card confirmation, echo suppression, and peer unknown error", async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+      const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+      if (pkt.cmd === 13) return makePacketResponse(13, encBytesField(1, encStringField(1, "8002")));
+      if (pkt.cmd === 5) return makePacketResponse(5, encBytesField(1, encodeNativeMsg({ id: "5555", chatId: "8002", fromId: "7001001" })));
+      if (pkt.cmd === 8) return makePacketResponse(8, encMapEntry(1, "5555", encodeNativeMsg({ id: "5555", chatId: "8002", fromId: "7001001" })));
+      throw new Error(`Unexpected cmd ${pkt.cmd}`);
+    }) as unknown as typeof fetch;
+
+    const messenger = makeEphemeralMessenger();
+    const transport = new NativeFeishuPersonalTransport({ credentials: SYNTH_CREDS, fetchImpl });
+    const bridge = new FeishuSessionBridge({
+      messenger,
+      personalTransport: transport,
+      personalAccountId: "7001001",
+      personalOwnerIds: ["owner"],
+      locale: "zh-CN",
+      gate: new ApprovalGate(),
+      createSession: vi.fn(),
+    });
+
+    const pending = bridge.sendAsMe({ sessionId: "s1", ownerActorId: "owner", chatId: "confirm", to: "user:7002002", text: "DM test" });
+    await vi.waitFor(() => expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(1));
+    const card = messenger.sendEphemeralCard.mock.calls[0]![2];
+    const sendBtn = card.body.elements.find((e: { tag: string }) => e.tag === "button")!.behaviors[0].value;
+    // Wrong card / actor rejected without cancelling
+    expect((await bridge.handleCardCallback({ event: { operator: { open_id: "guest" }, context: { open_chat_id: "confirm", open_message_id: "eph-1" }, action: { value: sendBtn } } })).toast.type).toBe("error");
+    expect((await bridge.handleCardCallback({ event: { operator: { open_id: "owner" }, context: { open_chat_id: "confirm", open_message_id: "eph-1" }, action: { value: sendBtn } } })).toast.type).toBe("info");
+    const outcome = await pending;
+    expect(outcome).toMatchObject({ status: "sent", nativeMessageId: "5555", targetId: "8002" });
+
+    // Exact echo suppression works for the newly sent nativeMessageId.
+    expect(await bridge.handleMessage({ chatId: "8002", chatType: "group", messageId: "5555", senderId: "owner", text: "DM test" }))
+      .toEqual({ status: "ignored", reason: "own_personal_echo" });
+  });
+
+  it("wires bridge auto-reply-group guard, blocks personal_send_draft authority injection, and propagates PersonalSendUnknownError", async () => {
+    const messenger = makeEphemeralMessenger();
+    const transport = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_auto: "9100" },
+      fetchImpl: vi.fn(async (url: string | URL | Request) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        throw new Error("socket dropped");
+      }) as unknown as typeof fetch,
+    });
+    const bridge = new FeishuSessionBridge({
+      messenger, personalTransport: transport, personalAccountId: "7001001",
+      personalOwnerIds: ["owner"], requireMention: false, gate: new ApprovalGate(), createSession: vi.fn(),
+    });
+    expect(await bridge.sendAsMe({ sessionId: "s", ownerActorId: "owner", chatId: "c", to: "oc_auto", text: "hi" }))
+      .toMatchObject({ status: "failed", errorCode: "self_trigger_auto_group" });
+
+    // Peer transport preserves unknown status.
+    const gate = new PersonalSendGate({ messenger, personalTransport: transport, accountId: "7001001", ownerIds: ["owner"] });
+    const peer = createFeishuPeerTransport({ messenger: messenger as unknown as LarkCliMessenger, personalGate: gate });
+    const peerPromise = peer.sendAsPersonal!({ sessionId: "sp", ownerActorId: "owner", confirmChatId: "c", chatId: "9200", text: "hello" });
+    await vi.waitFor(() => expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(1));
+    const draftId = messenger.sendEphemeralCard.mock.calls[0]![2].body.elements.find((e: { tag: string }) => e.tag === "button")!.behaviors[0].value.draftId;
+    await gate.handleAction({ kind: "personal_send_once", draftId, actorId: "owner", chatId: "c", cardMessageId: "eph-1" });
+    await expect(peerPromise).rejects.toBeInstanceOf(PersonalSendUnknownError);
+
+    // Command parsing blocks authority injection & shell chaining.
+    expect(parsePersonalSendCommand(`personal_send_draft --json '{"to":"9001","text":"hi","approved":true}'`).ok).toBe(false);
+    expect(parsePersonalSendCommand(`personal_send_draft --json '{"to":"9001","text":"hi"}' && echo x`).ok).toBe(false);
+    const mod = createPersonalSendModule(async () => ({ status: "pending", draftId: "pd-1", reused: false }));
+    const hook = mod.beforeBash!({ command: `personal_send_draft <<'EOF'\n{"to":"9001","text":"line 1\\nline 2"}\nEOF`, cwd: "/tmp", timeoutSeconds: 10 });
+    const out = await hook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
+    expect(JSON.parse(out.output)).toMatchObject({ status: "pending", draftId: "pd-1" });
+
+    // Card shows untracked hint when only nativeMessageId is present.
+    const card = renderFeishuPersonalSendCard({ draftId: "d1", targetId: "9001", text: "done", status: "sent", nativeMessageId: "555", locale: "zh-CN" });
+    expect(JSON.stringify(card)).toContain("暂不能跟踪后续回复");
+  });
+});

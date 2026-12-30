@@ -498,36 +498,7 @@ export function renderFeishuProviderOptInCard(candidates: ProviderOptInCandidate
   return b.build();
 }
 
-export interface PersonalSendCardState {
-  draftId: string;
-  mentions?: { id: string; name?: string }[];
-  targetId: string;
-  targetLabel?: string;
-  text: string;
-  replyTo?: string;
-  replyInThread?: boolean;
-  status: "pending" | "sent" | "allowlisted_sent" | "cancelled" | "superseded" | "failed";
-  error?: string;
-  messageId?: string;
-}
-export function renderFeishuPersonalSendCard(draft: PersonalSendCardState): FeishuCard {
-  const builder = new CardBuilder({ title: "Send as me", color: draft.status === "pending" ? "orange" : "grey", widthMode: "default" });
-  const lines = [draft.status, `To: ${draft.targetLabel ?? draft.targetId} (${draft.targetId})`];
-  if (draft.mentions?.length) lines.push(`Mentions: ${draft.mentions.map(m => m.name ? `${m.name} (${m.id})` : m.id).join(", ")}`);
-  if (draft.replyTo) lines.push(`Reply to: ${draft.replyTo}`);
-  if (draft.replyInThread !== undefined) lines.push(`Reply in thread: ${draft.replyInThread}`);
-  if (draft.messageId) lines.push(`Message ID: ${draft.messageId}`);
-  if (draft.error) lines.push(clip(draft.error, 160));
-  if (draft.status === "pending") {
-    for (const [kind, label] of [["personal_send_once", "Send once"], ["personal_send_allowlist", "Always allow this recipient"], ["personal_send_cancel", "Cancel"]] as const) {
-      builder.add(0, button(label, { onlyloops_action: kind, draftId: draft.draftId }, kind === "personal_send_once" ? "primary" : "default", { size: "small" }));
-    }
-  }
-  const card = builder.build();
-  card.body.elements.unshift({ tag: "div", text: { tag: "plain_text", content: redact([...lines, "", draft.text].join("\n")) } });
-  if (bytes(card) > FEISHU_CARD_MAX_BYTES) throw new Error("Personal message exceeds the confirmation card budget");
-  return card;
-}
+export { renderFeishuPersonalSendCard, type PersonalSendCardState, type PersonalSendCardStatus } from "./personal-send-cards.js";
 
 export interface FeishuWiringCardOptions {
   initialSetup?: boolean;
@@ -734,15 +705,16 @@ export function parseFeishuCardCallback(payload: unknown): IMCallbackAction | nu
   if (!v) return null;
   const sessionId = string(v.sessionId);
   const actorId = string(record(event?.operator)?.open_id) ?? string(event?.operator_id);
-  const kind = v.onlyloops_action ?? v.kind;
-  if (kind === "personal_send_once" || kind === "personal_send_allowlist" || kind === "personal_send_cancel") {
-    const draftId = string(v.draftId);
-    return draftId ? { kind, draftId, actorId } : null;
-  }
   const cardMessageId =
     string(record(event?.context)?.open_message_id) ??
     string(event?.open_message_id) ??
     string(event?.message_id);
+  const eventChatId = string(record(event?.context)?.open_chat_id) ?? string(event?.chat_id);
+  const kind = v.onlyloops_action ?? v.kind;
+  if (kind === "personal_send_once" || kind === "personal_send_allowlist" || kind === "personal_send_cancel") {
+    const draftId = string(v.draftId);
+    return draftId ? { kind, draftId, actorId, ...(eventChatId ? { chatId: eventChatId } : {}), ...(cardMessageId ? { cardMessageId } : {}) } : null;
+  }
   if (v.kind === "wire_submit" || v.kind === "wire_save" || v.kind === "wire_unwire" || v.kind === "wire_dismiss") {
     const chatId = string(v.chatId);
     const actual = string(record(event?.context)?.open_chat_id) ?? string(event?.chat_id);

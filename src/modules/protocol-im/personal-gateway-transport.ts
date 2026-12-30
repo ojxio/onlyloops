@@ -1,0 +1,468 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import {
+  decodePacket,
+  decodePullChatsResponse,
+  decodePullMessagesResponse,
+  decodePutChatResponse,
+  decodePutMessageResponse,
+  decodeSearchResponse,
+  encodePacket,
+  encodePullChatsRequest,
+  encodePullMessagesRequest,
+  encodePutChatRequest,
+  encodePutMessageRequest,
+  encodeSearchRequest,
+  type NativeSearchItem,
+  type PersonalSegment,
+} from "./personal-proto.js";
+import type {
+  PersonalReplyAnchor,
+  PersonalResolvedTarget,
+  PersonalSendReceipt,
+  PersonalSendRequest,
+  PersonalTransport,
+} from "./personal-send.js";
+
+export interface PersonalCookieEntry {
+  name: string;
+  value: string;
+  domain: string;
+  path?: string;
+}
+
+export interface PersonalGatewayCredentials {
+  region?: "feishu" | "lark";
+  user_id: string;
+  cookies: PersonalCookieEntry[];
+  device_id?: string;
+  app_key?: string;
+}
+
+/** Definite pre-send rejection: guaranteed zero outbound message sent. */
+export class PersonalSendDefiniteError extends Error {
+  constructor(message: string, readonly code = "definite_rejection") {
+    super(message);
+    this.name = "PersonalSendDefiniteError";
+  }
+}
+
+/** Ambiguous post-dispatch error: message may already have been sent; never retry. */
+export class PersonalSendAmbiguousError extends Error {
+  constructor(message: string, readonly code = "ambiguous_send") {
+    super(message);
+    this.name = "PersonalSendAmbiguousError";
+  }
+}
+
+const DEFAULT_USER_AGENT = "Mozilla/5.0 Chrome/150.0.0.0 Safari/537.36";
+const DEFAULT_APP_ID = "161471";
+
+export function loadPersonalCredentialsFile(filePath: string): PersonalGatewayCredentials {
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, "utf8");
+  } catch {
+    throw new PersonalSendDefiniteError("Could not read personal credentials file", "credentials_unreadable");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new PersonalSendDefiniteError("Invalid personal credentials JSON", "credentials_invalid");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new PersonalSendDefiniteError("Personal credentials must be a JSON object", "credentials_invalid");
+  }
+  const rec = parsed as Record<string, unknown>;
+  const userId = typeof rec.user_id === "string" ? rec.user_id.trim() : "";
+  if (!userId) {
+    throw new PersonalSendDefiniteError("Personal credentials missing user_id", "credentials_missing_user");
+  }
+  if (!Array.isArray(rec.cookies) || rec.cookies.length === 0) {
+    throw new PersonalSendDefiniteError("Personal credentials missing cookies", "credentials_missing_cookies");
+  }
+  const cookies: PersonalCookieEntry[] = [];
+  for (const item of rec.cookies) {
+    if (!item || typeof item !== "object") continue;
+    const c = item as Record<string, unknown>;
+    if (typeof c.name === "string" && typeof c.value === "string" && typeof c.domain === "string") {
+      cookies.push({
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: typeof c.path === "string" && c.path ? c.path : "/",
+      });
+    }
+  }
+  if (!cookies.length) {
+    throw new PersonalSendDefiniteError("Personal credentials contain no valid cookies", "credentials_missing_cookies");
+  }
+  const region = rec.region === "lark" ? "lark" : "feishu";
+  return {
+    region,
+    user_id: userId,
+    cookies,
+    device_id: typeof rec.device_id === "string" ? rec.device_id : undefined,
+    app_key: typeof rec.app_key === "string" ? rec.app_key : undefined,
+  };
+}
+
+/** Build a Cookie header filtered strictly by host suffix and path boundary. */
+export function buildCookieHeader(cookies: PersonalCookieEntry[], targetUrl: string): string {
+  const u = new URL(targetUrl);
+  const host = u.hostname;
+  const reqPath = u.pathname;
+  const matched = cookies
+    .filter((c) => {
+      const domain = c.domain.replace(/^\.+/, "");
+      if (!domain) return false;
+      const hostMatch = host === domain || (host.endsWith(`.${domain}`));
+      const cPath = c.path || "/";
+      const pathMatch = reqPath === cPath || (
+        reqPath.startsWith(cPath) && (cPath.endsWith("/") || reqPath[cPath.length] === "/")
+      );
+      return hostMatch && pathMatch;
+    })
+    .sort((a, b) => (b.path || "/").length - (a.path || "/").length);
+  if (!matched.length) {
+    throw new PersonalSendDefiniteError("No matching cookies for personal gateway endpoint", "cookies_unmatched");
+  }
+  return matched.map((c) => `${c.name}=${c.value}`).join("; ");
+}
+
+function extractTeaAppId(html: string): string | undefined {
+  const m = /["']?teaAppId["']?\s*:\s*["']?(\d+)/.exec(html);
+  return m?.[1];
+}
+
+function isNativeNumericId(id: string): boolean {
+  return id.length > 0 && /^\d+$/.test(id);
+}
+
+function buildSegments(text: string, mentions?: Array<{ id: string; name?: string }>): PersonalSegment[] {
+  if (!mentions?.length) return [{ kind: "text", text }];
+  const segments: PersonalSegment[] = [];
+  let remaining = text;
+  for (const m of mentions) {
+    const label = m.name ? `@${m.name}` : undefined;
+    if (label && remaining.includes(label)) {
+      const idx = remaining.indexOf(label);
+      if (idx > 0) segments.push({ kind: "text", text: remaining.slice(0, idx) });
+      segments.push({ kind: "mention", userId: m.id, text: label });
+      remaining = remaining.slice(idx + label.length);
+    } else {
+      segments.push({ kind: "mention", userId: m.id, text: label ?? `@${m.id}` });
+      segments.push({ kind: "text", text: " " });
+    }
+  }
+  if (remaining) segments.push({ kind: "text", text: remaining });
+  return segments;
+}
+
+export interface NativeFeishuPersonalTransportOptions {
+  /** Either pass pre-loaded credentials or a path to read on demand (never eagerly read by default). */
+  credentials?: PersonalGatewayCredentials;
+  credentialsPath?: string;
+  /** Optional explicit mapping from OpenAPI chat IDs (oc_...) or aliases to native numeric chat IDs. */
+  chatMap?: Record<string, string>;
+  /** Optional label shown on owner-only confirmation cards. */
+  accountLabel?: string;
+  /** Override base URLs for local testing / custom deployments. */
+  openUrl?: string;
+  gatewayUrl?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Pure TypeScript, zero-dependency PersonalTransport talking directly to the
+ * native Feishu/Lark Web IM protobuf gateway over HTTPS. Requires neither
+ * Python nor any Avatar runtime binary, and never uses OpenAPI `--as user`.
+ */
+export class NativeFeishuPersonalTransport implements PersonalTransport {
+  readonly accountId: string;
+  readonly accountLabel?: string;
+  private credentials?: PersonalGatewayCredentials;
+  private appId?: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+  private readonly chatMap: Map<string, string>;
+
+  constructor(private readonly options: NativeFeishuPersonalTransportOptions) {
+    if (!options.credentials && !options.credentialsPath) {
+      throw new Error("NativeFeishuPersonalTransport requires credentials or credentialsPath");
+    }
+    this.credentials = options.credentials;
+    this.accountId = options.credentials?.user_id ?? "personal-pending";
+    this.accountLabel = options.accountLabel;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.chatMap = new Map(Object.entries(options.chatMap ?? {}));
+  }
+
+  private getCredentials(): PersonalGatewayCredentials {
+    if (!this.credentials) {
+      this.credentials = loadPersonalCredentialsFile(this.options.credentialsPath!);
+    }
+    return this.credentials;
+  }
+
+  private endpoints(creds: PersonalGatewayCredentials) {
+    const domain = creds.region === "lark" ? "larksuite.com" : "feishu.cn";
+    const openOrigin = (this.options.openUrl ?? `https://open-dev.${domain}`).replace(/\/+$/, "");
+    const gatewayUrl = this.options.gatewayUrl ?? `https://internal-api-lark-api.${domain}/im/gateway/`;
+    const locale = creds.region === "lark" ? "en_US" : "zh_CN";
+    return { openOrigin, messengerUrl: `${openOrigin}/messenger/`, gatewayUrl, locale };
+  }
+
+  private async ensureAppId(creds: PersonalGatewayCredentials): Promise<string> {
+    if (this.appId) return this.appId;
+    const { messengerUrl } = this.endpoints(creds);
+    const cookie = buildCookieHeader(creds.cookies, messengerUrl);
+    try {
+      const res = await this.fetchImpl(messengerUrl, {
+        method: "GET",
+        headers: { "user-agent": DEFAULT_USER_AGENT, cookie },
+        redirect: "manual",
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!res.ok) {
+        this.appId = DEFAULT_APP_ID;
+        return this.appId;
+      }
+      const html = await res.text();
+      this.appId = extractTeaAppId(html) ?? DEFAULT_APP_ID;
+      return this.appId;
+    } catch {
+      throw new PersonalSendDefiniteError("Personal messenger bootstrap request failed", "bootstrap_failed");
+    }
+  }
+
+  private async call(
+    cmd: number,
+    payload: Uint8Array,
+    phase: "pre_send" | "send" | "readback",
+  ): Promise<Uint8Array> {
+    const creds = this.getCredentials();
+    const appId = await this.ensureAppId(creds);
+    const { openOrigin, gatewayUrl } = this.endpoints(creds);
+    const cookie = buildCookieHeader(creds.cookies, gatewayUrl);
+    const packet = encodePacket(cmd, randomUUID(), payload);
+
+    let res: Response;
+    try {
+      res = await this.fetchImpl(gatewayUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-protobuf",
+          accept: "*/*",
+          origin: openOrigin,
+          referer: `${openOrigin}/`,
+          "user-agent": DEFAULT_USER_AGENT,
+          cookie,
+          "x-appid": appId,
+          "x-command": String(cmd),
+          "x-command-version": "5.7.0",
+          "x-lgw-os-type": "1",
+          "x-lgw-terminal-type": "2",
+          "x-source": "web",
+          "x-web-version": "3.9.32",
+          "x-request-id": randomUUID(),
+        },
+        body: Buffer.from(packet),
+        redirect: "error",
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (phase === "pre_send") {
+        throw new PersonalSendDefiniteError(`Personal gateway command ${cmd} failed before send: ${msg}`, "gateway_pre_send_failed");
+      }
+      throw new PersonalSendAmbiguousError(`Personal gateway command ${cmd} outcome unknown: ${msg}`, "gateway_ambiguous");
+    }
+
+    if (!res.ok) {
+      if (phase === "pre_send") {
+        throw new PersonalSendDefiniteError(`Personal gateway command ${cmd} returned HTTP ${res.status}`, "gateway_http_rejected");
+      }
+      throw new PersonalSendAmbiguousError(`Personal gateway command ${cmd} returned HTTP ${res.status}`, "gateway_http_ambiguous");
+    }
+
+    const body = new Uint8Array(await res.arrayBuffer());
+    const decoded = decodePacket(body);
+    if (decoded.status !== 0) {
+      if (phase === "pre_send") {
+        throw new PersonalSendDefiniteError(`Personal gateway command ${cmd} rejected with native status ${decoded.status}`, "gateway_native_rejected");
+      }
+      throw new PersonalSendAmbiguousError(`Personal gateway command ${cmd} returned native status ${decoded.status}`, "gateway_native_ambiguous");
+    }
+    return decoded.payload;
+  }
+
+  async searchGroups(query: string): Promise<NativeSearchItem[]> {
+    const creds = this.getCredentials();
+    const { locale } = this.endpoints(creds);
+    const req = encodeSearchRequest({ id: randomUUID().replaceAll("-", ""), query, scopeKind: 3, locale });
+    const payload = await this.call(11021, req, "pre_send");
+    return decodeSearchResponse(payload).filter((item) => item.kind === 3);
+  }
+
+  async searchPeople(query: string): Promise<NativeSearchItem[]> {
+    const creds = this.getCredentials();
+    const { locale } = this.endpoints(creds);
+    const req = encodeSearchRequest({ id: randomUUID().replaceAll("-", ""), query, scopeKind: 1, locale });
+    const payload = await this.call(11021, req, "pre_send");
+    return decodeSearchResponse(payload).filter((item) => item.kind === 1);
+  }
+
+  async resolveTarget(to: string): Promise<PersonalResolvedTarget | PersonalResolvedTarget[] | null> {
+    const trimmed = to.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith("user:")) {
+      const uid = trimmed.slice(5).trim();
+      if (!uid || !isNativeNumericId(uid)) return null;
+      return { id: `user:${uid}`, label: `DM (${uid})`, kind: "dm", ownershipVerified: true };
+    }
+    const mapped = this.chatMap.get(trimmed);
+    if (mapped && isNativeNumericId(mapped)) {
+      return {
+        id: mapped,
+        openChatId: trimmed.startsWith("oc_") ? trimmed : undefined,
+        label: trimmed,
+        kind: "chat",
+        ownershipVerified: true,
+      };
+    }
+    if (isNativeNumericId(trimmed)) {
+      return { id: trimmed, label: trimmed, kind: "chat", ownershipVerified: true };
+    }
+    if (trimmed.startsWith("oc_")) {
+      // Never pass an OpenAPI oc_ ID directly as a native chat ID.
+      return null;
+    }
+    const groups = await this.searchGroups(trimmed);
+    if (!groups.length) return null;
+    return groups.map((g) => ({ id: g.id, label: g.title || g.id, kind: "chat" as const, ownershipVerified: true }));
+  }
+
+  async resolveReply(replyTo: string, target: PersonalResolvedTarget): Promise<PersonalReplyAnchor | null> {
+    const trimmed = replyTo.trim();
+    if (!isNativeNumericId(trimmed)) return null;
+    const payload = await this.call(8, encodePullMessagesRequest([trimmed]), "pre_send");
+    const msg = decodePullMessagesResponse(payload).get(trimmed);
+    if (!msg || msg.id !== trimmed) return null;
+    if (msg.chatId && msg.chatId !== target.id) return null;
+    const creds = this.getCredentials();
+    return {
+      nativeMessageId: msg.id,
+      rootNativeMessageId: msg.rootId || msg.id,
+      threadId: msg.threadId || undefined,
+      targetChatId: msg.chatId || target.id,
+      authorId: msg.fromId || undefined,
+      authorVerified: Boolean(msg.fromId),
+      replyInThread: Boolean(msg.threadId),
+      mentionsBot: msg.fromId === creds.user_id ? false : undefined,
+    };
+  }
+
+  async verifyReceipt(query: { nativeMessageId?: string; targetId: string; accountId: string }): Promise<PersonalSendReceipt | null> {
+    if (!query.nativeMessageId || !isNativeNumericId(query.nativeMessageId)) return null;
+    const payload = await this.call(8, encodePullMessagesRequest([query.nativeMessageId]), "readback");
+    const msg = decodePullMessagesResponse(payload).get(query.nativeMessageId);
+    if (!msg || msg.id !== query.nativeMessageId || msg.chatId !== query.targetId) return null;
+    const creds = this.getCredentials();
+    if (msg.fromId && msg.fromId !== creds.user_id) return null;
+    return {
+      nativeMessageId: msg.id,
+      targetId: msg.chatId,
+      accountId: query.accountId,
+      rootId: msg.rootId || undefined,
+      threadId: msg.threadId || undefined,
+    };
+  }
+
+  async sendAsMe(request: PersonalSendRequest): Promise<PersonalSendReceipt> {
+    const creds = this.getCredentials();
+    let chatId = request.targetId.trim();
+    if (!chatId) throw new PersonalSendDefiniteError("Missing destination chatId", "target_missing");
+
+    // Pre-send DM resolution via cmd=13 (PutChatRequest).
+    if (chatId.startsWith("user:")) {
+      const uid = chatId.slice(5).trim();
+      if (!uid || !isNativeNumericId(uid)) {
+        throw new PersonalSendDefiniteError("Invalid destination native user_id", "user_id_invalid");
+      }
+      const chatPayload = await this.call(13, encodePutChatRequest(uid), "pre_send");
+      const resolvedChat = decodePutChatResponse(chatPayload);
+      if (!resolvedChat) {
+        throw new PersonalSendDefiniteError("Personal DM chat resolution returned no chat_id", "dm_resolve_failed");
+      }
+      chatId = resolvedChat;
+    } else if (!isNativeNumericId(chatId)) {
+      throw new PersonalSendDefiniteError("Native numeric chat ID is required", "chat_id_invalid");
+    }
+
+    // Advisory topic-group check (cmd=64): topic groups (chatMode=3) reject isReplyInThread=true.
+    let replyInThread = Boolean(request.replyInThread && request.replyTo);
+    if (replyInThread) {
+      try {
+        const chatsPayload = await this.call(64, encodePullChatsRequest([chatId]), "pre_send");
+        if (decodePullChatsResponse(chatsPayload).get(chatId)?.chatMode === 3) {
+          replyInThread = false;
+        }
+      } catch {
+        // Advisory lookup failure preserves original request flags.
+      }
+    }
+
+    // Advisory nested-reply root resolution (cmd=8): resolve true rootId without changing quote.
+    let rootId = request.rootId || request.replyTo || "";
+    if (request.replyTo && rootId === request.replyTo && isNativeNumericId(request.replyTo)) {
+      try {
+        const parentPayload = await this.call(8, encodePullMessagesRequest([request.replyTo]), "pre_send");
+        const parent = decodePullMessagesResponse(parentPayload).get(request.replyTo);
+        if (parent && parent.id === request.replyTo && (!parent.chatId || parent.chatId === chatId) && parent.rootId) {
+          rootId = parent.rootId;
+        }
+      } catch {
+        // Advisory lookup failure keeps caller-provided rootId.
+      }
+    }
+
+    const cid = request.clientMessageKey.replace(/[^A-Za-z0-9]/g, "").slice(0, 10) || randomUUID().slice(0, 10);
+    const wire = encodePutMessageRequest({
+      chatId,
+      cid,
+      text: request.text,
+      segments: buildSegments(request.text, request.mentions),
+      replyTo: request.replyTo,
+      rootId,
+      replyInThread,
+    });
+
+    // Entering cmd=5: any error/timeout/invalid response/readback mismatch is AMBIGUOUS (unknown).
+    const putPayload = await this.call(5, wire, "send");
+    const sentMsg = decodePutMessageResponse(putPayload);
+    const nativeId = sentMsg?.id ?? "";
+    if (!nativeId || nativeId.startsWith("-") || !isNativeNumericId(nativeId)) {
+      throw new PersonalSendAmbiguousError("Personal send returned no valid server message ID", "missing_native_id");
+    }
+
+    // Mandatory post-send readback via cmd=8.
+    const readbackPayload = await this.call(8, encodePullMessagesRequest([nativeId]), "readback");
+    const verified = decodePullMessagesResponse(readbackPayload).get(nativeId);
+    if (!verified || verified.id !== nativeId || verified.chatId !== chatId || (verified.fromId && verified.fromId !== creds.user_id)) {
+      throw new PersonalSendAmbiguousError("Personal send readback did not match message, chat, and sender", "readback_mismatch");
+    }
+
+    return {
+      nativeMessageId: verified.id,
+      targetId: verified.chatId,
+      accountId: request.accountId,
+      clientMessageKey: request.clientMessageKey,
+      rootId: verified.rootId || undefined,
+      threadId: verified.threadId || undefined,
+    };
+  }
+}

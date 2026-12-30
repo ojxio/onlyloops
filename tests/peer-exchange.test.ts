@@ -124,41 +124,60 @@ it.each([true, false])("ignores personal echoes and yields on manual owner input
   expect(await p).toMatchObject({ status: "yielded_to_owner", pendingPeers: ["B"], replies: [{ source: "owner", text: "pause here" }] });
 });
 
-it("serializes personal sends, seeds allowlists and forces approval above a shared quota", async () => {
+it("refuses auto fallback to personal send and serializes explicit personal sends via ephemeral cards", async () => {
   vi.useFakeTimers();
-  const runner = vi.fn(async () => '{"data":{"message_id":"card"}}');
-  const messenger = new LarkCliMessenger({ runner });
-  const sendAsMe = vi.fn(async () => ({ messageId: "receipt", rootId: "root", threadId: "thread" }));
-  const gate = new PersonalSendGate({ messenger, personalTransport: { sendAsMe }, initialAllowlist: ["room"] });
+  let seq = 0;
+  const messenger = {
+    sendCard: vi.fn(async () => "public-card"),
+    replyCard: vi.fn(async () => "public-reply"),
+    patchCard: vi.fn(async () => {}),
+    sendEphemeralCard: vi.fn(async () => `eph-${++seq}`),
+    deleteEphemeralCard: vi.fn(async () => {}),
+  };
+  const sendAsMe = vi.fn(async (req: { clientMessageKey: string; targetId: string; accountId: string }) => ({
+    nativeMessageId: `native-${seq}`,
+    targetId: req.targetId,
+    accountId: req.accountId,
+    clientMessageKey: req.clientMessageKey,
+    rootId: "root",
+    threadId: "thread",
+  }));
+  const gate = new PersonalSendGate({
+    messenger: messenger as unknown as LarkCliMessenger,
+    accountId: "acct-1",
+    ownerIds: ["owner"],
+    personalTransport: {
+      accountId: "acct-1",
+      resolveTarget: async (to: string) => ({ id: to, label: to, ownershipVerified: true }),
+      resolveReply: async (replyTo: string) => ({ openMessageId: replyTo, targetChatId: "room", authorVerified: true, replyInThread: true }),
+      sendAsMe,
+    },
+  });
   const membership = vi.fn(async () => false);
-  const transport = { ...createFeishuPeerTransport({ messenger, personalGate: gate }), isBotInChat: membership };
-  const { broker } = setup({ transport, peers: directory.map(p => ({ ...p, channel: "auto", askPolicy: "auto" })), maxThreadMessagesPerHour: 1 });
-  const first = await broker.askPeer({ ...ask, peers: "D", waitMs: 0 });
+  const transport = { ...createFeishuPeerTransport({ messenger: messenger as unknown as LarkCliMessenger, personalGate: gate }), isBotInChat: membership };
+  const autoBroker = setup({ transport, peers: [{ ...directory[0]!, channel: "auto", askPolicy: "auto" }] }).broker;
+  await expect(autoBroker.askPeer({ ...ask, peers: "B", waitMs: 0 })).rejects.toThrow(/automatic switching to personal send is disabled/);
+  expect(sendAsMe).not.toHaveBeenCalled();
+
+  const { broker } = setup({ transport, peers: directory.map(p => ({ ...p, channel: "personal", askPolicy: "auto" })), maxThreadMessagesPerHour: 1 });
+  const first = broker.askPeer({ ...ask, peers: "D", waitMs: 0 }); await tick();
+  const card0 = messenger.sendEphemeralCard.mock.calls[0]![2];
+  const draft0 = card0.body.elements.find((el: { tag: string }) => el.tag === "button").behaviors[0].value.draftId;
+  expect(await gate.handleAction({ kind: "personal_send_once", draftId: draft0, actorId: "guest", chatId: "private", cardMessageId: "eph-1" })).toBe(false);
+  expect(await gate.handleAction({ kind: "personal_send_once", draftId: draft0, actorId: "owner", chatId: "room", cardMessageId: "eph-1" })).toBe(false);
+  expect(await gate.handleAction({ kind: "personal_send_allowlist", draftId: draft0, actorId: "owner", chatId: "private", cardMessageId: "eph-1" })).toBe(false);
+  await gate.handleAction({ kind: "personal_send_once", draftId: draft0, actorId: "owner", chatId: "private", cardMessageId: "eph-1" });
+  const exchange = await first;
   expect(sendAsMe).toHaveBeenCalledWith(expect.objectContaining({ targetId: "room", mentions: [{ id: "D", name: "D" }] }));
-  expect(runner).not.toHaveBeenCalled();
-  const second = broker.askPeer({ ...ask, peers: "B", exchangeId: first.exchangeId, waitMs: 0 });
-  const third = broker.askPeer({ ...ask, peers: "C", waitMs: 0 });
-  await tick();
-  const cards = () => runner.mock.calls.filter(([args]) => args[1] === "POST").map(([, body]) => JSON.parse(JSON.parse(body).content));
-  const draft = (i: number) => cards()[i].body.elements.find((el: { tag: string }) => el.tag === "button").behaviors[0].value.draftId;
-  expect(cards()).toHaveLength(1);
-  expect(await gate.handleAction({ kind: "personal_send_once", draftId: draft(0), actorId: "guest" })).toBe(false);
-  await gate.handleAction({ kind: "personal_send_once", draftId: draft(0), actorId: "owner" });
-  await tick(); expect(cards()).toHaveLength(2);
-  await gate.handleAction({ kind: "personal_send_once", draftId: draft(1), actorId: "owner" });
-  await Promise.all([second, third]);
+  const second = broker.askPeer({ ...ask, peers: "B", exchangeId: exchange.exchangeId, waitMs: 0 }); await tick();
+  const card1 = messenger.sendEphemeralCard.mock.calls[2]![2];
+  const draft1 = card1.body.elements.find((el: { tag: string }) => el.tag === "button").behaviors[0].value.draftId;
+  await gate.handleAction({ kind: "personal_send_once", draftId: draft1, actorId: "owner", chatId: "private", cardMessageId: "eph-3" });
+  await second;
   expect(sendAsMe).toHaveBeenCalledWith(expect.objectContaining({ replyTo: "root", replyInThread: true }));
-  expect(membership).toHaveBeenCalledOnce();
 });
 
-it("requires a personal card on auto fallback for an unlisted target and masks bot requests", async () => {
-  const messenger = new LarkCliMessenger({ runner: async () => '{"data":{"message_id":"card"}}' });
-  const gate = new PersonalSendGate({ messenger, personalTransport: { sendAsMe: vi.fn() } });
-  const spy = vi.spyOn(messenger, "sendCard");
-  const { broker } = setup({ peers: [{ ...directory[0]!, channel: "auto" }], transport: { ...createFeishuPeerTransport({ messenger, personalGate: gate }), isBotInChat: async () => false } });
-  const pending = broker.askPeer({ ...ask, peers: "B" });
-  await vi.waitFor(() => expect(spy).toHaveBeenCalledOnce());
-  gate.cancelSession("session"); await expect(pending).rejects.toThrow(/cancelled/);
+it("masks bot requests and enforces safe bot mentions without falling back to personal", async () => {
   const confirmBot = vi.fn(async () => true), sendAsBot = vi.fn(async () => ({ messageId: "bot" }));
   const b = setup({ transport: { sendAsBot, confirmBot }, maxAsksPerSession: 1, knownSecrets: ["synthetic-marker"] }).broker;
   await b.askPeer({ ...ask, waitMs: 0 });
