@@ -64,7 +64,7 @@ export function parseFeishuArgs(args: string[]) {
   } else if (!values.help && (positionals.length !== 1 || !commands.includes(command))) {
     throw new Error(`Usage: onlyloops feishu ${commands.join("|")} [options]`);
   }
-  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload"].includes(command)) throw new Error("Unsupported --json command");
+  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload", "send", "recall"].includes(command)) throw new Error("Unsupported --json command");
   if ((values.query || values.limit || values.cursor) && command !== "groups") throw new Error("Search options require groups");
   if (values.limit && (!/^\d+$/.test(values.limit) || +values.limit < 1 || +values.limit > 100)) throw new Error("Expected --limit 1..100");
   if (values.chat && command !== "setup-card") throw new Error("--chat requires setup-card");
@@ -79,12 +79,20 @@ export function parseFeishuArgs(args: string[]) {
       (values["pair-scope"] === "dm" && values["setup-card"]))) throw new Error("Choose --pair --pair-scope all or dm");
   if (values.lines && !/^\d+$/.test(values.lines)) throw new Error("Expected -n <non-negative line count>");
   if (command !== "logs" && (values.follow || values.lines)) throw new Error("-n and -f require logs");
+  const sendKeys = ["as", "to", "text", "reply-to", "in-thread", "mention"];
+  const recallKeys = ["as", "message-id"];
+  if (!values.help && Object.keys(values).some(key => sendKeys.includes(key) && command !== "send" && !(key === "as" && command === "recall"))) {
+    throw new Error("Send options require onlyloops feishu send");
+  }
+  if (!values.help && values["message-id"] !== undefined && command !== "recall") {
+    throw new Error("--message-id requires onlyloops feishu recall");
+  }
   if (!["start", "up", "install", "doctor"].includes(command) && !values.help &&
-      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "owner", "json"].includes(key))) {
+      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "owner", "json", ...(command === "send" ? sendKeys : []), ...(command === "recall" ? recallKeys : [])].includes(key))) {
     throw new Error("Change startup options with onlyloops feishu up");
   }
   const appId = values["app-id"];
-  const usesBot = ["groups", "setup-card", "auth", "doctor", "ids", "start", "up", "install"].includes(command);
+  const usesBot = ["groups", "setup-card", "auth", "doctor", "ids", "send", "recall", "start", "up", "install"].includes(command);
   if (appId && !values.help) {
     if (!/^cli_[a-fA-F0-9]{16}$/.test(appId)) throw new Error("Expected --app-id cli_<16 hex digits>");
     if (values.profile) throw new Error("Choose either --app-id or --profile");
@@ -260,6 +268,7 @@ async function offerFeishuProvider(target: string) {
 
 async function dispatchFeishu(opts: Options, args: string[]) {
   if (opts.help && opts.command === "profile") return console.log(profileHelp);
+  if (opts.help && (opts.command === "send" || opts.command === "recall")) return console.log(FEISHU_SEND_HELP);
   if (opts.help) { printSubcommandHelp("feishu"); return; }
   if (opts.command === "reload") {
     const outcome = requestHostReload();
@@ -292,7 +301,7 @@ async function dispatchFeishu(opts: Options, args: string[]) {
       { message: "Multiple Feishu services installed. Select one with --app-id or --profile." },
     ], ["onlyloops feishu --help"]);
   }
-  if ((serviceCommand || ["up", "groups", "setup-card", "doctor"].includes(command)) && !opts.profile) {
+  if ((serviceCommand || ["up", "groups", "setup-card", "doctor", "send", "recall"].includes(command)) && !opts.profile) {
     let id = savedAppId();
     if (!id && opts.json && command === "up") {
       throw new CliError("feishu_keyless_unavailable", 4, [{ message: "Select a keyless App ID or a saved profile." }],
