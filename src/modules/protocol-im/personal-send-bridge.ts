@@ -34,6 +34,7 @@ export function buildPersonalSessionHooks(
         replyToMessageId: act.anchor,
         signal,
       });
+      if (out.status === "pending") act.personalDraftCreated = true;
       const { outcome: _ignored, ...summary } = out;
       return summary;
     },

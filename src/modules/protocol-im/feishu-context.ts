@@ -38,7 +38,7 @@ export interface FeishuUnreadNotice {
 }
 
 export function feishuInput(msg: FeishuMessage, text: string, history?: ReturnType<typeof describeMessage>[], quote?: Quote,
-  unread?: FeishuUnreadNotice) {
+  unread?: FeishuUnreadNotice, personalSendCommand?: string) {
   const current = describeMessage(msg, text, msg.parentId);
   const human = msg.senderType === "user" && msg.messageType !== "interactive";
   return JSON.stringify({
@@ -47,6 +47,7 @@ export function feishuInput(msg: FeishuMessage, text: string, history?: ReturnTy
     history: history ?? [],
     quote: quote ? describeMessage(quote, quote.text) : null,
     ...(unread ? { unread } : {}),
+    ...(personalSendCommand ? { personal_send: personalSendCommand } : {}),
     peer_message: human ? null : current,
     operator_instruction: human ? current : null,
   });

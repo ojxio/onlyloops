@@ -622,3 +622,84 @@ describe("PR #48 refactor quality regressions", () => {
 
 });
 
+
+describe("PR #50 personal send UX", () => {
+  it("skips redundant sent card on same-chat main timeline, adds jump link in thread/cross-chat, and exposes zero-SP hint", async () => {
+    const { buildPersonalJumpUrl } = await import("../src/modules/protocol-im/personal-send-cards.js");
+    const { feishuInput } = await import("../src/modules/protocol-im/feishu-context.js");
+
+    expect(buildPersonalJumpUrl({ openChatId: "oc_1", targetId: "9001", threadId: "omt_1" }))
+      .toBe("https://applink.feishu.cn/client/thread/open?open_chat_id=oc_1&open_thread_id=omt_1");
+    expect(buildPersonalJumpUrl({ openChatId: "oc_1", targetId: "9001" }))
+      .toBe("https://applink.feishu.cn/client/chat/open?openChatId=oc_1");
+    expect(buildPersonalJumpUrl({ targetId: "9001" }))
+      .toBe("https://applink.feishu.cn/client/chat/open?chatId=9001");
+
+    // Same-chat main timeline: confirm deletes card without sending a redundant "sent" card.
+    const mMain = makeEphemeralMessenger();
+    const gMain = new PersonalSendGate({
+      messenger: mMain,
+      ownerIds: ["owner"],
+      accountId: "7001",
+      personalTransport: {
+        accountId: "7001",
+        resolveTarget: async () => ({ id: "9001", openChatId: "oc_same", label: "Group", ownershipVerified: true }),
+        sendAsMe: async (req) => ({ nativeMessageId: "n1", targetId: "9001", accountId: "7001", clientMessageKey: req.clientMessageKey }),
+      },
+    });
+    const dMain = await gMain.draft({ sessionId: "s1", ownerActorId: "owner", chatId: "oc_same", to: "oc_same", text: "hi" });
+    await gMain.handleAction({ kind: "personal_send_once", draftId: dMain.draftId!, actorId: "owner", chatId: "oc_same", cardMessageId: dMain.cardMessageId! });
+    expect(mMain.deleteEphemeralCard).toHaveBeenCalledWith("eph-1");
+    expect(mMain.sendEphemeralCard).toHaveBeenCalledTimes(1);
+
+    // Cross-chat send: keeps receipt card WITH jump link button.
+    const mCross = makeEphemeralMessenger();
+    const gCross = new PersonalSendGate({
+      messenger: mCross,
+      ownerIds: ["owner"],
+      accountId: "7001",
+      personalTransport: {
+        accountId: "7001",
+        resolveTarget: async () => ({ id: "9002", openChatId: "oc_other", label: "Other", ownershipVerified: true }),
+        sendAsMe: async (req) => ({ nativeMessageId: "n2", targetId: "9002", accountId: "7001", clientMessageKey: req.clientMessageKey }),
+      },
+    });
+    const dCross = await gCross.draft({ sessionId: "s2", ownerActorId: "owner", chatId: "oc_here", to: "oc_other", text: "hi" });
+    await gCross.handleAction({ kind: "personal_send_once", draftId: dCross.draftId!, actorId: "owner", chatId: "oc_here", cardMessageId: dCross.cardMessageId! });
+    expect(mCross.sendEphemeralCard).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(mCross.sendEphemeralCard.mock.calls[1]![2])).toContain("https://applink.feishu.cn/client/chat/open?openChatId=oc_other");
+
+    // Zero-SP envelope hint appears only when passed.
+    const withHint = JSON.parse(feishuInput({ chatId: "oc_1", senderType: "user", text: "hi" }, "hi", undefined, undefined, undefined, "onlyloops feishu send --as me --help"));
+    expect(withHint.personal_send).toBe("onlyloops feishu send --as me --help");
+    const withoutHint = JSON.parse(feishuInput({ chatId: "oc_1", senderType: "user", text: "hi" }, "hi"));
+    expect(withoutHint.personal_send).toBeUndefined();
+
+    // Even if the model writes a verbose final summary leaking the draft body,
+    // the bridge suppresses the public reply card when a private confirmation card was posted.
+    const mSuppress = makeEphemeralMessenger();
+    const bSuppress = new FeishuSessionBridge({
+      messenger: mSuppress,
+      personalOwnerIds: ["owner"],
+      personalTransport: {
+        accountId: "7001",
+        resolveTarget: async () => ({ id: "9001", openChatId: "oc_1", label: "Group", ownershipVerified: true }),
+        sendAsMe: async (req) => ({ nativeMessageId: "n3", targetId: "9001", accountId: "7001", clientMessageKey: req.clientMessageKey }),
+      },
+      gate: new ApprovalGate(),
+      createSession: (_id, ctx) => ({
+        run: async () => {
+          await ctx!.draftPersonalSend!({ to: "oc_1", text: "secret private draft body" });
+          return { text: "LEAKED SUMMARY: secret private draft body", stopReason: "completed" };
+        },
+        abort: () => {},
+        subscribe: () => () => {},
+      }),
+    });
+    await bSuppress.handleMessage({ chatId: "oc_1", chatType: "group", messageId: "m1", senderId: "owner", senderType: "user", mentioned: true, text: "send as me" });
+    await bSuppress.waitForBackgroundTasks();
+    expect(mSuppress.sendEphemeralCard).toHaveBeenCalledTimes(1);
+    expect(mSuppress.sendCard).not.toHaveBeenCalled();
+    expect(mSuppress.replyCard).not.toHaveBeenCalled();
+  });
+});

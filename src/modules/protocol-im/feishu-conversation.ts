@@ -40,6 +40,7 @@ export interface Conversation {
     anchor?: string;
     threadId?: string;
     senderId?: string;
+    personalDraftCreated?: boolean;
     stop: boolean;
     executing: boolean;
     phase: "inference" | "tool";

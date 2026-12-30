@@ -81,6 +81,7 @@ interface DraftSlot {
   ownerActorId: string;
   accountId: string;
   confirmChatId: string;
+  confirmThreadId?: string;
   openMessageId?: string;
   request: PersonalSendRequest;
   redacted: boolean;
@@ -183,6 +184,7 @@ export class PersonalSendGate {
       accountId: slot.accountId,
       accountLabel: this.options.accountLabel ?? this.options.personalTransport.accountLabel,
       targetId: slot.request.targetId,
+      openChatId: slot.request.openChatId,
       targetLabel: slot.request.targetLabel,
       targetOrg: slot.request.targetOrg,
       targetKind: slot.request.targetKind,
@@ -201,6 +203,17 @@ export class PersonalSendGate {
     });
   }
 
+  private shouldShowOutcomeCard(slot: DraftSlot, outcome: PersonalSendOutcome): boolean {
+    if (outcome.status === "failed" || outcome.status === "unknown") return true;
+    if (outcome.status !== "sent") return false;
+    const sameChat =
+      slot.request.openChatId === slot.confirmChatId ||
+      slot.request.targetId === slot.confirmChatId;
+    const inMainTimeline = !slot.confirmThreadId && !slot.request.threadId;
+    // Skip redundant "sent" card when the user is already watching the target main timeline.
+    return !(sameChat && inMainTimeline);
+  }
+
   private async replaceEphemeralCard(
     slot: DraftSlot,
     outcome: PersonalSendOutcome,
@@ -215,6 +228,7 @@ export class PersonalSendGate {
       }
       slot.openMessageId = undefined;
     }
+    if (!this.shouldShowOutcomeCard(slot, outcome)) return;
     try {
       await messenger.sendEphemeralCard(
         slot.confirmChatId,
@@ -516,6 +530,7 @@ export class PersonalSendGate {
       ownerActorId,
       accountId: request.accountId,
       confirmChatId: input.chatId,
+      confirmThreadId: input.threadId,
       request,
       redacted: checked.redacted,
       active: true,

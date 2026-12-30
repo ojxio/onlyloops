@@ -36,6 +36,7 @@ export const FEISHU_SEND_HELP = [
   "  onlyloops feishu recall --as me  --message-id <nativeId>",
   "",
   "Personal sends (--as me) always require owner confirmation on an owner-only ephemeral card.",
+  "After a pending draft is created, reply with exact text NO_REPLY (never echo draft text into a public reply card).",
   "Do not supply approved, ownerActorId, accountId, sessionId, allowlist, or requireConfirmation.",
 ].join("\n");
 

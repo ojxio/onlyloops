@@ -413,7 +413,7 @@ function personalFixture() {
   };
   const personalTransport = {
     accountId: "acct-1",
-    resolveTarget: vi.fn(async () => ({ id: "target", label: "Friend", ownershipVerified: true })),
+    resolveTarget: vi.fn(async () => ({ id: "target", openChatId: "oc_target", label: "Friend", ownershipVerified: true })),
     resolveReply: vi.fn(async (replyTo: string) => ({ openMessageId: replyTo, targetChatId: "target", authorVerified: true, replyInThread: true })),
     sendAsMe: vi.fn(async (req: { clientMessageKey: string; targetId: string; accountId: string }) => ({
       nativeMessageId: "native-1",
@@ -461,8 +461,13 @@ it.each(["once", "cancel"])("round-trips the %s decision through an owner-only e
   await decision;
   expect((await result).status).toBe(choice === "cancel" ? "cancelled" : "sent");
   expect(messenger.deleteEphemeralCard).toHaveBeenCalledWith("eph-1");
-  const statusCard = messenger.sendEphemeralCard.mock.calls[1]![2];
-  expect(buttons(statusCard)).toEqual([]);
+  if (choice === "cancel") {
+    expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(1);
+  } else {
+    // Threaded confirmation keeps a receipt card with a clickable jump link button.
+    const statusCard = messenger.sendEphemeralCard.mock.calls[1]![2];
+    expect(JSON.stringify(statusCard)).toContain("open_url");
+  }
   if (choice === "cancel") expect(personalTransport.sendAsMe).not.toHaveBeenCalled();
   else expect(personalTransport.sendAsMe).toHaveBeenCalledWith(expect.objectContaining({ targetId: "target", targetLabel: "Friend", text: draft.text, replyTo: "original", replyInThread: true, accountId: "acct-1" }));
   expect(vi.getTimerCount()).toBe(0);

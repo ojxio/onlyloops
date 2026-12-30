@@ -17,6 +17,7 @@ export interface PersonalSendCardState {
   accountId?: string;
   mentions?: { id: string; name?: string }[];
   targetId: string;
+  openChatId?: string;
   targetLabel?: string;
   targetOrg?: string;
   targetKind?: "chat" | "dm";
@@ -62,6 +63,23 @@ function makeButton(
   };
 }
 
+export function buildPersonalJumpUrl(target: {
+  openChatId?: string;
+  targetId: string;
+  threadId?: string;
+}): string | undefined {
+  if (target.openChatId && target.threadId?.startsWith("omt_")) {
+    return `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(target.openChatId)}&open_thread_id=${encodeURIComponent(target.threadId)}`;
+  }
+  if (target.openChatId) {
+    return `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(target.openChatId)}`;
+  }
+  if (/^\d+$/.test(target.targetId)) {
+    return `https://applink.feishu.cn/client/chat/open?chatId=${encodeURIComponent(target.targetId)}`;
+  }
+  return undefined;
+}
+
 /**
  * Render an owner-only ephemeral confirmation / receipt card for a personal send.
  * Never includes an "always allow" bypass button.
@@ -99,6 +117,21 @@ export function renderFeishuPersonalSendCard(draft: PersonalSendCardState): Feis
       makeButton(m.personalSendConfirmBtn, { onlyloops_action: "personal_send_once", draftId: draft.draftId }, "primary"),
       makeButton(m.personalSendCancelBtn, { onlyloops_action: "personal_send_cancel", draftId: draft.draftId }, "default"),
     );
+  } else if (draft.status === "sent") {
+    const jumpUrl = buildPersonalJumpUrl({
+      openChatId: draft.openChatId,
+      targetId: draft.targetId,
+      threadId: draft.threadId,
+    });
+    if (jumpUrl) {
+      elements.push({
+        tag: "button",
+        text: { tag: "plain_text", content: clipText(m.personalSendJumpBtn, 80) },
+        type: "default",
+        size: "small",
+        behaviors: [{ type: "open_url", default_url: jumpUrl }],
+      });
+    }
   }
 
   const card = {
