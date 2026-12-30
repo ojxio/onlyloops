@@ -36,10 +36,11 @@ export function regionUrls(region: PersonalRegion) {
  * Requires the `session` cookie to be present; never echoes cookie values in errors.
  */
 export function parseCookieString(raw: string, region: PersonalRegion): PersonalCookieEntry[] {
-  if (raw.includes("\r") || raw.includes("\n")) {
+  const trimmed = raw.trim();
+  if (trimmed.includes("\r") || trimmed.includes("\n")) {
     throw new Error("Cookie header must be a single line without CR/LF characters.");
   }
-  const stripped = raw.trim().replace(/^cookie:\s*/i, "");
+  const stripped = trimmed.replace(/^cookie:\s*/i, "");
   const domain = `.${regionDomain(region)}`;
   const byName = new Map<string, string>();
   for (const part of stripped.split(";")) {

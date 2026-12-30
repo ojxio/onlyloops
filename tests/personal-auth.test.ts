@@ -112,9 +112,11 @@ describe("personal-auth (pure TS QR login & cookie import)", () => {
 
 describe("PR #49 review regressions", () => {
   it("strips Cookie: prefix, rejects CR/LF, and normalizes Set-Cookie domain case", () => {
-    const parsed = parseCookieString("Cookie: session=ok; passport_web_did=d1", "feishu");
+    const parsed = parseCookieString("Cookie: session=ok; passport_web_did=d1\n", "feishu");
     expect(parsed[0]).toEqual({ name: "session", value: "ok", domain: ".feishu.cn", path: "/" });
+    expect(parseCookieString("session=ok; a=1\r\n", "feishu")[0]?.value).toBe("ok");
     expect(() => parseCookieString("session=ok\r\nx-evil=1", "feishu")).toThrow(/CR\/LF/);
+    expect(() => parseCookieString("session=ok\na=1", "feishu")).toThrow(/CR\/LF/);
     const set = parseSetCookieHeaders(["session=v; Domain=.FEISHU.CN; Path=/"], ".feishu.cn");
     expect(set[0]?.domain).toBe(".feishu.cn");
   });
@@ -193,5 +195,6 @@ describe("PR #49 review regressions", () => {
     expect(res.status).toBe(1);
     const parsed = JSON.parse(res.stdout.trim());
     expect(parsed.error?.code ?? parsed.code).toBe("personal_login_failed");
+    expect(JSON.stringify(parsed)).toContain("missing required 'session' cookie");
   });
 });

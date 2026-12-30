@@ -283,7 +283,7 @@ async function dispatchFeishu(opts: Options, args: string[]) {
       "Usage: onlyloops feishu personal-login [--profile <name>] [--region feishu|lark] [--cookie-stdin] [--out <path>] [--json]",
       "",
       "Obtains Feishu/Lark Web personal credentials (pure TS, no Python/Avatar) and saves them with mode 0600.",
-      "Default mode prints a QR login payload and polls until confirmed on mobile.",
+      "Default mode renders a terminal QR code and polls until confirmed on mobile.",
       "Use --cookie-stdin to paste a Cookie header from stdin instead (never printed or logged).",
     ].join("\n"));
   }
