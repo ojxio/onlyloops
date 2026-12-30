@@ -72,14 +72,18 @@ describe("session runtime file", () => {
       sandboxMode: "off",
       providers: [],
       sessionScopeKey: "feishu:dev:oc_keep",
-      runtimeState: { searchScope: undefined, sessionId: undefined, feishuHistoryCommand: "onlyloops feishu history" },
+      runtimeState: { searchScope: undefined, sessionId: undefined, feishuHistoryCommand: "onlyloops feishu history", personalSendCommand: "personal_send_draft" },
     });
 
     expect(readSessionRuntime(dir)).toEqual({
       sessionId: "cur",
       searchScope: "feishu:dev:oc_keep",
       feishuHistoryCommand: "onlyloops feishu history",
+      personalSendCommand: "personal_send_draft",
     });
+
+    updateSessionRuntime(dir, { daemon: { url: "http://127.0.0.1:4181", token: "tok-x" } });
+    expect(readSessionRuntime(dir)?.personalSendCommand).toBe("personal_send_draft");
 
     await kernel.close();
     expect(readSessionRuntime(dir)).toBeUndefined();

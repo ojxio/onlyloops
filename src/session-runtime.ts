@@ -20,6 +20,7 @@ export interface SessionRuntimeState {
   searchScope?: string;
   workspace?: SessionWorkspaceRuntime;
   feishuHistoryCommand?: string;
+  personalSendCommand?: string;
 }
 
 function asNonEmptyString(value: unknown): string | undefined {
@@ -66,12 +67,14 @@ export function readSessionRuntime(sessionDir?: string, env: NodeJS.ProcessEnv =
     const searchScope = asNonEmptyString(record.searchScope);
     const workspace = parseWorkspace(record.workspace);
     const feishuHistoryCommand = asNonEmptyString(record.feishuHistoryCommand);
+    const personalSendCommand = asNonEmptyString(record.personalSendCommand);
     if (sessionId) state.sessionId = sessionId;
     if (daemon) state.daemon = daemon;
     if (mcp) state.mcp = mcp;
     if (searchScope) state.searchScope = searchScope;
     if (workspace) state.workspace = workspace;
     if (feishuHistoryCommand) state.feishuHistoryCommand = feishuHistoryCommand;
+    if (personalSendCommand) state.personalSendCommand = personalSendCommand;
     return state;
   } catch {
     return undefined;
