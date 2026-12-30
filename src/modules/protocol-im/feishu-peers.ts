@@ -1,7 +1,7 @@
 import type { PeerInboundMessage, PeerOutboundTransport, PeerReplySource } from "../peer-exchange/index.js";
 import { renderFeishuApprovalCard } from "./feishu-cards.js";
 import type { LarkCliMessenger } from "./lark-cli.js";
-import type { PersonalSendGate } from "./personal-send.js";
+import { PersonalSendUnknownError, type PersonalSendGate } from "./personal-send.js";
 import type { ApprovalGate } from "./primitives.js";
 
 export function createFeishuPeerTransport(options: {
@@ -24,6 +24,9 @@ export function createFeishuPeerTransport(options: {
       if (!personalGate || !req.ownerActorId || !req.confirmChatId) throw new Error("Personal sends require an owner and confirmation chat");
       const result = await personalGate.sendAsMe({ ...req, to: req.chatId, chatId: req.confirmChatId,
         threadId: req.confirmThreadId, replyToMessageId: req.confirmReplyToMessageId });
+      if (result.status === "unknown") {
+        throw new PersonalSendUnknownError(result.error ?? "Personal send outcome is unknown; verify target chat before retrying.", result);
+      }
       if (result.status !== "sent") throw new Error(result.error ?? `Personal send ${result.status}`);
       return result;
     },

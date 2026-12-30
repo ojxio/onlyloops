@@ -64,9 +64,13 @@ export interface IMTurnSnapshot {
   error?: string;
 }
 export type IMCallbackAction = (
-  | { kind: "personal_send_once"; draftId: string }
-  | { kind: "personal_send_allowlist"; draftId: string }
-  | { kind: "personal_send_cancel"; draftId: string }
+  | { kind: "personal_send_once"; draftId: string; chatId?: string; cardMessageId?: string }
+  | { kind: "personal_send_allowlist"; draftId: string; chatId?: string; cardMessageId?: string }
+  | { kind: "personal_send_cancel"; draftId: string; chatId?: string; cardMessageId?: string }
+  | { kind: "personal_task_confirm"; taskId: string; version: number; chatId?: string; cardMessageId?: string }
+  | { kind: "personal_task_cancel"; taskId: string; version: number; chatId?: string; cardMessageId?: string }
+  | { kind: "personal_task_reconcile_sent"; taskId: string; executionId: string; chatId?: string; cardMessageId?: string }
+  | { kind: "personal_task_reconcile_skip"; taskId: string; executionId: string; chatId?: string; cardMessageId?: string }
   | { kind: "stop"; sessionId: string }
   | { kind: "approve"; sessionId: string; requestId: string }
   | { kind: "deny"; sessionId: string; requestId: string }
