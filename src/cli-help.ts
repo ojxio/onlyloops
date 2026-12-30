@@ -68,8 +68,8 @@ const options = `Options:
       --append-system-prompt-file <path>
                                     Append host instructions from a UTF-8 file to the static system prompt
       --cwd <dir>                   Working directory (default: process.cwd())
-      --mcp-config <path>           Path to MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
-      --mcp-oauth-tokens <path>     Path to MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
+      --mcp-config <path>           Path to MCP servers config JSON (deprecated env: ONLYLOOPS_MCP_CONFIG)
+      --mcp-oauth-tokens <path>     Path to MCP OAuth token store JSON (deprecated env: ONLYLOOPS_MCP_OAUTH_TOKENS)
       --json                        Emit lifecycle kernel events for tasks (excluding *_delta) or structured output for commands
       --feishu-json                 Emit one final Feishu Schema 2.0 card for a headless run
       --im-json                     Emit chat-bridge formatted JSON events on stdout
@@ -104,8 +104,8 @@ Options:
   -e, --extension <path>            Load an extra extension/hook file or directory (repeatable)
   --no-extensions                   Disable dynamic extension loading
   --approve / --no-approve          Override project trust for repo-local extensions
-  --mcp-config <path>               MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
-  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
+  --mcp-config <path>               MCP servers config JSON (deprecated env: ONLYLOOPS_MCP_CONFIG)
+  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (deprecated env: ONLYLOOPS_MCP_OAUTH_TOKENS)
   --append-system-prompt <text>     Default host instructions appended to the static system prompt
   --append-system-prompt-file <path>
                                     Default host instructions file appended to the static system prompt`,
@@ -173,8 +173,8 @@ Options:
   --provider <id>                   Pin a discovered provider ID
   -s, --sandbox <mode>              Default sandbox mode: off | workspace-write | read-only
   --no-net                          Disable network inside OS sandbox
-  --mcp-config <path>               MCP servers config JSON (or ONLYLOOPS_MCP_CONFIG)
-  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (or ONLYLOOPS_MCP_OAUTH_TOKENS)
+  --mcp-config <path>               MCP servers config JSON (deprecated env: ONLYLOOPS_MCP_CONFIG)
+  --mcp-oauth-tokens <path>         MCP OAuth token store JSON (deprecated env: ONLYLOOPS_MCP_OAUTH_TOKENS)
   --append-system-prompt <text>     Default host instructions appended to the static system prompt
   --append-system-prompt-file <path>
                                     Default host instructions file appended to the static system prompt`,
@@ -247,7 +247,7 @@ Options
   --around <entry_id>      Target entry for search show
   -C, --context <n>        Entries before/after target for search show (default 3, max 50)
   --full                   Show full untruncated entry text in search show
-  --sessions-dir <dir>     Override ONLYLOOPS_SESSIONS_DIR, settings.sessionsDir, or ~/.onlyloops/sessions
+  --sessions-dir <dir>     Override settings.sessionsDir or ~/.onlyloops/sessions
   --json                   Emit NDJSON structured result (schema_version 1)`,
     sessions: `Usage: onlyloops sessions [options]
 
@@ -255,7 +255,7 @@ Browse recent sessions, newest first
   --limit <n>          Page size (default ${pageLimits.default_limit}, maximum ${pageLimits.max_limit})
   --cursor <token>     Continue from next_cursor
   --cwd <dir>          Filter by exact working directory
-  --sessions-dir <dir> Override ONLYLOOPS_SESSIONS_DIR, settings.sessionsDir, or ~/.onlyloops/sessions
+  --sessions-dir <dir> Override settings.sessionsDir or ~/.onlyloops/sessions
 
 Search
   --json               Compact page with one-line previews and shared file templates

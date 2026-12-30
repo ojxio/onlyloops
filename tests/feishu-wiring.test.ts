@@ -656,7 +656,7 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
     }
   });
 
-  it("resolves IM locales deterministically (explicit > ONLYLOOPS_LOCALE > LC_ALL/LANG > en) and localizes wiring cards", () => {
+  it("resolves IM locales deterministically (explicit > LC_ALL/LC_MESSAGES/LANG > en) and localizes wiring cards", () => {
     expect(normalizeIMLocale("zh_CN.UTF-8")).toBe("zh-CN");
     expect(normalizeIMLocale("zh-Hans")).toBe("zh-CN");
     expect(normalizeIMLocale("en_US.UTF-8")).toBe("en");
@@ -664,8 +664,8 @@ describe("Feishu per-group wiring (ephemeral card, ChatBindingStore, multi-group
 
     expect(resolveIMLocale(undefined, {})).toBe("en");
     expect(resolveIMLocale(undefined, { LANG: "zh_CN.UTF-8" })).toBe("zh-CN");
-    expect(resolveIMLocale(undefined, { ONLYLOOPS_LOCALE: "en", LANG: "zh_CN.UTF-8" })).toBe("en");
-    expect(resolveIMLocale("zh-CN", { ONLYLOOPS_LOCALE: "en" })).toBe("zh-CN");
+    expect(resolveIMLocale(undefined, { LC_ALL: "en_US.UTF-8", LANG: "zh_CN.UTF-8" })).toBe("en");
+    expect(resolveIMLocale("zh-CN", { LC_ALL: "en_US.UTF-8" })).toBe("zh-CN");
 
     expect(getIMMessages("en").imageMessageTitle).toBe("Image message");
     expect(getIMMessages("zh-CN").imageMessageTitle).toBe("图片消息");

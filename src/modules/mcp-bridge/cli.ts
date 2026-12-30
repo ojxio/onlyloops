@@ -222,8 +222,8 @@ Options:
   --timeout-ms <ms>                           Per-call timeout override
   --schema                                    Include full descriptions and inputSchema for tools
   --json                                      Emit raw JSON response
-  --mcp-config <path>                         Explicit MCP config file (or ONLYLOOPS_MCP_CONFIG)
-  --mcp-oauth-tokens <path>                   Explicit OAuth token store (or ONLYLOOPS_MCP_OAUTH_TOKENS)
+  --mcp-config <path>                         Explicit MCP config file (deprecated env: ONLYLOOPS_MCP_CONFIG)
+  --mcp-oauth-tokens <path>                   Explicit OAuth token store (deprecated env: ONLYLOOPS_MCP_OAUTH_TOKENS)
   --url <url> --token <token>                 Override loopback/daemon RPC endpoint
 
 Runtime & Environment:

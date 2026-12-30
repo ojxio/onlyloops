@@ -148,7 +148,6 @@ export function normalizeIMLocale(raw?: string): IMLocale | undefined {
 export function resolveIMLocale(explicit?: string, env: NodeJS.ProcessEnv = process.env): IMLocale {
   return (
     normalizeIMLocale(explicit) ??
-    normalizeIMLocale(env.ONLYLOOPS_LOCALE) ??
     normalizeIMLocale(env.LC_ALL) ??
     normalizeIMLocale(env.LC_MESSAGES) ??
     normalizeIMLocale(env.LANG) ??

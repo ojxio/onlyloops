@@ -129,7 +129,7 @@ function discoverEnvProviders(env: NodeJS.ProcessEnv): ProviderConfig[] {
 
   if (env.OPENAI_API_KEY?.trim()) {
     const builtin = findBuiltinProvider("openai")!;
-    const { models, defaultModel } = withPreferredDefaultModel(builtin.models, env.ONLYLOOPS_MODEL);
+    const { models, defaultModel } = withPreferredDefaultModel(builtin.models, env.OPENAI_MODEL);
     results.push({
       id: "openai",
       name: "OpenAI",

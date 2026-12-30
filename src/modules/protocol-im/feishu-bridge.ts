@@ -65,7 +65,7 @@ export interface FeishuBridgeOptions {
   statePath?: string;
   /** Optional directory for downloaded inbound image attachments. */
   mediaDir?: string;
-  /** Optional UI locale for cards, notices, and toasts (defaults to ONLYLOOPS_LOCALE / LANG / "en"). */
+  /** Optional UI locale for cards, notices, and toasts (defaults to LC_ALL / LC_MESSAGES / LANG / "en"). */
   locale?: IMLocale | string;
   /** Optional per-group wiring configuration (enables owner-only ephemeral wiring cards and per-chat cwd/profile/sandbox/collaborators). */
   wiring?: FeishuWiringOptions;
