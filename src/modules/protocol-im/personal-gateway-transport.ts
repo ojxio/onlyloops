@@ -7,6 +7,7 @@ import {
   decodePutChatResponse,
   decodePutMessageResponse,
   decodeSearchResponse,
+  encodeDeleteMessageRequest,
   encodePacket,
   encodePullChatsRequest,
   encodePullMessagesRequest,
@@ -412,6 +413,14 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
       replyInThread: Boolean(msg.threadId),
       mentionsBot: msg.fromId === creds.user_id ? false : undefined,
     };
+  }
+
+  async recallMessage(nativeMessageId: string): Promise<void> {
+    const trimmed = nativeMessageId.trim();
+    if (!isNativeNumericId(trimmed)) {
+      throw new PersonalSendDefiniteError("Native numeric message ID is required to recall", "message_id_invalid");
+    }
+    await this.call(9, encodeDeleteMessageRequest(trimmed), "pre_send");
   }
 
   async verifyReceipt(query: { nativeMessageId?: string; targetId: string; accountId: string }): Promise<PersonalSendReceipt | null> {

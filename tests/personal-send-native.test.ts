@@ -344,6 +344,21 @@ describe("PR #48 CR regressions", () => {
     await expect(t.sendAsMe({
       accountId: "7001001", targetId: "9001", text: "@Bot", mentions: [{ id: "ou_not_numeric", name: "Bot" }], clientMessageKey: "k",
     })).rejects.toMatchObject({ name: "PersonalSendDefiniteError", code: "mention_id_invalid" });
+
+    // recallMessage sends cmd=9 with native numeric message ID and rejects non-numeric IDs.
+    const seenRecall: number[] = [];
+    const tRecall = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        seenRecall.push(pkt.cmd);
+        return makePacketResponse(pkt.cmd, new Uint8Array(0));
+      }) as unknown as typeof fetch,
+    });
+    await expect(tRecall.recallMessage("om_invalid")).rejects.toMatchObject({ code: "message_id_invalid" });
+    await tRecall.recallMessage("7725067415956065252");
+    expect(seenRecall).toEqual([9]);
   });
 
   it("persists 0600 ledger across restart, converts committing to unknown, replays sent/unknown, and wires draftPersonalSend in bridge", async () => {

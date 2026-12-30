@@ -68,6 +68,7 @@ export interface PersonalTransport {
   resolveReply?(replyTo: string, target: PersonalResolvedTarget, accountId: string): Promise<PersonalReplyAnchor | null>;
   resolveMentions?(mentions: PersonalMentionRef[], target: PersonalResolvedTarget, accountId: string): Promise<Array<PersonalMentionRef & { isBot?: boolean }>>;
   sendAsMe(request: PersonalSendRequest): Promise<PersonalSendReceipt>;
+  recallMessage?(nativeMessageId: string): Promise<void>;
   verifyReceipt?(query: { clientMessageKey?: string; nativeMessageId?: string; targetId: string; accountId: string }): Promise<PersonalSendReceipt | null>;
 }
 export interface PersonalDraftRequest {

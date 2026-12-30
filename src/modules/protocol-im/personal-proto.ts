@@ -266,6 +266,10 @@ export function decodePutChatResponse(buf: Uint8Array): string | undefined {
   return id || undefined;
 }
 
+export function encodeDeleteMessageRequest(messageId: string): Uint8Array {
+  return encStringField(1, messageId);
+}
+
 export function encodePullMessagesRequest(messageIds: string[]): Uint8Array {
   return concatBytes(...messageIds.map((id) => encStringField(1, id)));
 }
