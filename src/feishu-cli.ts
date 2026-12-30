@@ -3,6 +3,7 @@ import { listenerCheck, listenerFailure } from "./feishu-diagnostics.js";
 import { groupPage, resolveGroups, sendSetupCards, chooseGroups } from "./feishu-groups.js";
 import { CliError, emitResult, reportFailure } from "./ui/result.js";
 import { loadBotProvider, type BotProvider } from "./feishu-bot-provider.js";
+import { renderTerminalQr } from "./modules/protocol-im/qr-terminal.js";
 import { consoleSteps, discoverIds, showIds } from "./feishu-pairing.js";
 import { environmentProfile, currentProfile, manageProfiles } from "./feishu-profile.js";
 import { getBotDetails, includeLocalCli, setupBot, withCli } from "./feishu-auth.js";
@@ -328,6 +329,48 @@ async function dispatchFeishu(opts: Options, args: string[]) {
     if (id && /^cli_[a-fA-F0-9]{16}$/.test(id)) opts = parseFeishuArgs([...args, "--app-id", id]);
     else if (id) throw new CliError("usage_error", 2, [{ message: "Expected App ID cli_<16 hex digits>." }], ["onlyloops feishu --help"]);
   }
+  if (command === "personal-login") {
+    const profileName = opts.profile ?? "default";
+    const region: PersonalRegion = opts.region === "lark" ? "lark" : "feishu";
+    const outPath = path.resolve(opts.out ?? path.join(resolveOnlyloopsHome(), "personal-send", `${encodeURIComponent(profileName)}-credentials.json`));
+    try {
+      let cookies;
+      if (opts["cookie-stdin"]) {
+        let raw = "";
+        for await (const chunk of process.stdin) raw += String(chunk);
+        cookies = parseCookieString(raw, region);
+      } else {
+        const qr = await initQrLogin({ region });
+        if (Boolean(opts.json)) {
+          console.log(JSON.stringify({ event: "qr_ready", region, qr_content: qr.qrContent }));
+        } else {
+          console.log(`Scan this QR code with ${region === "lark" ? "Lark" : "Feishu"} mobile:`);
+          console.log(renderTerminalQr(qr.qrContent));
+        }
+        cookies = await pollQrLogin({
+          session: qr,
+          onStatus: (status) => {
+            if (status === 2 && !opts.json) console.error("Scanned; please confirm login on your phone.");
+          },
+        });
+      }
+      const creds = await validateAndHydrateCredentials({ cookies, region });
+      savePersonalCredentialsFile(outPath, creds);
+      if (opts.json) {
+        emitResult("onlyloops feishu personal-login", {
+          code: "personal_credentials_saved",
+          data: { path: outPath, region, user_id: creds.user_id, has_app_key: Boolean(creds.app_key) },
+        });
+      } else {
+        console.log(`Saved personal credentials (mode 0600) to ${outPath} (user_id=${creds.user_id}).`);
+        console.log(`Next: onlyloops feishu up --owner ou_... --personal-credentials '${outPath.replaceAll("'", "'\\''")}'`);
+      }
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new CliError("personal_login_failed", 1, [{ message }], ["onlyloops feishu personal-login --help"]);
+    }
+  }
   if (!opts["bot-provider"] && !opts["app-id"]) includeLocalCli();
   if (command === "profile") {
     await manageProfiles(opts.target, interactive ? prompt : undefined);
@@ -377,38 +420,6 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   const identity = selector + (opts["bot-provider"] ? ` --bot-provider ${shellArg(opts["bot-provider"])}` : "");
   const messenger = new LarkCliMessenger(bot ? { appId: bot.appId, runner: bot.runner } : { profile });
   const search = `onlyloops feishu groups ${identity} --json`;
-  if (command === "personal-login") {
-    const region: PersonalRegion = opts.region === "lark" ? "lark" : "feishu";
-    const outPath = path.resolve(opts.out ?? path.join(resolveOnlyloopsHome(), "personal-send", `${encodeURIComponent(profile)}-credentials.json`));
-    let cookies;
-    if (opts["cookie-stdin"]) {
-      let raw = "";
-      for await (const chunk of process.stdin) raw += String(chunk);
-      cookies = parseCookieString(raw, region);
-    } else {
-      const qr = await initQrLogin({ region });
-      if (json) console.log(JSON.stringify({ event: "qr_ready", region, qr_content: qr.qrContent }));
-      else console.log(`Scan this QR payload with ${region === "lark" ? "Lark" : "Feishu"} mobile:\n${qr.qrContent}`);
-      cookies = await pollQrLogin({
-        session: qr,
-        onStatus: (status) => {
-          if (status === 2 && !json) console.error("Scanned; please confirm login on your phone.");
-        },
-      });
-    }
-    const creds = await validateAndHydrateCredentials({ cookies, region });
-    savePersonalCredentialsFile(outPath, creds);
-    if (json) {
-      emitResult("onlyloops feishu personal-login", {
-        code: "personal_credentials_saved",
-        data: { path: outPath, region, user_id: creds.user_id, has_app_key: Boolean(creds.app_key) },
-      });
-    } else {
-      console.log(`Saved personal credentials (mode 0600) to ${outPath} (user_id=${creds.user_id}).`);
-      console.log(`Next: onlyloops feishu up --owner ou_... --personal-credentials '${outPath.replaceAll("'", "'\\''")}'`);
-    }
-    return;
-  }
   if (command === "send" || command === "recall") {
     const identity = opts.as ?? "bot";
     if (identity !== "bot" && identity !== "me") {

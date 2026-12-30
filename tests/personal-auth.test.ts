@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseFeishuArgs } from "../src/feishu-cli.js";
+import { encodeQrMatrix, renderTerminalQr } from "../src/modules/protocol-im/qr-terminal.js";
 import {
   initQrLogin,
   mergeCookies,
@@ -106,5 +107,91 @@ describe("personal-auth (pure TS QR login & cookie import)", () => {
       .toMatchObject({ command: "personal-login", region: "lark", "cookie-stdin": true, out: "/tmp/c.json", json: true });
     expect(() => parseFeishuArgs(["personal-login", "--region", "bad"])).toThrow(/--region feishu or lark/);
     expect(() => parseFeishuArgs(["groups", "--cookie-stdin"])).toThrow(/Personal login options require/);
+  });
+});
+
+describe("PR #49 review regressions", () => {
+  it("strips Cookie: prefix, rejects CR/LF, and normalizes Set-Cookie domain case", () => {
+    const parsed = parseCookieString("Cookie: session=ok; passport_web_did=d1", "feishu");
+    expect(parsed[0]).toEqual({ name: "session", value: "ok", domain: ".feishu.cn", path: "/" });
+    expect(() => parseCookieString("session=ok\r\nx-evil=1", "feishu")).toThrow(/CR\/LF/);
+    const set = parseSetCookieHeaders(["session=v; Domain=.FEISHU.CN; Path=/"], ".feishu.cn");
+    expect(set[0]?.domain).toBe(".feishu.cn");
+  });
+
+  it("rejects missing x-flow-key, non-200 polls, code=4402, and intermediate next_step without session", async () => {
+    const noFlow = vi.fn(async () =>
+      new Response(JSON.stringify({ code: 0, data: { step_info: { token: "t1" } } }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    await expect(initQrLogin({ region: "feishu", fetchImpl: noFlow })).rejects.toThrow(/x-flow-key/);
+
+    const session = { region: "feishu" as const, flowKey: "fk", token: "t1", qrContent: '{"qrlogin":{"token":"t1"}}', cookies: [] };
+    const code4402 = vi.fn(async () =>
+      new Response(JSON.stringify({ code: 4402, message: "invalid flow" }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    await expect(pollQrLogin({ session, intervalMs: 1, timeoutMs: 200, fetchImpl: code4402 })).rejects.toThrow(/code=4402/);
+
+    const html502 = vi.fn(async () => new Response("<html>Bad Gateway</html>", { status: 502 })) as unknown as typeof fetch;
+    await expect(pollQrLogin({ session, intervalMs: 1, timeoutMs: 200, fetchImpl: html502 })).rejects.toThrow(/HTTP 502/);
+
+    const step2fa = vi.fn(async () =>
+      new Response(JSON.stringify({ code: 0, data: { next_step: "verify_2fa", step_info: { status: 0 } } }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    await expect(pollQrLogin({ session, intervalMs: 1, timeoutMs: 200, fetchImpl: step2fa })).rejects.toThrow(/verify_2fa/);
+  });
+
+  it("encodes valid QR matrix (V4-L for 58-byte login payload) and renders half-block terminal output", () => {
+    const payload = '{"qrlogin":{"token":"12345678-1234-1234-1234-1234567890ab"}}';
+    const matrix = encodeQrMatrix(payload);
+    expect(matrix.length).toBe(33); // Version 4 = 33x33
+    // Verify top-left finder pattern border & center.
+    expect(matrix[0]!.slice(0, 7)).toEqual([true, true, true, true, true, true, true]);
+    expect(matrix[3]![3]).toBe(true);
+    expect(matrix[1]![1]).toBe(false);
+    // Verify timing pattern alternation.
+    expect(matrix[6]!.slice(8, 13)).toEqual([true, false, true, false, true]);
+    const rendered = renderTerminalQr(payload);
+    expect(rendered).toContain("▀");
+    expect(rendered).toContain("▄");
+    expect(rendered).toContain("█");
+  });
+
+  it("keeps polling alive when event loop has no other ref'd handle (no timer.unref)", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const script = [
+      'import { pollQrLogin } from "./dist/index.js";',
+      'let calls = 0;',
+      'const fetchImpl = async () => {',
+      '  calls++;',
+      '  if (calls < 2) return new Response(JSON.stringify({ code: 0, data: { next_step: "qr_login_polling", step_info: { status: 1 } } }), { status: 200 });',
+      '  return new Response(JSON.stringify({ code: 0, data: { next_step: "done", step_info: { status: 0 } } }), { status: 200, headers: { "set-cookie": "session=ok; Domain=.feishu.cn; Path=/" } });',
+      '};',
+      'const cookies = await pollQrLogin({ session: { region: "feishu", flowKey: "fk", token: "t", qrContent: "q", cookies: [] }, intervalMs: 50, timeoutMs: 2000, fetchImpl });',
+      'if (calls !== 2 || !cookies.some(c => c.name === "session")) process.exit(2);',
+      'console.log("POLLED_OK:" + calls);',
+    ].join("\n");
+    const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: process.cwd(), encoding: "utf8", timeout: 5000 });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("POLLED_OK:2");
+  });
+
+  it("runs personal-login --cookie-stdin without lark-cli on PATH and reports CliError on failure", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-no-lark-"));
+    dirs.push(dir);
+    const res = spawnSync(
+      process.execPath,
+      ["dist/cli.js", "feishu", "personal-login", "--cookie-stdin", "--out", path.join(dir, "c.json"), "--json"],
+      {
+        cwd: process.cwd(),
+        input: "foo=bar\n",
+        encoding: "utf8",
+        env: { ...process.env, PATH: path.dirname(process.execPath), ONLYLOOPS_HOME: dir },
+        timeout: 5000,
+      },
+    );
+    expect(res.status).toBe(1);
+    const parsed = JSON.parse(res.stdout.trim());
+    expect(parsed.error?.code ?? parsed.code).toBe("personal_login_failed");
   });
 });
