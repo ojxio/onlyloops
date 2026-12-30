@@ -239,7 +239,7 @@ Options
   --type <kind>            user | assistant | tool_call | tool_result
   --since <dur|iso>        Relative duration (e.g. 24h, 7d, 30d) or ISO timestamp
   --session <id>           Restrict search to a single session
-  --scope <key>            Filter by scopeKey (locked when ONLYLOOPS_SEARCH_SCOPE is set)
+  --scope <key>            Filter by scopeKey (locked when session runtime.json sets searchScope)
   --include-abandoned      Include checkout-abandoned branch entries
   --include-current        Include the current session (default excluded)
   --flat                   Return individual entries instead of aggregating by session

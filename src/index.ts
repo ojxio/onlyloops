@@ -100,6 +100,7 @@ export * from "./modules/skills/index.js";
 export * from "./modules/extensions/index.js";
 export * from "./modules/workspace/index.js";
 export * from "./modules/memory-search/index.js";
+export * from "./session-runtime.js";
 export * from "./runtime.js";
 
 export {

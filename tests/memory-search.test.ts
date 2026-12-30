@@ -275,7 +275,7 @@ describe("memory-search indexing and retrieval", () => {
     expect(flat.items.every((item) => item.match_count === 1)).toBe(true);
   });
 
-  it("enforces scope_key hard-lock via ONLYLOOPS_SEARCH_SCOPE for search and show", () => {
+  it("enforces scope_key hard-lock via runtime.json searchScope for search and show", () => {
     const root = makeTempDir();
     const chatA = createSession(root, "chat_a", "/work/app", { scopeKey: "feishu:chat:oc_a" });
     const aEntry = chatA.append("user_message", { text: "scoped_shared_token from alpha" });
@@ -283,7 +283,10 @@ describe("memory-search indexing and retrieval", () => {
     const bEntry = chatB.append("user_message", { text: "scoped_shared_token from beta" });
     syncSessionIndex(root);
 
-    const lockedEnv = { ONLYLOOPS_SEARCH_SCOPE: "feishu:chat:oc_a" };
+    const callerDir = path.join(root, "chat_a_current");
+    fs.mkdirSync(callerDir, { recursive: true });
+    fs.writeFileSync(path.join(callerDir, "runtime.json"), JSON.stringify({ searchScope: "feishu:chat:oc_a" }));
+    const lockedEnv = { ONLYLOOPS_SESSION: callerDir };
     const res = searchSessions(root, { query: "scoped_shared_token", env: lockedEnv });
     expect(res.items.map((item) => item.session_id)).toEqual(["chat_a"]);
 
@@ -460,7 +463,10 @@ describe("memory-search indexing and retrieval", () => {
     expect(longHit.items[0]?.session_id).toBe("s1");
 
     // listSessions respects scope hard-lock and current-session exclusion
-    const scoped = listSessions(root, { env: { ONLYLOOPS_SEARCH_SCOPE: "chat_a" } });
+    const callerDir = path.join(root, "s1_current");
+    fs.mkdirSync(callerDir, { recursive: true });
+    fs.writeFileSync(path.join(callerDir, "runtime.json"), JSON.stringify({ searchScope: "chat_a" }));
+    const scoped = listSessions(root, { env: { ONLYLOOPS_SESSION: callerDir } });
     expect(scoped.items.map((i) => i.session_id)).toEqual(["s1"]);
     const noCurrent = listSessions(root, { excludeSessionId: "s1", env: {} });
     expect(noCurrent.items.map((i) => i.session_id)).toEqual(["s2"]);

@@ -7,6 +7,31 @@ const SRC_DIR = path.resolve(process.cwd(), "src");
 const CORE_DIR = path.resolve(SRC_DIR, "core");
 const MAX_SOURCE_FILE_LINES = 800;
 const CJK_RE = /[\u4e00-\u9fff]/;
+const ONLYLOOPS_ENV_RE = /\bONLYLOOPS_[A-Z0-9_]+\b/g;
+
+/**
+ * Approved ONLYLOOPS_* environment variable surface in src/.
+ * Internal session runtime state lives in `$ONLYLOOPS_SESSION/runtime.json`, never process.env.
+ */
+const ONLYLOOPS_ENV_ALLOWLIST = new Set([
+  // Permanent core contract
+  "ONLYLOOPS_HOME",
+  "ONLYLOOPS_SESSION",
+  "ONLYLOOPS_NO_UPDATE_CHECK",
+  // PR 2 cleanup candidates (config / bootstrap)
+  "ONLYLOOPS_AGENT_PLAN_PORT",
+  "ONLYLOOPS_AGENT_PLAN_SOURCE",
+  "ONLYLOOPS_BUILTIN_SKILLS",
+  "ONLYLOOPS_FEISHU_PROVIDER_SOURCE",
+  "ONLYLOOPS_HOST_HOME",
+  "ONLYLOOPS_LOCALE",
+  "ONLYLOOPS_MCP_CONFIG",
+  "ONLYLOOPS_MCP_OAUTH_TOKENS",
+  "ONLYLOOPS_MODEL",
+  "ONLYLOOPS_OAUTH_CALLBACK_HOST",
+  "ONLYLOOPS_SEARCH_DISABLED",
+  "ONLYLOOPS_SESSIONS_DIR",
+]);
 
 /**
  * Only these files under src/ may contain CJK literals:
@@ -100,5 +125,22 @@ describe("architecture guard: closed-to-change microkernel", () => {
       .split(/\r?\n/)
       .filter((l) => CJK_RE.test(l));
     expect(cardsLines.length).toBeLessThanOrEqual(2);
+  });
+
+  it("locks ONLYLOOPS_* environment variables to the documented allowlist", () => {
+    const found = new Map<string, string[]>();
+    for (const full of walkTsFiles(SRC_DIR)) {
+      const rel = path.relative(SRC_DIR, full).split(path.sep).join("/");
+      const content = fs.readFileSync(full, "utf-8");
+      for (const match of content.matchAll(ONLYLOOPS_ENV_RE)) {
+        const name = match[0];
+        if (!ONLYLOOPS_ENV_ALLOWLIST.has(name)) {
+          const list = found.get(name) ?? [];
+          if (!list.includes(rel)) list.push(rel);
+          found.set(name, list);
+        }
+      }
+    }
+    expect(Object.fromEntries(found)).toEqual({});
   });
 });

@@ -1208,7 +1208,7 @@ describe("daemon CLI bash environment", () => {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(toolOutput === undefined ? { output: [{
         type: "function_call", name: "bash", call_id: "read-env",
-        arguments: { command: 'printf "%s %s %s" "$ONLYLOOPS_DAEMON_URL" "$ONLYLOOPS_SESSION_ID" "$ONLYLOOPS_DAEMON_TOKEN"' },
+        arguments: { command: 'printf "%s|%s|%s|" "$ONLYLOOPS_DAEMON_URL" "$ONLYLOOPS_SESSION_ID" "$ONLYLOOPS_DAEMON_TOKEN"; cat "$ONLYLOOPS_SESSION/runtime.json"' },
       }] } : { output_text: "done" }));
     });
     await new Promise<void>(resolve => model.listen(0, "127.0.0.1", resolve));
@@ -1229,7 +1229,10 @@ describe("daemon CLI bash environment", () => {
       const base = `${url}/sessions/${sessionId}`;
       const turn = await fetch(`${base}/prompt`, { method: "POST", headers, body: JSON.stringify({ prompt: "Inspect the session environment" }) });
       expect((await turn.json()).text).toBe("done");
-      expect(toolOutput).toContain(`${url} ${sessionId} [REDACTED:secret]`);
+      expect(toolOutput).toContain("|||");
+      expect(toolOutput).toContain(url);
+      expect(toolOutput).toContain(sessionId);
+      expect(toolOutput).toContain("[REDACTED:secret]");
       const events = await fetch(`${base}/events`, { headers });
       const reader = events.body!.getReader();
       let text = "";

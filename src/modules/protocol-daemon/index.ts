@@ -6,6 +6,7 @@ import type { OnlyLoopsKernel } from "../../core/kernel.js";
 import type { KernelEvent, MessageContentPart, UserPromptInput } from "../../core/types.js";
 import { buildUserPromptInput } from "../multimodal/index.js";
 import type { SandboxMode } from "../sandbox-guard/sandbox.js";
+import { removeSessionRuntime, updateSessionRuntime, type SessionRuntimeState } from "../../session-runtime.js";
 
 import type { PeerContext, PeerExchangeBroker } from "../peer-exchange/index.js";
 import { handleMcpRpc, type McpBridgeManager } from "../mcp-bridge/index.js";
@@ -24,6 +25,7 @@ export interface DaemonSessionFactory {
     sandboxMode?: SandboxMode;
     sessionToken?: string;
     sessionEnv?: Record<string, string>;
+    runtimeState?: Partial<SessionRuntimeState>;
   }): OnlyLoopsKernel;
 }
 
@@ -39,6 +41,8 @@ export interface OnlyLoopsDaemonOptions {
 }
 
 interface ManagedSession {
+  sessionDir: string;
+  sessionToken: string;
   kernel: OnlyLoopsKernel;
   sseClients: Set<http.ServerResponse>;
   recentEvents: KernelEvent[];
@@ -86,6 +90,7 @@ export class OnlyLoopsDaemon {
     const addr = server.address();
     const actualPort = typeof addr === "object" && addr ? addr.port : port;
     this.daemonUrl = `http://${host.includes(":") ? `[${host}]` : host}:${actualPort}`;
+    this.syncSessionRuntimeUrls();
     return { host, port: actualPort, url: this.daemonUrl };
   }
 
@@ -114,6 +119,7 @@ export class OnlyLoopsDaemon {
       for (const client of s.sseClients) client.end();
       s.sseClients.clear();
       s.unsubscribe?.();
+      removeSessionRuntime(s.sessionDir);
     }
     this.sessions.clear();
     if (!this.server) return;
@@ -137,13 +143,15 @@ export class OnlyLoopsDaemon {
 
     const sessionToken = crypto.randomBytes(16).toString("hex");
     const sandboxMode = params.sandboxMode ?? this.defaultSandboxMode;
+    const runtimeState: Partial<SessionRuntimeState> = {
+      sessionId,
+      ...(this.daemonUrl ? { daemon: { url: this.daemonUrl, token: sessionToken } } : {}),
+    };
+    updateSessionRuntime(sessionDir, runtimeState);
     const kernel = this.factory.createSession({
       sessionToken,
-      sessionEnv: {
-        ONLYLOOPS_SESSION_ID: sessionId,
-        ONLYLOOPS_DAEMON_TOKEN: sessionToken,
-        ...(this.daemonUrl && { ONLYLOOPS_DAEMON_URL: this.daemonUrl }),
-      },
+      sessionEnv: {},
+      runtimeState,
       sessionId,
       cwd,
       sessionDir,
@@ -153,6 +161,8 @@ export class OnlyLoopsDaemon {
     });
 
     const managed: ManagedSession = {
+      sessionDir,
+      sessionToken,
       kernel,
       sseClients: new Set(),
       recentEvents: [],
@@ -172,6 +182,16 @@ export class OnlyLoopsDaemon {
       this.sessionTokens.set(sessionToken, sessionId);
     };
     return { sessionId, cwd, sessionDir, name: params.name, sandboxMode, kernel, onRegistered };
+  }
+
+  private syncSessionRuntimeUrls(): void {
+    if (!this.daemonUrl) return;
+    for (const [sessionId, managed] of this.sessions) {
+      updateSessionRuntime(managed.sessionDir, {
+        sessionId,
+        daemon: { url: this.daemonUrl, token: managed.sessionToken },
+      });
+    }
   }
 
   private ensureServer(): http.Server {
