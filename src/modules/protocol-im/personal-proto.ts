@@ -232,9 +232,11 @@ export function encodePutMessageRequest(input: PutMessageInput): Uint8Array {
 export interface NativeMessageInfo {
   id: string;
   fromId: string;
+  createTime: number;
   rootId: string;
   parentId: string;
   chatId: string;
+  position: number;
   threadId: string;
 }
 
@@ -243,9 +245,11 @@ function decodeNativeMessage(buf: Uint8Array): NativeMessageInfo {
   return {
     id: getString(fields, 1),
     fromId: getString(fields, 3),
+    createTime: getVarint(fields, 4),
     rootId: getString(fields, 8),
     parentId: getString(fields, 9),
     chatId: getString(fields, 10),
+    position: getVarint(fields, 13),
     threadId: getString(fields, 20),
   };
 }
@@ -274,12 +278,23 @@ export function encodePullMessagesRequest(messageIds: string[]): Uint8Array {
   return concatBytes(...messageIds.map((id) => encStringField(1, id)));
 }
 
+export function encodePullMessagesByPositionsRequest(
+  chatId: string,
+  positions: ReadonlyArray<number>,
+): Uint8Array {
+  return concatBytes(
+    encStringField(1, chatId),
+    ...positions.map((pos) => encVarintField(2, pos)),
+  );
+}
+
 export function decodePullMessagesResponse(buf: Uint8Array): Map<string, NativeMessageInfo> {
   const map = new Map<string, NativeMessageInfo>();
   for (const f of decodeFields(buf)) {
     if (f.field !== 1 || !f.bytes) continue;
     const entry = decodeFields(f.bytes);
-    const key = getString(entry, 1);
+    const varintKey = entry.find((ef) => ef.field === 1 && ef.varint !== undefined)?.varint;
+    const key = getString(entry, 1) || (varintKey !== undefined ? varintKey.toString() : "");
     const valBytes = getBytes(entry, 2);
     if (key && valBytes) map.set(key, decodeNativeMessage(valBytes));
   }
@@ -290,6 +305,7 @@ export interface NativeChatInfo {
   id: string;
   name: string;
   chatMode: number;
+  lastMessagePosition: number;
 }
 
 export function encodePullChatsRequest(chatIds: string[]): Uint8Array {
@@ -309,6 +325,7 @@ export function decodePullChatsResponse(buf: Uint8Array): Map<string, NativeChat
       id: getString(chatFields, 1) || key,
       name: getString(chatFields, 4),
       chatMode: getVarint(chatFields, 39),
+      lastMessagePosition: getVarint(chatFields, 15),
     });
   }
   return map;

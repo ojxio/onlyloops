@@ -788,3 +788,137 @@ describe("PR #50 review regressions", () => {
     expect(JSON.parse(seenInput).personal_send).toContain("current_chat=oc_w");
   });
 });
+
+describe("PR #50 om_... reply pairing and omt_... jump URL", () => {
+  it("resolves --reply-to om_... via openApiLookup + cmd=43 exact timestamp, pairs omt_... thread jump link, and fails closed on ambiguity/cross-chat", async () => {
+    const targetSec = 1798638037;
+    const sentSec = 1798638100;
+    let sent = false;
+    const openApiLookup = {
+      getMessage: vi.fn(async (id: string) => {
+        if (id === "om_parent") return { messageId: "om_parent", chatId: "oc_target", createTimeMs: targetSec * 1000 + 250, threadId: sent ? "omt_real_thread" : undefined };
+        if (id === "om_cross") return { messageId: "om_cross", chatId: "oc_other", createTimeMs: targetSec * 1000 };
+        return undefined;
+      }),
+      listChatMessages: vi.fn(async (_chat: string, threadId?: string) =>
+        threadId === "omt_real_thread"
+          ? [{ messageId: "om_sent_1", chatId: "oc_target", createTimeMs: sentSec * 1000 + 100, threadId: "omt_real_thread", senderType: "user", text: "ping in thread" }]
+          : [],
+      ),
+    };
+
+    const transport = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_target: "9001" },
+      openApiLookup,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) {
+          return makePacketResponse(64, encMapEntry(1, "9001", concatBytes(encStringField(1, "9001"), encStringField(4, "Target Group"), encVarintField(15, 20))));
+        }
+        if (pkt.cmd === 43) {
+          const msgBytes = concatBytes(encStringField(1, "7725099"), encStringField(3, "7002"), encVarintField(4, targetSec), encStringField(10, "9001"), encVarintField(13, 18));
+          return makePacketResponse(43, encBytesField(1, concatBytes(encVarintField(1, 18), encBytesField(2, msgBytes))));
+        }
+        if (pkt.cmd === 8) {
+          const msgBytes = concatBytes(encStringField(1, "7725100"), encStringField(3, "7001001"), encVarintField(4, sentSec), encStringField(8, "7725099"), encStringField(10, "9001"), encStringField(20, "7725099"));
+          return makePacketResponse(8, encMapEntry(1, "7725100", msgBytes));
+        }
+        if (pkt.cmd === 5) {
+          sent = true;
+          const msgBytes = concatBytes(encStringField(1, "7725100"), encStringField(3, "7001001"), encVarintField(4, sentSec), encStringField(8, "7725099"), encStringField(10, "9001"), encStringField(20, "7725099"));
+          return makePacketResponse(5, encBytesField(1, msgBytes));
+        }
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+
+    const target = await transport.resolveTarget("oc_target");
+    expect(await transport.resolveReply("om_cross", target as { id: string; openChatId: string })).toBeNull();
+    const anchor = await transport.resolveReply("om_parent", target as { id: string; openChatId: string });
+    expect(anchor).toMatchObject({ openMessageId: "om_parent", nativeMessageId: "7725099", rootNativeMessageId: "7725099", targetChatId: "9001" });
+
+    const receipt = await transport.sendAsMe({
+      accountId: "7001001", targetId: "9001", openChatId: "oc_target", text: "ping in thread",
+      replyTo: anchor!.nativeMessageId, replyOpenMessageId: anchor!.openMessageId, rootId: anchor!.rootNativeMessageId, replyInThread: true, clientMessageKey: "cmk_pair_1",
+    });
+    expect(receipt).toMatchObject({ nativeMessageId: "7725100", messageId: "om_sent_1", threadId: "omt_real_thread" });
+
+    const { buildPersonalJumpUrl } = await import("../src/modules/protocol-im/personal-send-cards.js");
+    expect(buildPersonalJumpUrl({ openChatId: "oc_target", targetId: "9001", threadId: receipt.threadId }))
+      .toBe("https://applink.feishu.cn/client/thread/open?open_chat_id=oc_target&open_thread_id=omt_real_thread");
+
+    const tAmb = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_target: "9001" },
+      openApiLookup,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) return makePacketResponse(64, encMapEntry(1, "9001", concatBytes(encStringField(1, "9001"), encVarintField(15, 2))));
+        if (pkt.cmd === 43) {
+          const m1 = concatBytes(encStringField(1, "1"), encVarintField(4, targetSec), encStringField(10, "9001"));
+          const m2 = concatBytes(encStringField(1, "2"), encVarintField(4, targetSec), encStringField(10, "9001"));
+          return makePacketResponse(43, concatBytes(encBytesField(1, concatBytes(encVarintField(1, 1), encBytesField(2, m1))), encBytesField(1, concatBytes(encVarintField(1, 2), encBytesField(2, m2)))));
+        }
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+    expect(await tAmb.resolveReply("om_parent", { id: "9001", openChatId: "oc_target" })).toBeNull();
+  });
+
+  it("suppresses redundant ephemeral outcome card when cmd=8 echoes threadId === nativeMessageId on main-timeline send", async () => {
+    const messenger = makeEphemeralMessenger();
+    const transport = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_same: "9001" },
+      openApiLookup: {
+        getMessage: vi.fn(async () => undefined),
+        listChatMessages: vi.fn(async () => {
+          throw new Error("must not query listChatMessages for non-thread main-timeline send");
+        }),
+      },
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) {
+          return makePacketResponse(64, encMapEntry(1, "9001", concatBytes(encStringField(1, "9001"), encStringField(4, "Same Group"))));
+        }
+        if (pkt.cmd === 5) {
+          const msgBytes = concatBytes(encStringField(1, "7725999"), encStringField(3, "7001001"), encStringField(10, "9001"), encStringField(20, "7725999"));
+          return makePacketResponse(5, encBytesField(1, msgBytes));
+        }
+        if (pkt.cmd === 8) {
+          const msgBytes = concatBytes(encStringField(1, "7725999"), encStringField(3, "7001001"), encStringField(10, "9001"), encStringField(20, "7725999"));
+          return makePacketResponse(8, encMapEntry(1, "7725999", msgBytes));
+        }
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+    const gate = new PersonalSendGate({
+      messenger,
+      personalTransport: transport,
+      ownerIds: ["ou_owner"],
+    });
+    const draft = await gate.draft({
+      sessionId: "s-main",
+      ownerActorId: "ou_owner",
+      chatId: "oc_same",
+      to: "oc_same",
+      text: "hello main",
+    });
+    expect(draft.status).toBe("pending");
+    await gate.handleAction({
+      kind: "personal_send_once",
+      draftId: draft.draftId!,
+      actorId: "ou_owner",
+      chatId: "oc_same",
+      cardMessageId: draft.cardMessageId!,
+    });
+    const outcome = await draft.outcome;
+    expect(outcome).toMatchObject({ status: "sent", nativeMessageId: "7725999" });
+    expect(messenger.deleteEphemeralCard).toHaveBeenCalledWith(draft.cardMessageId);
+    expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(1);
+  });
+});

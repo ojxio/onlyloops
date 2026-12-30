@@ -214,8 +214,11 @@ export class PersonalSendGate {
     const sameChat =
       slot.request.openChatId === slot.confirmChatId ||
       slot.request.targetId === slot.confirmChatId;
+    const hasDistinctThread = Boolean(
+      outcome.threadId && outcome.threadId !== outcome.nativeMessageId,
+    );
     const targetInThread = Boolean(
-      outcome.threadId || slot.request.threadId || slot.request.replyInThread,
+      slot.request.replyInThread || slot.request.threadId || hasDistinctThread,
     );
     // Skip redundant "sent" card when the user is already watching the target main timeline.
     return !(sameChat && !targetInThread);
@@ -487,6 +490,7 @@ export class PersonalSendGate {
       text: checked.text,
       mentions: checked.mentions,
       replyTo: checked.replyTo,
+      replyOpenMessageId: checked.replyOpenMessageId,
       rootId: checked.rootId,
       threadId: checked.threadId,
       replyInThread: checked.replyInThread,

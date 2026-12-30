@@ -474,7 +474,7 @@ export class FeishuSessionBridge {
     }
 
     const personalHint = msg.senderType === "user" && this.personal?.isOwner(msg.senderId)
-      ? `onlyloops feishu send --as me --help (current_chat=${msg.chatId})` : undefined;
+      ? `Run standalone: onlyloops feishu send --as me --help (current_chat=${msg.chatId})` : undefined;
     const textPrompt = text || threadContext?.length || quoted ? feishuInput(msg, text, threadContext, quoted, unread, personalHint) : "";
     const input = quoted?.images.length || imageKeys?.length
       ? await context.buildMultimodalInput({ ...msg, ...inbound }, textPrompt, s.imageDeliveries, quoted)

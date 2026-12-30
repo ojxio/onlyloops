@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
-  createPersonalSendModule, FEISHU_SEND_HELP, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PERSONAL_SEND_COMMAND, PersonalSendLedger,
+  createMessengerOpenApiLookup, createPersonalSendModule, FEISHU_SEND_HELP, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PERSONAL_SEND_COMMAND, PersonalSendLedger,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
@@ -519,7 +519,7 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       chatMap = parsedMap as Record<string, string>;
     }
     personalLedger = new PersonalSendLedger(path.join(resolveOnlyloopsHome(), "personal-send", `${encodeURIComponent(profile)}.json`));
-    personalTransport = new NativeFeishuPersonalTransport({ credentials: creds, chatMap });
+    personalTransport = new NativeFeishuPersonalTransport({ credentials: creds, chatMap, openApiLookup: createMessengerOpenApiLookup(new LarkCliMessenger(bot ? { appId: bot.appId, runner: bot.runner } : { profile })) });
   }
   const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
     personalTransport, personalLedger, personalOwnerIds, personalBotIds: details.botIds,

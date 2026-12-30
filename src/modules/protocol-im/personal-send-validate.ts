@@ -44,6 +44,7 @@ export interface PersonalSendRequest {
   text: string;
   mentions?: PersonalMentionRef[];
   replyTo?: string;
+  replyOpenMessageId?: string;
   rootId?: string;
   threadId?: string;
   replyInThread?: boolean;
@@ -127,6 +128,7 @@ export interface ValidatedDraft {
   text: string;
   redacted: boolean;
   replyTo?: string;
+  replyOpenMessageId?: string;
   rootId?: string;
   threadId?: string;
   replyInThread?: boolean;
@@ -280,8 +282,10 @@ async function resolveReplyStep(
       "self_trigger_anchored_thread",
     );
   }
+  const replyOpenMessageId = anchor.openMessageId ?? (replyToInput.startsWith("om_") ? replyToInput : undefined);
   return {
     replyTo: anchor.nativeMessageId ?? anchor.openMessageId ?? replyToInput,
+    ...(replyOpenMessageId ? { replyOpenMessageId } : {}),
     rootId: anchor.rootNativeMessageId ?? anchor.rootOpenMessageId,
     threadId: anchor.threadId,
     replyInThread: Boolean(anchor.replyInThread || replyInThreadInput),

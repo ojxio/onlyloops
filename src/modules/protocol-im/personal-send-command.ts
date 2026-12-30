@@ -28,7 +28,7 @@ export type RecallPersonalMessageFn = (
 export const FEISHU_SEND_HELP = [
   "Usage:",
   "  onlyloops feishu send --as bot --to <oc_chat|om_msg> --text <text> [--reply-to <om_...>] [--in-thread]",
-  "  onlyloops feishu send --as me  --to <oc_|nativeId|user:uid|name> --text <text> [--reply-to <nativeId>] [--in-thread] [--mention <nativeNumericUid|exactName>]",
+  "  onlyloops feishu send --as me  --to <oc_|nativeId|user:uid|name> --text <text> [--reply-to <om_|nativeId>] [--in-thread] [--mention <nativeNumericUid|exactName>]",
   "  onlyloops feishu send --as me  --json <<'EOF'",
   '  {"to":"...","text":"multiline...","replyTo":"<nativeId>","replyInThread":true,"mentions":[{"id":"<uid>","name":"Name"}]}',
   "  EOF",
@@ -36,6 +36,7 @@ export const FEISHU_SEND_HELP = [
   "  onlyloops feishu recall --as me  --message-id <nativeId>",
   "",
   "Rules: run as a single standalone bash command (no &&, ;, pipes, or subshells).",
+  "Reply targets (--reply-to) accept OpenAPI om_... IDs (strictly paired via bot read-only lookup, fail-closed) or native numeric IDs.",
   "Mentions (--mention / JSON mentions[].id) accept native numeric user IDs or exact unique person names (not ou_... open IDs).",
   "Personal sends (--as me) always require owner confirmation on an owner-only ephemeral card.",
   "After a pending draft is created, reply with exact text NO_REPLY (never echo draft text into a public reply card).",
