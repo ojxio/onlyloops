@@ -260,6 +260,12 @@ describe("native Feishu personal gateway codec & transport (zero Python, zero Av
     expect(parsePersonalSendCommand(`personal_send_draft --json '{"to":"9001","text":"hi","approved":true}'`).ok).toBe(false);
     expect(parsePersonalSendCommand(`personal_send_draft --json '{"to":"9001","text":"hi"}' && echo x`).ok).toBe(false);
     const mod = createPersonalSendModule(async () => ({ status: "pending", draftId: "pd-1", reused: false }));
+    expect(mod.promptFragment).toBeUndefined();
+    const helpHook = mod.beforeBash!({ command: "personal_send_draft --help", cwd: "/tmp", timeoutSeconds: 10 });
+    const helpOut = await helpHook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
+    expect(helpOut.exitCode).toBe(0);
+    expect(helpOut.output).toContain("replyInThread");
+    expect(helpOut.output).toContain("mentions");
     const hook = mod.beforeBash!({ command: `personal_send_draft <<'EOF'\n{"to":"9001","text":"line 1\\nline 2"}\nEOF`, cwd: "/tmp", timeoutSeconds: 10 });
     const out = await hook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
     expect(JSON.parse(out.output)).toMatchObject({ status: "pending", draftId: "pd-1" });

@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
-  createPersonalSendModule, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PersonalSendLedger,
+  createPersonalSendModule, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PERSONAL_SEND_DRAFT_COMMAND, PersonalSendLedger,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
@@ -501,7 +501,12 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       ];
       return assembleKernel({ ...resolveSessionDir(root, id), providers,
         ...(extraModules.length ? { extraModules } : {}),
-        ...(context?.readUnseenScopeMessages ? { runtimeState: { feishuHistoryCommand: FEISHU_HISTORY_COMMAND } } : {}),
+        ...(context?.readUnseenScopeMessages || context?.draftPersonalSend ? {
+          runtimeState: {
+            ...(context?.readUnseenScopeMessages ? { feishuHistoryCommand: FEISHU_HISTORY_COMMAND } : {}),
+            ...(context?.draftPersonalSend ? { personalSendCommand: PERSONAL_SEND_DRAFT_COMMAND } : {}),
+          },
+        } : {}),
         cwd, model: binding?.model ?? model,
         sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),
         ...resolveFeishuMemorySearchParams({

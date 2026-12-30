@@ -3,6 +3,25 @@ import type { PersonalDraftStartResult, PersonalMentionRef } from "./personal-se
 
 export const PERSONAL_SEND_DRAFT_COMMAND = "personal_send_draft";
 
+export const PERSONAL_SEND_HELP = [
+  "Usage:",
+  "  personal_send_draft --help",
+  "  personal_send_draft --json '{\"to\":\"<oc_|nativeId|user:uid|name>\",\"text\":\"...\"}'",
+  "  personal_send_draft <<'EOF'",
+  '  {"to":"...","text":"multiline...","replyTo":"<nativeMsgId>","replyInThread":true,"mentions":[{"id":"<nativeUid>","name":"Name"}]}',
+  "  EOF",
+  "",
+  "Fields:",
+  "  to (required): explicit target chat alias/oc_... (via chatMap), native numeric chat ID, user:<nativeUid>, or unique group name",
+  "  text (required): message body (redacted before previewing if secrets match)",
+  "  replyTo (optional): native numeric message ID to reply to",
+  "  replyInThread (optional): boolean (topic groups clear this automatically)",
+  "  mentions (optional): array of { id: native numeric user ID, name?: string }",
+  "",
+  "Owner confirmation is enforced by the host via an owner-only ephemeral card.",
+  "Do not supply approved, ownerActorId, accountId, sessionId, allowlist, or requireConfirmation.",
+].join("\n");
+
 export interface PersonalSendCommandPayload {
   to: string;
   text: string;
@@ -109,7 +128,23 @@ export function createPersonalSendModule(startDraft: StartPersonalDraftFn): Only
   return {
     name: "personal-send",
     beforeBash(req) {
-      if (req.command.trim().split(/\s+/)[0] !== PERSONAL_SEND_DRAFT_COMMAND) return;
+      const tokens = req.command.trim().split(/\s+/);
+      if (tokens[0] !== PERSONAL_SEND_DRAFT_COMMAND) return;
+      if (tokens.length === 2 && (tokens[1] === "--help" || tokens[1] === "-h")) {
+        return {
+          request: {
+            runBuiltin: async (runReq) => ({
+              output: PERSONAL_SEND_HELP.slice(0, runReq.maxOutputChars),
+              truncated: PERSONAL_SEND_HELP.length > runReq.maxOutputChars,
+              exitCode: 0,
+              aborted: false,
+              timedOut: false,
+              durationMs: 0,
+              backend: "feishu-personal",
+            }),
+          },
+        };
+      }
       const runBuiltin = async (runReq: BashRunRequest): Promise<BashRunResult> => {
         const start = Date.now();
         const parsed = parsePersonalSendCommand(req.command);
