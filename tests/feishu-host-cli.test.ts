@@ -140,20 +140,20 @@ describe("supervisor PID cleanup and stale/reused PID handling", () => {
     });
 
     const stale = inspectHostDeployment({
-      env: { ONLYLOOPS_HOST_HOME: hostHome },
+      hostHome,
       inspectProcess: () => ({ alive: false }),
     });
     expect(stale).toEqual({ kind: "none", reason: "stale_pid" });
 
     const reusedStart = inspectHostDeployment({
-      env: { ONLYLOOPS_HOST_HOME: hostHome },
+      hostHome,
       inspectProcess: () => ({ alive: true, startTime: "20002", cmdline: "sleep 60" }),
     });
     expect(reusedStart).toEqual({ kind: "none", reason: "reused_pid" });
 
     const spawnMock = vi.fn();
     expect(requestHostReload({
-      env: { ONLYLOOPS_HOST_HOME: hostHome },
+      hostHome,
       inspectProcess: () => ({ alive: true, startTime: "20002", cmdline: "sleep 60" }),
       spawn: spawnMock as never,
     })).toEqual({ status: "unmanaged", message: "Current deployment is not supervisor-managed." });
@@ -162,7 +162,7 @@ describe("supervisor PID cleanup and stale/reused PID handling", () => {
     // Legacy supervisor.pid without supervisor.json rejects an unrelated reused process cmdline.
     fs.unlinkSync(path.join(hostHome, "supervisor.json"));
     const reusedLegacy = inspectHostDeployment({
-      env: { ONLYLOOPS_HOST_HOME: hostHome },
+      hostHome,
       inspectProcess: () => ({ alive: true, cmdline: "/usr/bin/python3 -m http.server" }),
     });
     expect(reusedLegacy).toEqual({ kind: "none", reason: "reused_pid" });
@@ -184,7 +184,7 @@ describe("malformed release symlinks, meta.json, and deployment boundary validat
       repoDir: repo,
     });
     const deps = {
-      env: { ONLYLOOPS_HOST_HOME: hostHome },
+      hostHome,
       inspectProcess: () => ({ alive: true, startTime: "7777" }),
     };
     return { hostHome, repo, deps };
@@ -359,7 +359,7 @@ describe("readiness rollback and reload-cli failures before/after staging", () =
         expect(events.some((e) => e.type === "rollback" && e.failedVersion === "v2-unready" && e.restoredVersion === "v1")).toBe(true);
         expect(events.filter((e) => e.type === "ready" && e.version === "v1").length).toBeGreaterThanOrEqual(2);
       });
-      const inspection = inspectHostDeployment({ env: { ONLYLOOPS_HOST_HOME: hostHome } });
+      const inspection = inspectHostDeployment({ hostHome });
       expect(inspection).toMatchObject({
         kind: "active",
         deployment: { pid: process.pid, current: "v1" },
@@ -437,7 +437,7 @@ describe("readiness rollback and reload-cli failures before/after staging", () =
     });
 
     expect(() => requestHostReload({
-      env: { ONLYLOOPS_HOST_HOME: hostHome },
+      hostHome,
       inspectProcess: () => ({ alive: true, startTime: "8888" }),
       spawn: () => { throw new Error("EACCES"); },
     })).toThrow(/Failed to start reload-cli\.mjs: EACCES/);
@@ -453,7 +453,7 @@ describe("readiness rollback and reload-cli failures before/after staging", () =
   it("routes feishu reload --help to help and reports unmanaged reload via built CLI", () => {
     const cli = path.resolve("dist/cli.js");
     const isolatedHome = makeTempDir("onlyloops-cli-iso-");
-    const env = { ...process.env, ONLYLOOPS_HOME: isolatedHome, ONLYLOOPS_HOST_HOME: path.join(isolatedHome, "host") };
+    const env = { ...process.env, ONLYLOOPS_HOME: isolatedHome };
 
     const help = spawnSync(process.execPath, [cli, "feishu", "reload", "--help"], { encoding: "utf8", env });
     expect(help.status).toBe(0);

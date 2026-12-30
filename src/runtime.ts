@@ -64,7 +64,7 @@ export interface AssembleKernelParams {
   memorySearchSessionsRoot?: string;
   /** Enable or disable the conditional memory-search prompt fragment (disabled in unscoped IM/Feishu hosts). */
   memorySearch?: boolean;
-  /** Advertise compact built-in skills hint (default: false; opt-in via true or ONLYLOOPS_BUILTIN_SKILLS=1). */
+  /** Advertise compact built-in skills hint (default: false; opt-in via true or settings.builtinSkills). */
   builtinSkills?: boolean;
 }
 
@@ -125,7 +125,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const skillsMod = createSkillsModule({
     includeDefaults: false,
     includeBuiltins: true,
-    includeCatalogInPrompt: params.builtinSkills ?? process.env.ONLYLOOPS_BUILTIN_SKILLS === "1",
+    includeCatalogInPrompt: params.builtinSkills ?? loadOnlyloopsSettings({ cwd: params.cwd, onlyloopsHome: params.onlyloopsHome }).settings.builtinSkills ?? false,
     catalogFormat: "compact",
   });
   const userInstructionsMod = createUserInstructionsModule({

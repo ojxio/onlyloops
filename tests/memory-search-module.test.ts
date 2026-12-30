@@ -72,7 +72,7 @@ describe("createMemorySearchModule", () => {
 
     writeSession(root, "other");
     expect(createMemorySearchModule({ sessionsRoot: root, currentSessionDir: current, enabled: false, env: {} }).promptFragment?.(dummyCtx)).toBeUndefined();
-    expect(createMemorySearchModule({ sessionsRoot: root, currentSessionDir: current, env: { ONLYLOOPS_SEARCH_DISABLED: "1" } }).promptFragment?.(dummyCtx)).toBeUndefined();
+    expect(createMemorySearchModule({ sessionsRoot: root, currentSessionDir: current, enabled: false }).promptFragment?.(dummyCtx)).toBeUndefined();
   });
 
   it("uses concise commands for default store and includes --sessions-dir for custom stores", () => {

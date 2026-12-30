@@ -100,7 +100,7 @@ function hasOtherSavedSession(sessionsRoot: string, currentSessionDir?: string, 
 
 export function createMemorySearchModule(options: MemorySearchModuleOptions = {}): OnlyLoopsModule {
   const env = options.env ?? process.env;
-  const enabled = options.enabled !== false && env.ONLYLOOPS_SEARCH_DISABLED !== "1" && Boolean(options.sessionsRoot);
+  const enabled = options.enabled !== false && Boolean(options.sessionsRoot);
   const scopeKey = options.scopeKey?.trim() || readSessionRuntime(options.currentSessionDir, env)?.searchScope || undefined;
   const fragment =
     enabled && hasOtherSavedSession(options.sessionsRoot!, options.currentSessionDir, scopeKey)

@@ -31,6 +31,7 @@ export interface ProcessInspection {
 export interface HostDeploymentDeps {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
+  hostHome?: string;
   inspectProcess?: (pid: number) => ProcessInspection;
   spawn?: (command: string, args: readonly string[], options: { detached: boolean; stdio: "ignore" }) => Pick<ChildProcess, "unref" | "on" | "pid">;
 }
@@ -212,10 +213,9 @@ function readReleaseMeta(
 }
 
 function resolveHostHome(deps: HostDeploymentDeps): string {
-  const env = deps.env ?? process.env;
-  const explicit = env.ONLYLOOPS_HOST_HOME?.trim();
+  const explicit = deps.hostHome?.trim();
   if (explicit) return explicit;
-  return path.join(resolveOnlyloopsHome({ env, homeDir: deps.homeDir }), "host");
+  return path.join(resolveOnlyloopsHome({ env: deps.env ?? process.env, homeDir: deps.homeDir }), "host");
 }
 
 function readSupervisorRecord(realHostHome: string):
