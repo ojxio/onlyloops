@@ -921,4 +921,129 @@ describe("PR #50 om_... reply pairing and omt_... jump URL", () => {
     expect(messenger.deleteEphemeralCard).toHaveBeenCalledWith(draft.cardMessageId);
     expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(1);
   });
+
+  it("fails closed on main-timeline quoted om_... mismatch, falls back to rootId only in-thread, detects cross-chunk ambiguity, supports media snapshots, and pairs auto-prefixed mentions", async () => {
+    const { createMessengerOpenApiLookup } = await import("../src/modules/protocol-im/personal-gateway-transport.js");
+
+    // (a) Media message snapshot without peerMessage still resolves via top-level snap fields.
+    const lookup = createMessengerOpenApiLookup({
+      getInboundSnapshot: vi.fn(async () => ({
+        kind: "image" as const,
+        chatId: "oc_target",
+        messageId: "om_img",
+        senderId: "ou_author",
+        senderType: "user" as const,
+        createdAtMs: 1798638050_200,
+        mentions: [],
+        leadingMentions: [],
+        rawText: "",
+        bodyText: "",
+        text: "",
+        commandText: "",
+        imageKeys: ["img_v2_123"],
+        isCard: false,
+        isProgress: false,
+        peerMessage: undefined,
+      })),
+      listScopeMessages: vi.fn(async () => ({ items: [], next: undefined })),
+    });
+    expect(await lookup.getMessage("om_img")).toEqual({
+      messageId: "om_img",
+      chatId: "oc_target",
+      createTimeMs: 1798638050_200,
+      rootId: undefined,
+      threadId: undefined,
+      senderId: "ou_author",
+      senderType: "user",
+      text: undefined,
+    });
+
+    // (b) Main-timeline quoted message (has rootId, NO threadId) MUST fail closed when target ts misses.
+    // (c) Threaded message (has threadId AND rootId) MAY fall back to rootId and updates openMessageId to rootId.
+    const rootSec = 1798638000;
+    const missSec = 1798638050;
+    const openApiLookup = {
+      getMessage: vi.fn(async (id: string) => {
+        if (id === "om_main_quote") return { messageId: "om_main_quote", chatId: "oc_target", createTimeMs: missSec * 1000, rootId: "om_root", senderId: "ou_a" };
+        if (id === "om_thread_child") return { messageId: "om_thread_child", chatId: "oc_target", createTimeMs: missSec * 1000, rootId: "om_root", threadId: "omt_1", senderId: "ou_b" };
+        if (id === "om_root") return { messageId: "om_root", chatId: "oc_target", createTimeMs: rootSec * 1000, threadId: "omt_1", senderId: "ou_root" };
+        return undefined;
+      }),
+      listChatMessages: vi.fn(async (_chat: string, threadId?: string) =>
+        threadId === "omt_1"
+          ? [{ messageId: "om_sent_m", chatId: "oc_target", createTimeMs: 1798638100 * 1000, threadId: "omt_1", senderType: "user", text: "@Alice ping" }]
+          : [],
+      ),
+    };
+    const tRoot = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_target: "9001" },
+      openApiLookup,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) return makePacketResponse(64, encMapEntry(1, "9001", concatBytes(encStringField(1, "9001"), encVarintField(15, 2))));
+        if (pkt.cmd === 43) {
+          const m = concatBytes(encStringField(1, "77001"), encStringField(3, "7002"), encVarintField(4, rootSec), encStringField(10, "9001"), encVarintField(13, 1));
+          return makePacketResponse(43, encBytesField(1, concatBytes(encVarintField(1, 1), encBytesField(2, m))));
+        }
+        if (pkt.cmd === 5) {
+          const m = concatBytes(encStringField(1, "77002"), encStringField(3, "7001001"), encVarintField(4, 1798638100), encStringField(8, "77001"), encStringField(10, "9001"), encStringField(20, "77001"));
+          return makePacketResponse(5, encBytesField(1, m));
+        }
+        if (pkt.cmd === 8) {
+          const m = concatBytes(encStringField(1, "77002"), encStringField(3, "7001001"), encVarintField(4, 1798638100), encStringField(8, "77001"), encStringField(10, "9001"), encStringField(20, "77001"));
+          return makePacketResponse(8, encMapEntry(1, "77002", m));
+        }
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+    expect(await tRoot.resolveReply("om_main_quote", { id: "9001", openChatId: "oc_target" })).toBeNull();
+    const threadFallback = await tRoot.resolveReply("om_thread_child", { id: "9001", openChatId: "oc_target" });
+    expect(threadFallback).toMatchObject({ openMessageId: "om_root", nativeMessageId: "77001", threadId: "omt_1", authorId: "7002" });
+
+    // (d) Auto-prefixed mention ("ping" + mention Alice -> "@Alice ping") still pairs om_sent_m.
+    const sent = await tRoot.sendAsMe({
+      accountId: "7001001",
+      targetId: "9001",
+      openChatId: "oc_target",
+      text: "ping",
+      mentions: [{ id: "7100738", name: "Alice" }],
+      replyTo: "77001",
+      replyOpenMessageId: "om_root",
+      threadId: "omt_1",
+      replyInThread: true,
+      clientMessageKey: "cmk_mention_pair",
+    });
+    expect(sent).toMatchObject({ nativeMessageId: "77002", messageId: "om_sent_m", threadId: "omt_1" });
+
+    // (e) Cross-chunk boundary same-second ambiguity (pos 50 and pos 51 share ts) MUST fail closed.
+    const boundarySec = 1798639000;
+    const tBoundary = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_target: "9001" },
+      openApiLookup: {
+        getMessage: vi.fn(async () => ({ messageId: "om_b", chatId: "oc_target", createTimeMs: boundarySec * 1000 })),
+      },
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) return makePacketResponse(64, encMapEntry(1, "9001", concatBytes(encStringField(1, "9001"), encVarintField(15, 60))));
+        if (pkt.cmd === 43) {
+          const reqFields = decodeFields(pkt.payload);
+          const positions = reqFields.filter((f) => f.field === 2 && f.varint !== undefined).map((f) => Number(f.varint));
+          const entries: Uint8Array[] = [];
+          for (const pos of positions) {
+            const ct = pos === 50 || pos === 51 ? boundarySec : boundarySec + (pos - 50);
+            const id = pos === 50 ? "50000" : pos === 51 ? "51000" : String(pos);
+            const m = concatBytes(encStringField(1, id), encVarintField(4, ct), encStringField(10, "9001"), encVarintField(13, pos));
+            entries.push(encBytesField(1, concatBytes(encVarintField(1, pos), encBytesField(2, m))));
+          }
+          return makePacketResponse(43, concatBytes(...entries));
+        }
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+    expect(await tBoundary.resolveReply("om_b", { id: "9001", openChatId: "oc_target" })).toBeNull();
+  });
 });

@@ -193,6 +193,7 @@ export interface PersonalOpenApiMessageRef {
   createTimeMs: number;
   rootId?: string;
   threadId?: string;
+  senderId?: string;
   senderType?: string;
   text?: string;
 }
@@ -210,16 +211,16 @@ export function createMessengerOpenApiLookup(
     async getMessage(openMessageId) {
       if (!messenger.getInboundSnapshot) return undefined;
       const snap = await messenger.getInboundSnapshot(openMessageId);
-      const msg = snap?.peerMessage;
-      if (!msg?.messageId || !msg.chatId || !msg.createdAtMs) return undefined;
+      if (!snap?.messageId || !snap.chatId || !snap.createdAtMs) return undefined;
       return {
-        messageId: msg.messageId,
-        chatId: msg.chatId,
-        createTimeMs: msg.createdAtMs,
-        rootId: msg.rootId,
-        threadId: msg.threadId,
-        senderType: msg.senderType,
-        text: msg.text,
+        messageId: snap.messageId,
+        chatId: snap.chatId,
+        createTimeMs: snap.createdAtMs,
+        rootId: snap.rootId,
+        threadId: snap.threadId,
+        senderId: snap.senderId,
+        senderType: snap.senderType,
+        text: snap.text || snap.rawText || undefined,
       };
     },
     async listChatMessages(openChatId, threadId) {
@@ -231,6 +232,7 @@ export function createMessengerOpenApiLookup(
         createTimeMs: msg.createdAtMs,
         rootId: msg.rootId,
         threadId: msg.threadId,
+        senderId: msg.senderId,
         senderType: msg.senderType,
         text: msg.text,
       }));
@@ -537,12 +539,23 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
       const positions: number[] = [];
       for (let p = low; p <= high; p++) positions.push(p);
       const resp = await this.call(43, encodePullMessagesByPositionsRequest(nativeChatId, positions), "pre_send");
+      let minChunkTime = Number.POSITIVE_INFINITY;
+      let maxChunkTime = 0;
       for (const msg of decodePullMessagesResponse(resp).values()) {
         if (msg.chatId && msg.chatId !== nativeChatId) continue;
+        if (msg.createTime > 0) {
+          if (msg.createTime < minChunkTime) minChunkTime = msg.createTime;
+          if (msg.createTime > maxChunkTime) maxChunkTime = msg.createTime;
+        }
         if (msg.createTime === targetCreateTimeSec) matches.push(msg);
       }
       if (matches.length > 1) return null;
-      if (matches.length === 1) return matches[0]!;
+      if (matches.length === 1 && (minChunkTime < targetCreateTimeSec || low === 1)) {
+        return matches[0]!;
+      }
+      if (matches.length === 0 && maxChunkTime > 0 && maxChunkTime < targetCreateTimeSec) {
+        break;
+      }
     }
     return null;
   }
@@ -571,21 +584,29 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
       if (!openMsg || !openMsg.createTimeMs) return null;
       const expectedOpenChat = target.openChatId ?? this.reverseChatMap.get(target.id);
       if (!expectedOpenChat || openMsg.chatId !== expectedOpenChat) return null;
+      let resolvedOpenId = trimmed;
+      let matchedOpenSenderId = openMsg.senderId;
       let matched = await this.findNativeByTimestamp(target.id, Math.floor(openMsg.createTimeMs / 1000));
-      if (!matched && openMsg.rootId && openMsg.rootId !== trimmed) {
+      // Only fall back to rootId for messages already inside a thread; main-timeline quotes must fail closed.
+      if (!matched && openMsg.threadId && openMsg.rootId && openMsg.rootId !== trimmed) {
         const rootMsg = await this.options.openApiLookup.getMessage(openMsg.rootId);
         if (rootMsg && rootMsg.chatId === expectedOpenChat && rootMsg.createTimeMs) {
-          matched = await this.findNativeByTimestamp(target.id, Math.floor(rootMsg.createTimeMs / 1000));
+          const rootMatched = await this.findNativeByTimestamp(target.id, Math.floor(rootMsg.createTimeMs / 1000));
+          if (rootMatched) {
+            matched = rootMatched;
+            resolvedOpenId = openMsg.rootId;
+            matchedOpenSenderId = rootMsg.senderId;
+          }
         }
       }
       if (!matched) return null;
       return {
-        openMessageId: trimmed,
+        openMessageId: resolvedOpenId,
         nativeMessageId: matched.id,
         rootNativeMessageId: matched.rootId || matched.id,
         threadId: openMsg.threadId || distinctThreadId(matched),
         targetChatId: matched.chatId || target.id,
-        authorId: matched.fromId || undefined,
+        authorId: matched.fromId || matchedOpenSenderId || undefined,
         authorVerified: Boolean(matched.fromId),
         replyInThread: Boolean(openMsg.threadId || distinctThreadId(matched)),
         mentionsBot: matched.fromId === creds.user_id ? false : undefined,
@@ -658,11 +679,13 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
     }
 
     const cid = request.clientMessageKey.replace(/[^A-Za-z0-9]/g, "").slice(0, 10) || randomUUID().slice(0, 10);
+    const segments = buildSegments(request.text, request.mentions);
+    const renderedText = segments.map((seg) => (seg.kind === "emoji" ? "" : seg.text)).join("").trim();
     const wire = encodePutMessageRequest({
       chatId,
       cid,
       text: request.text,
-      segments: buildSegments(request.text, request.mentions),
+      segments,
       replyTo: request.replyTo,
       rootId,
       replyInThread,
@@ -701,11 +724,15 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
         if (resolvedOpenChat && this.options.openApiLookup.listChatMessages) {
           const recent = await this.options.openApiLookup.listChatMessages(resolvedOpenChat, openThreadId);
           const candidates = recent.filter(
-            (m) =>
-              m.senderType === "user" &&
-              m.chatId === resolvedOpenChat &&
-              Math.abs(Math.floor(m.createTimeMs / 1000) - verified.createTime) <= 2 &&
-              (!m.text || m.text.trim() === request.text.trim()),
+            (m) => {
+              const msgText = m.text?.trim();
+              return (
+                m.senderType === "user" &&
+                m.chatId === resolvedOpenChat &&
+                Math.abs(Math.floor(m.createTimeMs / 1000) - verified.createTime) <= 2 &&
+                (!msgText || msgText === request.text.trim() || msgText === renderedText)
+              );
+            },
           );
           if (candidates.length === 1) {
             openMessageId = candidates[0]!.messageId;
