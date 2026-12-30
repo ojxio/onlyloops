@@ -1,4 +1,5 @@
 import type { BashRunRequest, BashRunResult, OnlyLoopsModule } from "../../core/types.js";
+import type { SessionRuntimeState } from "../../session-runtime.js";
 import { parseStandaloneWsInvocation, runWsCommand, type WsApprovalRequest } from "./cli.js";
 import { canonicalWorkspaceUri, resolveWorkspacePaths } from "./registry.js";
 import type { FeishuDriveWorkspaceBinding, WorkspaceProvider } from "./types.js";
@@ -18,14 +19,16 @@ export interface WorkspaceModuleOptions {
 export function buildFeishuWorkspaceKernelOptions(
   binding: FeishuDriveWorkspaceBinding,
   options: { onlyloopsHome?: string; homeDir?: string; env?: NodeJS.ProcessEnv } = {},
-): { cwd: string; loadProjectInstructions: false; extraEnv: Record<string, string> } {
+): { cwd: string; loadProjectInstructions: false; runtimeState: Pick<SessionRuntimeState, "workspace"> } {
   const paths = resolveWorkspacePaths(binding, options);
   return {
     cwd: paths.stagingDir,
     loadProjectInstructions: false,
-    extraEnv: {
-      ONLYLOOPS_WORKSPACE_URI: canonicalWorkspaceUri(binding),
-      ONLYLOOPS_WORKSPACE_COMMAND: "onlyloops ws",
+    runtimeState: {
+      workspace: {
+        uri: canonicalWorkspaceUri(binding),
+        command: "onlyloops ws",
+      },
     },
   };
 }

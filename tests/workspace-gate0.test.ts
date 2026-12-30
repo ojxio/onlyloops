@@ -585,14 +585,16 @@ describe("workspace Gate 0: host proxy, strict CLI, and fake Feishu Drive contra
 });
 
 describe("workspace Gate 0: PR #22 review hardening", () => {
-  it("forces loadProjectInstructions=false and exposes discovery env for feishu-drive bindings", () => {
+  it("forces loadProjectInstructions=false and exposes runtime metadata for feishu-drive bindings", () => {
     const home = makeTmpDir();
     const binding = validateWorkspaceBinding({ kind: "feishu-drive", folderToken: "fld_sec_1", profile: "default", identity: "bot" });
     if (binding.kind !== "feishu-drive") throw new Error("unexpected");
     const opts = buildFeishuWorkspaceKernelOptions(binding, { onlyloopsHome: home });
     expect(opts.loadProjectInstructions).toBe(false);
-    expect(opts.extraEnv.ONLYLOOPS_WORKSPACE_URI).toBe("feishu-drive://folder/fld_sec_1");
-    expect(opts.extraEnv.ONLYLOOPS_WORKSPACE_COMMAND).toBe("onlyloops ws");
+    expect(opts.runtimeState.workspace).toEqual({
+      uri: "feishu-drive://folder/fld_sec_1",
+      command: "onlyloops ws",
+    });
     expect(opts.cwd).toBe(resolveWorkspacePaths(binding, { onlyloopsHome: home }).stagingDir);
   });
 

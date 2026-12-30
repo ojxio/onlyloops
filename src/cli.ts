@@ -300,6 +300,7 @@ async function main(): Promise<void> {
             sandboxMode,
             allowNetwork, appendSystemPrompt: sessionPrompt ?? appendSystemPrompt,
             extraModules: extRuntime ? [extRuntime.module] : undefined,
+            runtimeState: mcpRuntime?.runtime,
             extraEnv: mcpRuntime?.extraEnv,
             extraSecrets: mcpRuntime?.extraSecrets,
           });
@@ -345,7 +346,7 @@ async function main(): Promise<void> {
       defaultSandboxMode: sandboxMode,
       mcpBridge: daemonMcp,
       factory: {
-        createSession: ({ sessionId, cwd: sessionCwd, sessionDir, model: m, providerId: p, sandboxMode: s, sessionToken, sessionEnv }) => {
+        createSession: ({ sessionId, cwd: sessionCwd, sessionDir, model: m, providerId: p, sandboxMode: s, sessionToken, sessionEnv, runtimeState }) => {
           const extRuntime = createSessionExtensionsRuntime({
             cwd: sessionCwd,
             enabled: extensionsEnabled,
@@ -370,6 +371,7 @@ async function main(): Promise<void> {
             maxTurns,
             sandboxMode: s ?? sandboxMode,
             extraModules: extRuntime ? [extRuntime.module] : undefined,
+            runtimeState,
             extraEnv: sessionEnv,
             extraSecrets: [...(sessionToken ? [sessionToken] : []), ...daemonMcpSecrets],
             allowNetwork, appendSystemPrompt,
@@ -494,11 +496,12 @@ async function main(): Promise<void> {
     loadProjectInstructions: loadProjectInstructionsFlag,
     memorySearchSessionsRoot: sessionsRoot, memorySearch: parsed.flags["im-json"] || parsed.flags["feishu-json"] ? false : settings.memorySearch,
     extraModules,
+    runtimeState: mcpRuntime?.runtime,
     extraEnv: mcpRuntime?.extraEnv,
     extraSecrets: mcpRuntime?.extraSecrets,
   });
 
-  const closeSession = createSessionCloser({ kernel, extensionRegistry, mcpRuntime });
+  const closeSession = createSessionCloser({ kernel, sessionDir, extensionRegistry, mcpRuntime });
 
   if (promptInput !== undefined) {
     const clearSignals = installSessionSignalHandlers(closeSession);

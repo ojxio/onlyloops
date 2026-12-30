@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readSessionRuntime } from "../../session-runtime.js";
 import type { SessionTreeEntry } from "../tree-session/index.js";
 import {
   aggregateRankedGroups,
@@ -139,8 +140,8 @@ function makeDirectoryKeyFn(): (value: string) => string {
 }
 
 export function resolveCurrentSessionId(sessionsRoot: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const explicitId = env.ONLYLOOPS_SESSION_ID?.trim();
-  if (explicitId) return explicitId;
+  const runtimeId = readSessionRuntime(undefined, env)?.sessionId;
+  if (runtimeId) return runtimeId;
   const sessionDir = env.ONLYLOOPS_SESSION?.trim();
   if (!sessionDir) return undefined;
   const directoryKey = makeDirectoryKeyFn();
@@ -150,11 +151,11 @@ export function resolveCurrentSessionId(sessionsRoot: string, env: NodeJS.Proces
 }
 
 function resolveEffectiveScope(requestedScope: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
-  const envScope = env.ONLYLOOPS_SEARCH_SCOPE?.trim();
+  const lockedScope = readSessionRuntime(undefined, env)?.searchScope;
   const reqScope = requestedScope?.trim();
-  if (envScope) {
-    if (reqScope && reqScope !== envScope) throw new Error(`Scope "${reqScope}" is disallowed while ONLYLOOPS_SEARCH_SCOPE is locked.`);
-    return envScope;
+  if (lockedScope) {
+    if (reqScope && reqScope !== lockedScope) throw new Error(`Scope "${reqScope}" is disallowed while search scope is locked.`);
+    return lockedScope;
   }
   return reqScope || undefined;
 }

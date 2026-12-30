@@ -134,12 +134,14 @@ describe("createMemorySearchModule", () => {
       env: { ONLYLOOPS_HOME: home },
     }).promptFragment?.(dummyCtx)).toBeUndefined();
 
-    // Also respects ONLYLOOPS_SEARCH_SCOPE from env when option is omitted.
+    // Also respects searchScope from currentSessionDir/runtime.json even without env.ONLYLOOPS_SESSION.
+    fs.writeFileSync(path.join(current, "runtime.json"), JSON.stringify({ searchScope: "feishu:dev:oc_A" }));
     expect(createMemorySearchModule({
       sessionsRoot: root,
       currentSessionDir: current,
-      env: { ONLYLOOPS_HOME: home, ONLYLOOPS_SEARCH_SCOPE: "feishu:dev:oc_A" },
+      env: { ONLYLOOPS_HOME: home },
     }).promptFragment?.(dummyCtx)).toBeUndefined();
+    fs.rmSync(path.join(current, "runtime.json"), { force: true });
 
     // Sync search.db while only chatB + legacy exist; chatA stays silent.
     syncSessionIndex(root);
@@ -223,7 +225,7 @@ describe("sessionScopeKey wiring", () => {
     expect(legacyMod.tree.getScopeKey()).toBeUndefined();
   });
 
-  it("locks ONLYLOOPS_SEARCH_SCOPE in assembled kernels, rejects conflicts, and emits --sessions-dir when subprocess ONLYLOOPS_HOME differs", async () => {
+  it("locks searchScope in runtime.json for assembled kernels, rejects conflicts, and emits --sessions-dir when subprocess ONLYLOOPS_HOME differs", async () => {
     const home = makeTempDir("ol-home-");
     const root = path.join(home, "sessions");
     const sessionDir = path.join(root, "cur");
@@ -237,7 +239,7 @@ describe("sessionScopeKey wiring", () => {
       sandboxMode: "off",
       providers: [mockProvider],
       sessionScopeKey: "feishu:dev:oc_A",
-      extraEnv: { ONLYLOOPS_SEARCH_SCOPE: "feishu:dev:oc_B" },
+      runtimeState: { searchScope: "feishu:dev:oc_B" },
     })).toThrow(/Conflicting sessionScopeKey/);
 
     let seenScope: string | undefined;
@@ -259,7 +261,7 @@ describe("sessionScopeKey wiring", () => {
           if (calls === 1) {
             return {
               text: "",
-              toolCalls: [{ id: "c1", name: "bash", arguments: { command: 'printf "%s" "$ONLYLOOPS_SEARCH_SCOPE"', description: "check scope env" } }],
+              toolCalls: [{ id: "c1", name: "bash", arguments: { command: 'node -e "console.log(JSON.parse(require(\'fs\').readFileSync(process.env.ONLYLOOPS_SESSION+\'/runtime.json\',\'utf8\')).searchScope)"', description: "check runtime searchScope" } }],
               usage: { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
               stopReason: "tool_calls",
             };

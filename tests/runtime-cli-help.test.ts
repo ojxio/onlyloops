@@ -53,8 +53,9 @@ describe("runtime assembly and static systemPrompt invariant", () => {
     expect(mcpRuntime).toBeDefined();
     cleanups.push(() => mcpRuntime!.close());
 
-    expect(mcpRuntime!.extraEnv.ONLYLOOPS_MCP_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(mcpRuntime!.extraEnv.ONLYLOOPS_MCP_TOKEN).toBeTruthy();
+    expect(mcpRuntime!.extraEnv).toEqual({});
+    expect(mcpRuntime!.runtime.mcp?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(mcpRuntime!.runtime.mcp?.token).toBeTruthy();
     expect(mcpRuntime!.extraSecrets).toContain("super_secret_token_123456");
 
     let capturedSystemPrompt = "";
@@ -114,17 +115,17 @@ describe("subcommand --help discoverability", () => {
 
     const mcpHelp = await capture(() => mcpCommand([], { help: true }));
     expect(mcpHelp).toContain("Usage: onlyloops mcp");
-    expect(mcpHelp).toContain("ONLYLOOPS_MCP_URL");
+    expect(mcpHelp).toContain("$ONLYLOOPS_SESSION/runtime.json");
     expect(mcpHelp).toContain("--output-dir");
 
     const sessionHelp = await capture(() => sessionCommand([], { help: true }));
     expect(sessionHelp).toContain("Usage: onlyloops session");
-    expect(sessionHelp).toContain("ONLYLOOPS_DAEMON_URL");
+    expect(sessionHelp).toContain("$ONLYLOOPS_SESSION/runtime.json");
     expect(sessionHelp).toContain("spawn");
 
     const peerHelp = await capture(() => peerCommand([], { help: true }));
     expect(peerHelp).toContain("Usage: onlyloops peer");
-    expect(peerHelp).toContain("ONLYLOOPS_DAEMON_URL");
+    expect(peerHelp).toContain("$ONLYLOOPS_SESSION/runtime.json");
     expect(peerHelp).toContain("--exchange");
   });
 

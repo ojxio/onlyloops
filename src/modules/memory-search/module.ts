@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { OnlyLoopsModule } from "../../core/types.js";
+import { readSessionRuntime } from "../../session-runtime.js";
 import { resolveOnlyloopsHome } from "../user-instructions/index.js";
 import { loadSqliteModule, openSqliteDb } from "./fts-core.js";
 import { inspectSessionDiskState, readSessionScopeKey, resolveSearchDbPath } from "./indexer.js";
@@ -100,7 +101,7 @@ function hasOtherSavedSession(sessionsRoot: string, currentSessionDir?: string, 
 export function createMemorySearchModule(options: MemorySearchModuleOptions = {}): OnlyLoopsModule {
   const env = options.env ?? process.env;
   const enabled = options.enabled !== false && env.ONLYLOOPS_SEARCH_DISABLED !== "1" && Boolean(options.sessionsRoot);
-  const scopeKey = options.scopeKey?.trim() || env.ONLYLOOPS_SEARCH_SCOPE?.trim() || undefined;
+  const scopeKey = options.scopeKey?.trim() || readSessionRuntime(options.currentSessionDir, env)?.searchScope || undefined;
   const fragment =
     enabled && hasOtherSavedSession(options.sessionsRoot!, options.currentSessionDir, scopeKey)
       ? buildMemorySearchPromptFragment(options.sessionsRoot!, options.defaultSessionsRoot, env)

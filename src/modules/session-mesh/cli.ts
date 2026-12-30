@@ -1,3 +1,5 @@
+import { readSessionRuntime } from "../../session-runtime.js";
+
 function printSessionHelp(): void {
   console.log(`Usage: onlyloops session <action> [args] [options]
 
@@ -15,13 +17,12 @@ Options:
   --name <name>                               Human-friendly name for spawned child session
   --cwd <dir>                                 Working directory for spawned child session
   --no-report-back                            Do not report child completion back to parent
-  --from <sessionId>                          Caller session ID (default: ONLYLOOPS_SESSION_ID)
+  --from <sessionId>                          Caller session ID (default: session runtime.json)
   --url <url> --token <token>                 Daemon RPC endpoint and Bearer token
   --json                                      Compact JSON output
 
-Environment:
-  ONLYLOOPS_DAEMON_URL / ONLYLOOPS_DAEMON_TOKEN Auto-injected inside daemon sessions
-  ONLYLOOPS_SESSION_ID                         Current session identity`);
+Runtime file:
+  $ONLYLOOPS_SESSION/runtime.json             Auto-written inside daemon sessions`);
 }
 
 export async function sessionCommand(args: string[], flags: Record<string, string | boolean>) {
@@ -48,7 +49,8 @@ export async function sessionCommand(args: string[], flags: Record<string, strin
     if (!Number.isFinite(Number(value))) throw new Error(`Invalid --${key}`);
     return Number(value);
   };
-  const from = option("from") ?? process.env.ONLYLOOPS_SESSION_ID;
+  const runtime = readSessionRuntime();
+  const from = option("from") ?? runtime?.sessionId;
   let params: object;
   switch (action) {
     case "list": params = {}; break;
@@ -57,9 +59,9 @@ export async function sessionCommand(args: string[], flags: Record<string, strin
     case "spawn": params = { parentSessionId: from, prompt: option("prompt") ?? args.slice(1).join(" "), name: option("name"), cwd: option("cwd"), reportBack: !booleanFlag("no-report-back") }; break;
     default: throw new Error("Expected session list, peek, ask or spawn");
   }
-  const url = option("url") ?? process.env.ONLYLOOPS_DAEMON_URL;
-  const token = option("token") ?? process.env.ONLYLOOPS_DAEMON_TOKEN;
-  if (!url || !token) throw new Error("Set ONLYLOOPS_DAEMON_URL and ONLYLOOPS_DAEMON_TOKEN or pass --url and --token");
+  const url = option("url") ?? runtime?.daemon?.url;
+  const token = option("token") ?? runtime?.daemon?.token;
+  if (!url || !token) throw new Error("Run inside a daemon session ($ONLYLOOPS_SESSION/runtime.json) or pass --url and --token");
   const response = await fetch(new URL("/rpc", url), {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: `sessions.${action}`, params }),

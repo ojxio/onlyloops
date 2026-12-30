@@ -26,6 +26,7 @@ import {
 } from "./modules/extensions/index.js";
 import { createUserInstructionsModule, loadOnlyloopsSettings, resolveOnlyloopsHome } from "./modules/user-instructions/index.js";
 import { HttpModelTransport } from "./providers/http-transport.js";
+import { removeSessionRuntime, writeSessionRuntime, type SessionRuntimeState } from "./session-runtime.js";
 
 export interface AssembleKernelParams {
   sessionId: string;
@@ -55,8 +56,10 @@ export interface AssembleKernelParams {
   loadProjectInstructions?: boolean;
   /** Optional host-supplied instructions appended to the static per-session system prompt. */
   appendSystemPrompt?: string;
-  /** Optional session isolation scope persisted to session_meta and locked via ONLYLOOPS_SEARCH_SCOPE. */
+  /** Optional session isolation scope persisted to session_meta and runtime.json. */
   sessionScopeKey?: string;
+  /** Optional session-scoped runtime state persisted to `$ONLYLOOPS_SESSION/runtime.json` (0600). */
+  runtimeState?: Partial<SessionRuntimeState>;
   /** Session store root scanned (read-only) to decide whether to inject the memory-search hint. */
   memorySearchSessionsRoot?: string;
   /** Enable or disable the conditional memory-search prompt fragment (disabled in unscoped IM/Feishu hosts). */
@@ -80,13 +83,17 @@ export interface AssembledKernel {
  */
 export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const sessionScopeKey = params.sessionScopeKey?.trim() || undefined;
-  const envScope = params.extraEnv?.ONLYLOOPS_SEARCH_SCOPE?.trim();
-  if (sessionScopeKey && envScope && envScope !== sessionScopeKey) {
-    throw new Error(`Conflicting sessionScopeKey ("${sessionScopeKey}") and ONLYLOOPS_SEARCH_SCOPE ("${envScope}").`);
+  const runtimeScope = params.runtimeState?.searchScope?.trim() || undefined;
+  if (sessionScopeKey && runtimeScope && runtimeScope !== sessionScopeKey) {
+    throw new Error(`Conflicting sessionScopeKey ("${sessionScopeKey}") and runtimeState.searchScope ("${runtimeScope}").`);
   }
-  const effectiveExtraEnv = sessionScopeKey
-    ? { ...params.extraEnv, ONLYLOOPS_SEARCH_SCOPE: sessionScopeKey }
-    : params.extraEnv;
+  const effectiveScope = sessionScopeKey ?? runtimeScope;
+  writeSessionRuntime(params.sessionDir, {
+    ...params.runtimeState,
+    sessionId: params.sessionId,
+    ...(effectiveScope ? { searchScope: effectiveScope } : {}),
+  });
+  const effectiveExtraEnv = params.extraEnv;
   // Match the subprocess env so --sessions-dir is only omitted when `onlyloops search` resolves the same default store.
   const searchEnv = effectiveExtraEnv ? { ...process.env, ...effectiveExtraEnv } : process.env;
   const providers = params.providers ?? discoverLocalProviders({ onlyloopsHome: params.onlyloopsHome });
@@ -111,7 +118,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const memorySearchMod = createMemorySearchModule({
     sessionsRoot: params.memorySearchSessionsRoot,
     currentSessionDir: params.sessionDir,
-    scopeKey: sessionScopeKey,
+    scopeKey: effectiveScope,
     enabled: params.memorySearch,
     env: searchEnv,
   });
@@ -163,6 +170,10 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
       meterMod,
       userInstructionsMod,
       ...(hostSystemPromptMod ? [hostSystemPromptMod] : []),
+      {
+        name: "session-runtime-cleanup",
+        onSessionClose() { removeSessionRuntime(params.sessionDir); },
+      },
       memorySearchMod,
       skillsMod,
       ...(params.extraModules ?? []),
@@ -193,6 +204,7 @@ export interface StartMcpSessionRuntimeOptions {
 export interface McpSessionRuntime {
   manager: McpBridgeManager;
   loopback: McpLoopbackHandle;
+  runtime: Pick<SessionRuntimeState, "mcp">;
   extraEnv: Record<string, string>;
   extraSecrets: string[];
   close: () => Promise<void>;
@@ -218,10 +230,13 @@ export async function startMcpSessionRuntime(
   return {
     manager,
     loopback,
-    extraEnv: {
-      ONLYLOOPS_MCP_URL: loopback.url,
-      ONLYLOOPS_MCP_TOKEN: loopback.token,
+    runtime: {
+      mcp: {
+        url: loopback.url,
+        token: loopback.token,
+      },
     },
+    extraEnv: {},
     extraSecrets: [loopback.token, ...collectMcpSecrets(servers)],
     close: async () => {
       await loopback.close();
@@ -315,17 +330,19 @@ export function createSessionExtensionsRuntime(
 
 export interface SessionCloserResources {
   kernel: Pick<OnlyLoopsKernel, "close">;
+  sessionDir?: string;
   extensionRegistry?: { dispose: () => Promise<void> };
   mcpRuntime?: { close: () => Promise<void> };
 }
 
-/** Idempotent session teardown: closes the kernel before disposing extension/MCP runtimes. */
+/** Idempotent session teardown: closes the kernel before disposing extension/MCP runtimes and runtime.json. */
 export function createSessionCloser(resources: SessionCloserResources): () => Promise<void> {
   let closing: Promise<void> | undefined;
   return () => (closing ??= (async () => {
     try {
       await resources.kernel.close();
     } finally {
+      removeSessionRuntime(resources.sessionDir);
       await Promise.allSettled([
         resources.extensionRegistry?.dispose(),
         resources.mcpRuntime?.close(),

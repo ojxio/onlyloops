@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadMcpServers } from "./config.js";
+import { resolveRuntimeMcpRpc } from "../../session-runtime.js";
 import { handleMcpRpc, McpBridgeManager } from "./manager.js";
 import type { McpCallToolResult, McpReadResourceResult, McpResourceInfo, McpServerSummary, McpToolInfo } from "./types.js";
 
@@ -225,9 +226,8 @@ Options:
   --mcp-oauth-tokens <path>                   Explicit OAuth token store (or ONLYLOOPS_MCP_OAUTH_TOKENS)
   --url <url> --token <token>                 Override loopback/daemon RPC endpoint
 
-Environment:
-  ONLYLOOPS_MCP_URL / ONLYLOOPS_MCP_TOKEN       Session loopback RPC bridge (auto-used when set)
-  ONLYLOOPS_DAEMON_URL / ONLYLOOPS_DAEMON_TOKEN Daemon RPC bridge fallback
+Runtime & Environment:
+  $ONLYLOOPS_SESSION/runtime.json             Session loopback/daemon RPC endpoint (auto-used when present)
   ONLYLOOPS_SESSION                            Default media spill parent (<dir>/mcp-media)`);
 }
 
@@ -293,8 +293,9 @@ export async function mcpCommand(args: string[], flags: Record<string, string | 
   const explicitConfig = option(flags, "mcp-config");
   const explicitOAuth = option(flags, "mcp-oauth-tokens");
   const outputDir = option(flags, "output-dir");
-  const rpcUrl = option(flags, "url") ?? process.env.ONLYLOOPS_MCP_URL ?? process.env.ONLYLOOPS_DAEMON_URL;
-  const rpcToken = option(flags, "token") ?? process.env.ONLYLOOPS_MCP_TOKEN ?? process.env.ONLYLOOPS_DAEMON_TOKEN;
+  const runtimeRpc = resolveRuntimeMcpRpc();
+  const rpcUrl = option(flags, "url") ?? runtimeRpc?.url;
+  const rpcToken = option(flags, "token") ?? runtimeRpc?.token;
 
   let result: unknown;
   if (!explicitConfig && !explicitOAuth && rpcUrl && rpcToken) {

@@ -136,7 +136,6 @@ describe("Feishu memory-search scope isolation", () => {
     expect(groupA2.systemPrompt).toContain(`onlyloops search --sessions-dir '${root.replaceAll("'", "'\\''")}' <query>`);
 
     const groupAEnv = {
-      ONLYLOOPS_SEARCH_SCOPE: groupAParams.sessionScopeKey!,
       ONLYLOOPS_SESSION: groupA2.dir,
     };
 

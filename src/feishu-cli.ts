@@ -478,7 +478,7 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       return assembleKernel({ ...resolveSessionDir(root, id), providers,
         ...(context?.readUnseenScopeMessages ? {
           extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })],
-          extraEnv: { ONLYLOOPS_FEISHU_HISTORY_COMMAND: FEISHU_HISTORY_COMMAND },
+          runtimeState: { feishuHistoryCommand: FEISHU_HISTORY_COMMAND },
         } : {}),
         cwd, model: binding?.model ?? model,
         sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),

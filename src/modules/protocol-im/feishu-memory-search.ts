@@ -22,7 +22,7 @@ export function formatFeishuSearchScopeKey(profile: string, chatId: string): str
 
 /**
  * Build the `assembleKernel` memory-search parameters for a Feishu chat session.
- * Shared by `onlyloops feishu` and custom `ONLYLOOPS_WORKER_SCRIPT` deployments so
+ * Shared by `onlyloops feishu` and custom IM worker deployments so
  * per-chat scope locking and prompt gating stay consistent across upgrades.
  */
 export function resolveFeishuMemorySearchParams(
