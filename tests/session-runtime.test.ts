@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { assembleKernel } from "../src/runtime.js";
 import {
   readSessionRuntime,
   removeSessionRuntime,
@@ -52,6 +53,35 @@ describe("session runtime file", () => {
     fs.writeFileSync(sessionRuntimePath(dir), "{not json", "utf8");
     expect(readSessionRuntime(dir)).toBeUndefined();
     fs.writeFileSync(sessionRuntimePath(dir), "[]", "utf8");
+    expect(readSessionRuntime(dir)).toBeUndefined();
+  });
+
+  it("overwrites stale runtime.json on assembleKernel, preserves sessionScopeKey over undefined, and removes on kernel.close()", async () => {
+    const dir = makeDir();
+    writeSessionRuntime(dir, {
+      sessionId: "old",
+      mcp: { url: "http://127.0.0.1:9", token: "stale-token" },
+      workspace: { uri: "feishu-drive://folder/stale", command: "onlyloops ws" },
+      searchScope: "stale:scope",
+    });
+
+    const { kernel } = assembleKernel({
+      sessionId: "cur",
+      sessionDir: dir,
+      cwd: dir,
+      sandboxMode: "off",
+      providers: [],
+      sessionScopeKey: "feishu:dev:oc_keep",
+      runtimeState: { searchScope: undefined, sessionId: undefined, feishuHistoryCommand: "onlyloops feishu history" },
+    });
+
+    expect(readSessionRuntime(dir)).toEqual({
+      sessionId: "cur",
+      searchScope: "feishu:dev:oc_keep",
+      feishuHistoryCommand: "onlyloops feishu history",
+    });
+
+    await kernel.close();
     expect(readSessionRuntime(dir)).toBeUndefined();
   });
 });

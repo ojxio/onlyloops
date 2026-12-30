@@ -80,10 +80,15 @@ export function readSessionRuntime(sessionDir?: string, env: NodeJS.ProcessEnv =
 
 export function writeSessionRuntime(sessionDir: string, state: SessionRuntimeState): void {
   fs.mkdirSync(sessionDir, { recursive: true });
+  const clean: SessionRuntimeState = {};
+  for (const key of Object.keys(state) as Array<keyof SessionRuntimeState>) {
+    const value = state[key];
+    if (value !== undefined) (clean as Record<string, unknown>)[key] = value;
+  }
   const target = sessionRuntimePath(sessionDir);
   const tmp = `${target}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, target);
     try {
       fs.chmodSync(target, 0o600);

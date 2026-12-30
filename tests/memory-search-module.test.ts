@@ -134,12 +134,12 @@ describe("createMemorySearchModule", () => {
       env: { ONLYLOOPS_HOME: home },
     }).promptFragment?.(dummyCtx)).toBeUndefined();
 
-    // Also respects searchScope from runtime.json when option is omitted.
+    // Also respects searchScope from currentSessionDir/runtime.json even without env.ONLYLOOPS_SESSION.
     fs.writeFileSync(path.join(current, "runtime.json"), JSON.stringify({ searchScope: "feishu:dev:oc_A" }));
     expect(createMemorySearchModule({
       sessionsRoot: root,
       currentSessionDir: current,
-      env: { ONLYLOOPS_HOME: home, ONLYLOOPS_SESSION: current },
+      env: { ONLYLOOPS_HOME: home },
     }).promptFragment?.(dummyCtx)).toBeUndefined();
     fs.rmSync(path.join(current, "runtime.json"), { force: true });
 

@@ -26,7 +26,7 @@ import {
 } from "./modules/extensions/index.js";
 import { createUserInstructionsModule, loadOnlyloopsSettings, resolveOnlyloopsHome } from "./modules/user-instructions/index.js";
 import { HttpModelTransport } from "./providers/http-transport.js";
-import { removeSessionRuntime, updateSessionRuntime, type SessionRuntimeState } from "./session-runtime.js";
+import { removeSessionRuntime, writeSessionRuntime, type SessionRuntimeState } from "./session-runtime.js";
 
 export interface AssembleKernelParams {
   sessionId: string;
@@ -88,10 +88,10 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
     throw new Error(`Conflicting sessionScopeKey ("${sessionScopeKey}") and runtimeState.searchScope ("${runtimeScope}").`);
   }
   const effectiveScope = sessionScopeKey ?? runtimeScope;
-  updateSessionRuntime(params.sessionDir, {
+  writeSessionRuntime(params.sessionDir, {
+    ...params.runtimeState,
     sessionId: params.sessionId,
     ...(effectiveScope ? { searchScope: effectiveScope } : {}),
-    ...params.runtimeState,
   });
   const effectiveExtraEnv = params.extraEnv;
   // Match the subprocess env so --sessions-dir is only omitted when `onlyloops search` resolves the same default store.
@@ -118,7 +118,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const memorySearchMod = createMemorySearchModule({
     sessionsRoot: params.memorySearchSessionsRoot,
     currentSessionDir: params.sessionDir,
-    scopeKey: sessionScopeKey,
+    scopeKey: effectiveScope,
     enabled: params.memorySearch,
     env: searchEnv,
   });
@@ -170,6 +170,10 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
       meterMod,
       userInstructionsMod,
       ...(hostSystemPromptMod ? [hostSystemPromptMod] : []),
+      {
+        name: "session-runtime-cleanup",
+        onSessionClose() { removeSessionRuntime(params.sessionDir); },
+      },
       memorySearchMod,
       skillsMod,
       ...(params.extraModules ?? []),
