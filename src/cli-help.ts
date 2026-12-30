@@ -137,6 +137,8 @@ Commands
   reload                            Request a non-blocking turn-boundary hot reload
   logs [-f] [-n <lines>]            Show last 50 lines or follow the log
   restart, stop, uninstall          Manage the service (uninstall keeps logs)
+  send --as bot|me ...              Send a message (bot via OpenAPI, me via owner-only confirmation card)
+  recall --as bot|me ...            Recall a message (--message-id)
   start, doctor                     Run in foreground or check bot access
 
   Group sessions can run read_unseen_scope_messages as a standalone Bash command to read unseen history.
@@ -157,6 +159,8 @@ Startup options for up, install and start
   --no-native-cot                   Disable native CoT messages in all chats without showing progress
   --no-model-display                Hide the model name in reply card footers in all chats
   --mentions-file <path>            Persist per-chat mention names and aliases (default in memory)
+  --personal-credentials <path>     Opt in to native personal sends (--as me; requires --owner <ou_...>)
+  --personal-chats-file <path>      Optional JSON map from oc_... chat IDs to native chat IDs
   --allow-chat <oc_...>             Repeatable. Alone, allows everyone in these chats
   --allow-user <ou_...>             Repeatable. Alone, allows these senders across chats
 Both filters must match when supplied together. Without filters, use wired chats or pair interactively if none exist.`,

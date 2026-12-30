@@ -382,7 +382,7 @@ it("consumes both CLI event schemas, isolates bad lines and closes both consumer
   message.stdout.write(line + "\n");
   expect(handleCardCallback).toHaveBeenCalledOnce();
   expect(handleMessage.mock.calls).toEqual([[{ chatId: "room", threadId: "thread", messageId: "message", senderId: "owner", text: "hello" }]]);
-  expect(parseFeishuCardCallback(handleCardCallback.mock.calls[0]![0])).toEqual({ kind: "personal_send_once", draftId: "draft", actorId: "owner" });
+  expect(parseFeishuCardCallback(handleCardCallback.mock.calls[0]![0])).toEqual({ kind: "personal_send_once", draftId: "draft", actorId: "owner", chatId: "room" });
   expect(onError).toHaveBeenCalledOnce();
   message.emit("close", 1);
   expect(onError).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringContaining("exited 1") }));
@@ -401,92 +401,105 @@ it("consumes both CLI event schemas, isolates bad lines and closes both consumer
   for (const consumer of [restarted, actions]) expect(consumer.kill).toHaveBeenCalledOnce();
 });
 
-const draft = { sessionId: "session", chatId: "room", to: "friend", text: "Hello 🎉", replyTo: "original", replyInThread: true };
+const draft = { sessionId: "session", ownerActorId: "owner", chatId: "room", to: "friend", text: "Hello 🎉", replyTo: "original", replyInThread: true };
 function personalFixture() {
-  const messenger = { sendCard: vi.fn(async (_chat: string, _card: FeishuCard) => "card"), replyCard: vi.fn(async (_id: string, _card: FeishuCard) => "reply"), patchCard: vi.fn(async (_id: string, _card: FeishuCard) => {}) };
-  const personalTransport = { resolveTarget: vi.fn(async () => ({ id: "target", label: "Friend" })), sendAsMe: vi.fn(async () => ({ messageId: "receipt" })) };
-  const bridge = new FeishuSessionBridge({ messenger, personalTransport, personalTimeoutMs: 100, gate: new ApprovalGate(), createSession: vi.fn() });
+  let seq = 0;
+  const messenger = {
+    sendCard: vi.fn(async (_chat: string, _card: FeishuCard) => "public-card"),
+    replyCard: vi.fn(async (_id: string, _card: FeishuCard) => "public-reply"),
+    patchCard: vi.fn(async (_id: string, _card: FeishuCard) => {}),
+    sendEphemeralCard: vi.fn(async (_chat: string, _openId: string, _card: FeishuCard) => `eph-${++seq}`),
+    deleteEphemeralCard: vi.fn(async (_id: string) => {}),
+  };
+  const personalTransport = {
+    accountId: "acct-1",
+    resolveTarget: vi.fn(async () => ({ id: "target", label: "Friend", ownershipVerified: true })),
+    resolveReply: vi.fn(async (replyTo: string) => ({ openMessageId: replyTo, targetChatId: "target", authorVerified: true, replyInThread: true })),
+    sendAsMe: vi.fn(async (req: { clientMessageKey: string; targetId: string; accountId: string }) => ({
+      nativeMessageId: "native-1",
+      targetId: req.targetId,
+      accountId: req.accountId,
+      clientMessageKey: req.clientMessageKey,
+    })),
+  };
+  const bridge = new FeishuSessionBridge({
+    messenger, personalTransport, personalAccountId: "acct-1", personalOwnerIds: ["owner"],
+    personalTimeoutMs: 100, gate: new ApprovalGate(), createSession: vi.fn(),
+  });
   return { bridge, messenger, personalTransport };
 }
 function buttons(card: FeishuCard) {
   return card.body.elements.flatMap(el => el.tag === "button" ? [el.behaviors[0].value] : []);
 }
-it("renders a personal draft as literal text and preserves its UTF-8 contents", () => {
+function ephPayload(value: unknown, actorId = "owner", chatId = "room", cardMessageId = "eph-1") {
+  return { event: { operator: { open_id: actorId }, context: { open_chat_id: chatId, open_message_id: cardMessageId }, action: { value } } };
+}
+it("renders a personal draft as literal text without allowlist button and enforces UTF-8 budget", () => {
   const text = "**literal** <tag>\n" + "🎉".repeat(6000);
   const card = renderFeishuPersonalSendCard({ draftId: "draft", targetId: "target", text, status: "pending" });
   const body = card.body.elements[0];
   expect(body?.tag === "div" && body.text.content.endsWith(text)).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(card))).toBeLessThanOrEqual(FEISHU_CARD_MAX_BYTES);
-  expect(buttons(card)).toHaveLength(3);
+  expect(buttons(card)).toHaveLength(2);
+  expect(buttons(card).map((b: { onlyloops_action?: string }) => b.onlyloops_action)).toEqual(["personal_send_once", "personal_send_cancel"]);
 });
 
-it.each(["once", "allowlist", "cancel"])("round-trips the %s decision through a threaded confirmation card", async choice => {
+it.each(["once", "cancel"])("round-trips the %s decision through an owner-only ephemeral confirmation card", async choice => {
   vi.useFakeTimers();
   const { bridge, messenger, personalTransport } = personalFixture();
   const result = bridge.sendAsMe({ ...draft, threadId: "thread", replyToMessageId: "anchor" });
   await tick();
-  const card = messenger.replyCard.mock.calls[0]![1];
-  expect(messenger.replyCard).toHaveBeenCalledWith("anchor", card, { replyInThread: true });
+  expect(messenger.sendCard).not.toHaveBeenCalled();
+  expect(messenger.replyCard).not.toHaveBeenCalled();
+  const card = messenger.sendEphemeralCard.mock.calls[0]![2];
+  expect(messenger.sendEphemeralCard).toHaveBeenCalledWith("room", "owner", card);
   for (const field of ["Friend", "target", "original", "Reply in thread: true", draft.text, "pending"]) expect(JSON.stringify(card)).toContain(field);
   const actions = buttons(card);
-  expect(actions.map(action => parseFeishuCardCallback(actionPayload(action))?.kind)).toEqual(["personal_send_once", "personal_send_allowlist", "personal_send_cancel"]);
-  const payload = actionPayload(actions[["once", "allowlist", "cancel"].indexOf(choice)]);
+  const payload = ephPayload(actions[choice === "cancel" ? 1 : 0], "owner", "room", "eph-1");
   const decision = bridge.handleCardCallback(payload);
   expect((await bridge.handleCardCallback(payload)).toast.type).toBe("error");
   await decision;
   expect((await result).status).toBe(choice === "cancel" ? "cancelled" : "sent");
-  const patched = messenger.patchCard.mock.calls[0]![1];
-  expect(buttons(patched)).toEqual([]);
-  expect(JSON.stringify(patched)).toContain(choice === "cancel" ? "cancelled" : choice === "allowlist" ? "allowlisted_sent" : "sent");
+  expect(messenger.deleteEphemeralCard).toHaveBeenCalledWith("eph-1");
+  const statusCard = messenger.sendEphemeralCard.mock.calls[1]![2];
+  expect(buttons(statusCard)).toEqual([]);
   if (choice === "cancel") expect(personalTransport.sendAsMe).not.toHaveBeenCalled();
-  else expect(personalTransport.sendAsMe.mock.calls).toEqual([[{ targetId: "target", targetLabel: "Friend", text: draft.text, replyTo: "original", replyInThread: true }]]);
-  if (choice === "allowlist") {
-    expect(bridge.isPersonalTargetAllowlisted("target")).toBe(true);
-    expect(bridge.listPersonalTargetAllowlist()).toEqual(["target"]);
-    expect(await bridge.sendAsMe(draft)).toMatchObject({ status: "sent", allowlisted: true, messageId: "receipt" });
-    expect(messenger.sendCard).not.toHaveBeenCalled();
-    expect(bridge.revokePersonalTargetAllowlist("target")).toBe(true);
-  }
-  expect(bridge.listPersonalTargetAllowlist()).toEqual([]);
+  else expect(personalTransport.sendAsMe).toHaveBeenCalledWith(expect.objectContaining({ targetId: "target", targetLabel: "Friend", text: draft.text, replyTo: "original", replyInThread: true, accountId: "acct-1" }));
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("withdraws late cards after supersession and expires or aborts pending drafts", async () => {
+it("supersedes previous ephemeral drafts, expires unanswered cards, and handles abort", async () => {
   vi.useFakeTimers();
   const { bridge, messenger, personalTransport } = personalFixture();
-  const late = Promise.withResolvers<string>();
-  messenger.sendCard.mockReturnValueOnce(late.promise);
   const first = bridge.sendAsMe(draft); await tick();
-  const next = bridge.sendAsMe(draft); await tick();
+  const next = bridge.sendAsMe({ ...draft, text: "Updated body" }); await tick();
   expect((await first).status).toBe("superseded");
-  late.resolve("late"); await tick();
-  expect(JSON.stringify(messenger.patchCard.mock.calls[0])).toContain("superseded");
-  expect(messenger.patchCard.mock.calls[0]![0]).toBe("late");
+  expect(messenger.deleteEphemeralCard).toHaveBeenCalledWith("eph-1");
   await vi.advanceTimersByTimeAsync(100);
-  expect((await next).status).toBe("cancelled");
+  expect((await next).status).toBe("expired");
   const controller = new AbortController();
   const aborted = bridge.sendAsMe({ ...draft, signal: controller.signal }); await tick();
-  controller.abort(); expect((await aborted).status).toBe("cancelled");
-  expect(JSON.stringify(messenger.patchCard.mock.calls.at(-1))).toContain("cancelled");
-  expect(personalTransport.sendAsMe).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+  controller.abort();
+  expect((await aborted).status).toBe("cancelled");
+  expect(personalTransport.sendAsMe).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
-it("reports transport failure and rejects drafts that cannot be shown in full", async () => {
+it("treats ambiguous transport throws as unknown and enforces strict card binding and budget", async () => {
   vi.useFakeTimers();
   const { bridge, messenger, personalTransport } = personalFixture();
-  const result = bridge.sendAsMe({ ...draft, ownerActorId: "owner" }); await tick();
-  const allow = buttons(messenger.sendCard.mock.calls[0]![1])[1];
-  expect((await bridge.handleCardCallback(actionPayload(allow, "other"))).toast.type).toBe("error");
+  const result = bridge.sendAsMe(draft); await tick();
+  const sendBtn = buttons(messenger.sendEphemeralCard.mock.calls[0]![2])[0];
+  expect((await bridge.handleCardCallback(ephPayload(sendBtn, "other", "room", "eph-1"))).toast.type).toBe("error");
+  expect((await bridge.handleCardCallback(ephPayload(sendBtn, "owner", "other-room", "eph-1"))).toast.type).toBe("error");
+  expect((await bridge.handleCardCallback(ephPayload(sendBtn, "owner", "room", "wrong-card"))).toast.type).toBe("error");
   expect(personalTransport.sendAsMe).not.toHaveBeenCalled();
   personalTransport.sendAsMe.mockRejectedValueOnce(new Error("offline"));
-  expect((await bridge.handleCardCallback(actionPayload(allow, "owner"))).toast.type).toBe("info");
-  expect(bridge.listPersonalTargetAllowlist()).toEqual([]);
-  expect(await result).toMatchObject({ status: "failed", error: "Error: offline" });
-  expect(JSON.stringify(messenger.patchCard.mock.calls[0])).toContain("offline");
+  expect((await bridge.handleCardCallback(ephPayload(sendBtn, "owner", "room", "eph-1"))).toast.type).toBe("info");
+  expect(await result).toMatchObject({ status: "unknown", errorCode: "send_ambiguous_error" });
   expect((await bridge.sendAsMe({ ...draft, text: "🎉".repeat(10000) })).status).toBe("failed");
-  expect(messenger.sendCard).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
 });
-
 
 it("keeps owner-bound approvals pending for the owner and expires unanswered requests", async () => {
   vi.useFakeTimers();

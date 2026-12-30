@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
+  createPersonalSendModule, FEISHU_SEND_HELP, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PERSONAL_SEND_COMMAND, PersonalSendLedger,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
@@ -45,13 +46,17 @@ export function parseFeishuArgs(args: string[]) {
     "no-model-display": { type: "boolean" },
     "app-id": { type: "string" }, "bot-provider": { type: "string" },
     "sessions-dir": { type: "string" }, "chats-file": { type: "string" }, "mentions-file": { type: "string" },
+    "personal-credentials": { type: "string" }, "personal-chats-file": { type: "string" },
+    as: { type: "string" }, to: { type: "string" }, text: { type: "string" },
+    "reply-to": { type: "string" }, "in-thread": { type: "boolean" },
+    mention: { type: "string", multiple: true }, "message-id": { type: "string" },
     "allow-chat": { type: "string", multiple: true }, "allow-user": { type: "string", multiple: true },
   } });
   for (const [key, value] of Object.entries(values)) {
     if ([value].flat().some(v => typeof v === "string" && !v.trim())) throw new Error(`Empty --${key}`);
   }
   const [command = "", action, target] = positionals;
-  const commands = ["groups", "setup-card", "profile", "auth", "ids", "start", "doctor", "up", "install", "status", "reload", "logs", "restart", "stop", "uninstall"];
+  const commands = ["groups", "setup-card", "profile", "auth", "ids", "send", "recall", "start", "doctor", "up", "install", "status", "reload", "logs", "restart", "stop", "uninstall"];
   if (command === "profile" && !values.help) {
     const valid = positionals.length === 1 || (action === "list" && positionals.length === 2) ||
       (action === "use" && positionals.length === 3 && target?.trim());
@@ -59,7 +64,7 @@ export function parseFeishuArgs(args: string[]) {
   } else if (!values.help && (positionals.length !== 1 || !commands.includes(command))) {
     throw new Error(`Usage: onlyloops feishu ${commands.join("|")} [options]`);
   }
-  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload"].includes(command)) throw new Error("Unsupported --json command");
+  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload", "send", "recall"].includes(command)) throw new Error("Unsupported --json command");
   if ((values.query || values.limit || values.cursor) && command !== "groups") throw new Error("Search options require groups");
   if (values.limit && (!/^\d+$/.test(values.limit) || +values.limit < 1 || +values.limit > 100)) throw new Error("Expected --limit 1..100");
   if (values.chat && command !== "setup-card") throw new Error("--chat requires setup-card");
@@ -74,12 +79,20 @@ export function parseFeishuArgs(args: string[]) {
       (values["pair-scope"] === "dm" && values["setup-card"]))) throw new Error("Choose --pair --pair-scope all or dm");
   if (values.lines && !/^\d+$/.test(values.lines)) throw new Error("Expected -n <non-negative line count>");
   if (command !== "logs" && (values.follow || values.lines)) throw new Error("-n and -f require logs");
+  const sendKeys = ["as", "to", "text", "reply-to", "in-thread", "mention"];
+  const recallKeys = ["as", "message-id"];
+  if (!values.help && Object.keys(values).some(key => sendKeys.includes(key) && command !== "send" && !(key === "as" && command === "recall"))) {
+    throw new Error("Send options require onlyloops feishu send");
+  }
+  if (!values.help && values["message-id"] !== undefined && command !== "recall") {
+    throw new Error("--message-id requires onlyloops feishu recall");
+  }
   if (!["start", "up", "install", "doctor"].includes(command) && !values.help &&
-      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "owner", "json"].includes(key))) {
+      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "owner", "json", ...(command === "send" ? sendKeys : []), ...(command === "recall" ? recallKeys : [])].includes(key))) {
     throw new Error("Change startup options with onlyloops feishu up");
   }
   const appId = values["app-id"];
-  const usesBot = ["groups", "setup-card", "auth", "doctor", "ids", "start", "up", "install"].includes(command);
+  const usesBot = ["groups", "setup-card", "auth", "doctor", "ids", "send", "recall", "start", "up", "install"].includes(command);
   if (appId && !values.help) {
     if (!/^cli_[a-fA-F0-9]{16}$/.test(appId)) throw new Error("Expected --app-id cli_<16 hex digits>");
     if (values.profile) throw new Error("Choose either --app-id or --profile");
@@ -197,7 +210,7 @@ function runtimeArgs(opts: Options) {
 
 export function startArgs(opts: Options) {
   const args = runtimeArgs(opts);
-  for (const key of ["owner", "app-id", "bot-provider", "sessions-dir", "chats-file", "mentions-file", "allow-chat", "allow-user"] as const) {
+  for (const key of ["owner", "app-id", "bot-provider", "sessions-dir", "chats-file", "mentions-file", "personal-credentials", "personal-chats-file", "allow-chat", "allow-user"] as const) {
     for (const value of [opts[key]].flat()) if (value) args.push(`--${key}=${value}`);
   }
   return args;
@@ -255,6 +268,7 @@ async function offerFeishuProvider(target: string) {
 
 async function dispatchFeishu(opts: Options, args: string[]) {
   if (opts.help && opts.command === "profile") return console.log(profileHelp);
+  if (opts.help && (opts.command === "send" || opts.command === "recall")) return console.log(FEISHU_SEND_HELP);
   if (opts.help) { printSubcommandHelp("feishu"); return; }
   if (opts.command === "reload") {
     const outcome = requestHostReload();
@@ -287,7 +301,7 @@ async function dispatchFeishu(opts: Options, args: string[]) {
       { message: "Multiple Feishu services installed. Select one with --app-id or --profile." },
     ], ["onlyloops feishu --help"]);
   }
-  if ((serviceCommand || ["up", "groups", "setup-card", "doctor"].includes(command)) && !opts.profile) {
+  if ((serviceCommand || ["up", "groups", "setup-card", "doctor", "send", "recall"].includes(command)) && !opts.profile) {
     let id = savedAppId();
     if (!id && opts.json && command === "up") {
       throw new CliError("feishu_keyless_unavailable", 4, [{ message: "Select a keyless App ID or a saved profile." }],
@@ -346,6 +360,37 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   const identity = selector + (opts["bot-provider"] ? ` --bot-provider ${shellArg(opts["bot-provider"])}` : "");
   const messenger = new LarkCliMessenger(bot ? { appId: bot.appId, runner: bot.runner } : { profile });
   const search = `onlyloops feishu groups ${identity} --json`;
+  if (command === "send" || command === "recall") {
+    const identity = opts.as ?? "bot";
+    if (identity !== "bot" && identity !== "me") {
+      throw new Error('Expected --as bot or --as me. Run `onlyloops feishu send --help`.');
+    }
+    if (identity === "me") {
+      throw new Error("Personal actions (--as me) must run inside an active owner Feishu session for ephemeral card confirmation.");
+    }
+    if (command === "recall") {
+      if (!opts["message-id"]) throw new Error("Missing --message-id <om_...>.");
+      if (!messenger.deleteMessage) throw new Error("Bot recall is unavailable for this messenger.");
+      await messenger.deleteMessage(opts["message-id"]);
+      if (json) emitResult("onlyloops feishu recall", { code: "recalled", data: { message_id: opts["message-id"], as: "bot" } });
+      else console.log(`Recalled ${opts["message-id"]} as bot.`);
+      return;
+    }
+    if (!opts.to || !opts.text?.trim()) {
+      throw new Error(FEISHU_SEND_HELP);
+    }
+    const mentions = (opts.mention ?? []).map(raw => {
+      const sep = raw.indexOf(":");
+      return sep > 0 ? { id: raw.slice(0, sep), name: raw.slice(sep + 1) } : { id: raw };
+    });
+    const receipt = opts["reply-to"]
+      ? await messenger.replyText?.(opts["reply-to"], opts.text, { replyInThread: opts["in-thread"], mentions })
+      : await messenger.sendText?.(opts.to, opts.text, { mentions });
+    if (!receipt?.messageId) throw new Error("Bot send returned no messageId.");
+    if (json) emitResult("onlyloops feishu send", { code: "sent", data: { message_id: receipt.messageId, as: "bot" } });
+    else console.log(`Sent ${receipt.messageId} as bot.`);
+    return;
+  }
   if (command === "groups") {
     const limit = Number(opts.limit ?? 10);
     const page = await groupPage(messenger, opts.query, limit, opts.cursor);
@@ -459,7 +504,25 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   }
   const root = path.resolve(opts["sessions-dir"] ?? path.join(resolveOnlyloopsHome(), "sessions"));
   const gate = new ApprovalGate();
+  const personalOwnerIds = opts.owner ? [opts.owner] : wiring?.ownerIds.length ? wiring.ownerIds : undefined;
+  let personalTransport: NativeFeishuPersonalTransport | undefined;
+  let personalLedger: PersonalSendLedger | undefined;
+  if (opts["personal-credentials"]) {
+    if (!personalOwnerIds?.length) {
+      throw new Error("--personal-credentials requires --owner <ou_...> so only the owner can authorize personal sends");
+    }
+    const creds = loadPersonalCredentialsFile(path.resolve(opts["personal-credentials"]));
+    let chatMap: Record<string, string> | undefined;
+    if (opts["personal-chats-file"]) {
+      const parsedMap = JSON.parse(readFileSync(path.resolve(opts["personal-chats-file"]), "utf8")) as unknown;
+      if (!parsedMap || typeof parsedMap !== "object" || Array.isArray(parsedMap)) throw new Error("Invalid --personal-chats-file JSON object");
+      chatMap = parsedMap as Record<string, string>;
+    }
+    personalLedger = new PersonalSendLedger(path.join(resolveOnlyloopsHome(), "personal-send", `${encodeURIComponent(profile)}.json`));
+    personalTransport = new NativeFeishuPersonalTransport({ credentials: creds, chatMap });
+  }
   const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
+    personalTransport, personalLedger, personalOwnerIds, personalBotIds: details.botIds,
     messenger: bot && new LarkCliMessenger({ appId: bot.appId, runner: bot.runner }),
     nativeCot: !opts["no-native-cot"],
     showModel: !opts["no-model-display"],
@@ -475,10 +538,17 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       }
       const cwd = path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd());
       const memorySearchConfigured = context?.chatId ? loadOnlyloopsSettings({ cwd }).settings.memorySearch : false;
+      const extraModules = [
+        ...(context?.readUnseenScopeMessages ? [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })] : []),
+        ...(context?.draftPersonalSend ? [createPersonalSendModule(context.draftPersonalSend, context.recallPersonalSend)] : []),
+      ];
       return assembleKernel({ ...resolveSessionDir(root, id), providers,
-        ...(context?.readUnseenScopeMessages ? {
-          extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })],
-          runtimeState: { feishuHistoryCommand: FEISHU_HISTORY_COMMAND },
+        ...(extraModules.length ? { extraModules } : {}),
+        ...(context?.readUnseenScopeMessages || context?.draftPersonalSend ? {
+          runtimeState: {
+            ...(context?.readUnseenScopeMessages ? { feishuHistoryCommand: FEISHU_HISTORY_COMMAND } : {}),
+            ...(context?.draftPersonalSend ? { personalSendCommand: PERSONAL_SEND_COMMAND } : {}),
+          },
         } : {}),
         cwd, model: binding?.model ?? model,
         sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),

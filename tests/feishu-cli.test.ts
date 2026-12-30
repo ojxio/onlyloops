@@ -139,3 +139,13 @@ it("admits only mentions of this bot and filters self echoes and unaddressed app
   signals.emit("SIGTERM");
   await done;
 });
+
+it("parses unified send/recall options, allows --json, and rejects misplaced flags", async () => {
+  const { parseFeishuArgs } = await import("../src/feishu-cli.js");
+  expect(parseFeishuArgs(["send", "--as", "bot", "--to", "oc_123", "--text", "hi", "--reply-to", "om_1", "--in-thread", "--mention", "ou_1:Alice", "--json"]))
+    .toMatchObject({ command: "send", as: "bot", to: "oc_123", text: "hi", "reply-to": "om_1", "in-thread": true, mention: ["ou_1:Alice"], json: true });
+  expect(parseFeishuArgs(["recall", "--as", "bot", "--message-id", "om_1", "--json"]))
+    .toMatchObject({ command: "recall", as: "bot", "message-id": "om_1", json: true });
+  expect(() => parseFeishuArgs(["groups", "--to", "oc_123"])).toThrow(/Send options require/);
+  expect(() => parseFeishuArgs(["send", "--message-id", "om_1"])).toThrow(/--message-id requires/);
+});
