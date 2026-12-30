@@ -15,10 +15,7 @@ export class Outbound {
     if (!check) throw new Error("Bot membership lookup required for auto routing");
     const present = await check(peer.chatId);
     this.membership.set(peer.chatId, { present, expires: Date.now() + (this.opts.botMembershipTtlMs ?? 60000) });
-    if (!present) {
-      throw new Error("Bot is not in the target chat; automatic switching to personal send is disabled. Set channel: 'personal' explicitly.");
-    }
-    return "bot";
+    return present ? "bot" : "personal";
   }
 
   reserveRound(sessionId: string) {

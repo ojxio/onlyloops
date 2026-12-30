@@ -174,14 +174,4 @@ export class FeishuAnchorStore {
   isBotMessage(messageId: string): boolean {
     return this.botMessageIds.has(messageId);
   }
-
-  isAnchoredThread(threadId: string, chatId?: string): boolean {
-    if (chatId) {
-      return this.threadAnchors.has(`${chatId}:${threadId}`) || this.rootAnchors.has(`${chatId}:${threadId}`);
-    }
-    const suffix = `:${threadId}`;
-    for (const k of this.threadAnchors.keys()) if (k.endsWith(suffix)) return true;
-    for (const k of this.rootAnchors.keys()) if (k.endsWith(suffix)) return true;
-    return false;
-  }
 }
