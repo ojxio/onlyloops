@@ -208,6 +208,7 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly chatMap: Map<string, string>;
+  private readonly reverseChatMap: Map<string, string>;
 
   constructor(private readonly options: NativeFeishuPersonalTransportOptions) {
     if (!options.credentials && !options.credentialsPath) {
@@ -218,6 +219,12 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 15_000;
     this.chatMap = new Map(Object.entries(options.chatMap ?? {}));
+    this.reverseChatMap = new Map();
+    for (const [key, val] of this.chatMap.entries()) {
+      if (key.startsWith("oc_") && isNativeNumericId(val)) {
+        this.reverseChatMap.set(val, key);
+      }
+    }
   }
 
   get accountId(): string {
@@ -359,10 +366,11 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
     const payload = await this.call(64, encodePullChatsRequest([nativeChatId]), "pre_send");
     const chat = decodePullChatsResponse(payload).get(nativeChatId);
     if (!chat || chat.id !== nativeChatId) return null;
+    const resolvedOpenChatId = openChatId ?? this.reverseChatMap.get(chat.id);
     return {
       id: chat.id,
-      openChatId,
-      label: chat.name || openChatId || chat.id,
+      openChatId: resolvedOpenChatId,
+      label: chat.name || resolvedOpenChatId || chat.id,
       kind: "chat",
       ownershipVerified: true,
     };
@@ -422,6 +430,37 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
       kind: "dm",
       ownershipVerified: true,
     };
+  }
+
+  async resolveMentions(
+    mentions: Array<{ id: string; name?: string }>,
+  ): Promise<Array<{ id: string; name?: string; isBot?: boolean }>> {
+    const out: Array<{ id: string; name?: string; isBot?: boolean }> = [];
+    for (const m of mentions) {
+      const rawId = m.id.trim();
+      if (isNativeNumericId(rawId)) {
+        out.push({ id: rawId, ...(m.name ? { name: m.name } : {}) });
+        continue;
+      }
+      if (rawId.startsWith("ou_")) {
+        throw new PersonalSendDefiniteError(
+          `OpenAPI user ID "${rawId}" cannot be used for native mention; pass a numeric UID or exact person name.`,
+          "mention_id_invalid",
+        );
+      }
+      const query = (m.name?.trim() || rawId).trim();
+      const people = await this.searchPeople(query);
+      const exact = people.filter((p) => p.title === query);
+      const matches = exact.length === 1 ? exact : people;
+      if (matches.length !== 1 || !isNativeNumericId(matches[0]!.id)) {
+        throw new PersonalSendDefiniteError(
+          `Mention "${query}" matched ${matches.length} people; specify a native numeric UID.`,
+          matches.length > 1 ? "mention_ambiguous" : "mention_unresolved",
+        );
+      }
+      out.push({ id: matches[0]!.id, name: matches[0]!.title || query, isBot: false });
+    }
+    return out;
   }
 
   async resolveReply(replyTo: string, target: PersonalResolvedTarget): Promise<PersonalReplyAnchor | null> {

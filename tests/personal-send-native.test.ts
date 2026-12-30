@@ -705,3 +705,86 @@ describe("PR #50 personal send UX", () => {
     expect(mSuppress.replyCard).not.toHaveBeenCalled();
   });
 });
+
+describe("PR #50 review regressions", () => {
+  it("does not hijack --as bot when --text contains --help or --as me", () => {
+    const mod = createPersonalSendModule(async () => ({ status: "pending", draftId: "pd-x" }));
+    expect(mod.beforeBash!({ command: 'onlyloops feishu send --as bot --to oc_123 --text "run --help now"', cwd: "/tmp", timeoutSeconds: 10 })).toBeUndefined();
+    expect(mod.beforeBash!({ command: 'onlyloops feishu send --as bot --to oc_123 --text "use --as me later"', cwd: "/tmp", timeoutSeconds: 10 })).toBeUndefined();
+    expect(mod.beforeBash!({ command: 'onlyloops feishu send --as me --to oc_123 --text "real personal"', cwd: "/tmp", timeoutSeconds: 10 })?.request?.runBuiltin).toBeTypeOf("function");
+    expect(mod.beforeBash!({ command: "onlyloops feishu send --help", cwd: "/tmp", timeoutSeconds: 10 })?.request?.runBuiltin).toBeTypeOf("function");
+  });
+
+  it("populates reverse chatMap openChatId, preserves --in-thread, shows receipt card for new thread, and resolves mention names", async () => {
+    const { buildPersonalJumpUrl } = await import("../src/modules/protocol-im/personal-send-cards.js");
+    expect(buildPersonalJumpUrl({ openChatId: "oc_1", targetId: "9001", region: "lark" }))
+      .toBe("https://applink.larksuite.com/client/chat/open?openChatId=oc_1");
+
+    const t = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      chatMap: { oc_same: "9001" },
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 64) {
+          return makePacketResponse(64, encMapEntry(1, "9001", concatBytes(encStringField(1, "9001"), encStringField(4, "Same Group"))));
+        }
+        if (pkt.cmd === 11021) {
+          return makePacketResponse(11021, encBytesField(2, concatBytes(encStringField(1, "7100738"), encVarintField(2, 1), encStringField(3, "<em>Alice</em>"))));
+        }
+        if (pkt.cmd === 8) {
+          return makePacketResponse(8, encMapEntry(1, "5001", encodeNativeMsg({ id: "5001", chatId: "9001", fromId: "7002" })));
+        }
+        if (pkt.cmd === 5) {
+          return makePacketResponse(5, encBytesField(1, encodeNativeMsg({ id: "6001", chatId: "9001", fromId: "7001001", threadId: "5001" })));
+        }
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+    // Bare numeric ID resolves openChatId via reverseChatMap!
+    expect(await t.resolveTarget("9001")).toMatchObject({ id: "9001", openChatId: "oc_same", ownershipVerified: true });
+    // Mention name resolves uniquely via searchPeople; ou_... fails closed!
+    expect(await t.resolveMentions([{ id: "Alice", name: "Alice" }])).toEqual([{ id: "7100738", name: "Alice", isBot: false }]);
+    await expect(t.resolveMentions([{ id: "ou_bad" }])).rejects.toMatchObject({ code: "mention_id_invalid" });
+
+    // --in-thread from main timeline MUST preserve replyInThread=true and keep receipt card with jumpUrl!
+    const messenger = makeEphemeralMessenger();
+    const gate = new PersonalSendGate({
+      messenger,
+      ownerIds: ["owner"],
+      accountId: "7001001",
+      personalTransport: {
+        accountId: "7001001",
+        resolveTarget: (to) => t.resolveTarget(to),
+        resolveReply: (r, tgt) => t.resolveReply(r, tgt),
+        sendAsMe: async (req) => {
+          expect(req.replyInThread).toBe(true);
+          return { nativeMessageId: "6001", targetId: req.targetId, accountId: req.accountId, clientMessageKey: req.clientMessageKey, threadId: "5001" };
+        },
+      },
+    });
+    const started = await gate.draft({ sessionId: "s", ownerActorId: "owner", chatId: "oc_same", to: "9001", text: "new topic", replyTo: "5001", replyInThread: true });
+    await gate.handleAction({ kind: "personal_send_once", draftId: started.draftId!, actorId: "owner", chatId: "oc_same", cardMessageId: started.cardMessageId! });
+    const outcome = await started.outcome;
+    expect(outcome).toMatchObject({ status: "sent", jumpUrl: "https://applink.feishu.cn/client/chat/open?openChatId=oc_same" });
+    expect(messenger.sendEphemeralCard).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(messenger.sendEphemeralCard.mock.calls[1]![2])).toContain("open_url");
+
+    // wiring.ownerIds (without personalOwnerIds) still injects personal_send hint with current_chat!
+    let seenInput = "";
+    const bWiring = new FeishuSessionBridge({
+      messenger: makeEphemeralMessenger(),
+      wiring: { store: { get: () => ({ chatId: "oc_w", wired: true, cwd: "/tmp", requireMention: true, collaborators: [], sandboxMode: "off", memoEnabled: false }) } as never, ownerIds: ["owner"] },
+      personalTransport: { accountId: "7001001", sendAsMe: vi.fn() },
+      gate: new ApprovalGate(),
+      createSession: () => ({
+        run: async (inp) => { seenInput = String(inp); return { text: "ok", stopReason: "completed" }; },
+        abort: () => {},
+        subscribe: () => () => {},
+      }),
+    });
+    await bWiring.handleMessage({ chatId: "oc_w", chatType: "group", messageId: "mw1", senderId: "owner", senderType: "user", mentioned: true, text: "hi" });
+    await bWiring.waitForBackgroundTasks();
+    expect(JSON.parse(seenInput).personal_send).toContain("current_chat=oc_w");
+  });
+});

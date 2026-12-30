@@ -144,6 +144,10 @@ export class PersonalSendGate {
     options.ledger?.recoverOnStartup();
   }
 
+  isOwner(actorId?: string): boolean {
+    return Boolean(actorId && this.ownerIds?.has(actorId));
+  }
+
   isOwnPersonalEcho(messageId?: string): boolean {
     if (!messageId) return false;
     return this.echoIds.has(messageId) || Boolean(this.options.ledger?.hasEcho(messageId));
@@ -191,8 +195,9 @@ export class PersonalSendGate {
       mentions: slot.request.mentions,
       replyTo: slot.request.replyTo,
       rootId: slot.request.rootId,
-      threadId: slot.request.threadId,
+      threadId: outcome.threadId ?? slot.request.threadId,
       replyInThread: slot.request.replyInThread,
+      jumpUrl: outcome.jumpUrl,
       text: slot.request.text,
       redacted: slot.redacted,
       status: outcome.status,
@@ -209,9 +214,11 @@ export class PersonalSendGate {
     const sameChat =
       slot.request.openChatId === slot.confirmChatId ||
       slot.request.targetId === slot.confirmChatId;
-    const inMainTimeline = !slot.confirmThreadId && !slot.request.threadId;
+    const targetInThread = Boolean(
+      outcome.threadId || slot.request.threadId || slot.request.replyInThread,
+    );
     // Skip redundant "sent" card when the user is already watching the target main timeline.
-    return !(sameChat && inMainTimeline);
+    return !(sameChat && !targetInThread);
   }
 
   private async replaceEphemeralCard(

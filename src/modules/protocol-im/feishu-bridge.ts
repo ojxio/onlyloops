@@ -473,8 +473,8 @@ export class FeishuSessionBridge {
       if (msg.messageType === "interactive") this.history.rememberCard(msg.messageId, msg.rawText || effectiveText);
     }
 
-    const personalHint = this.personal && msg.senderType === "user" && this.options.personalOwnerIds?.includes(msg.senderId ?? "")
-      ? "onlyloops feishu send --as me --help" : undefined;
+    const personalHint = msg.senderType === "user" && this.personal?.isOwner(msg.senderId)
+      ? `onlyloops feishu send --as me --help (current_chat=${msg.chatId})` : undefined;
     const textPrompt = text || threadContext?.length || quoted ? feishuInput(msg, text, threadContext, quoted, unread, personalHint) : "";
     const input = quoted?.images.length || imageKeys?.length
       ? await context.buildMultimodalInput({ ...msg, ...inbound }, textPrompt, s.imageDeliveries, quoted)

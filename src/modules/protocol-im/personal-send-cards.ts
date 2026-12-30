@@ -18,6 +18,8 @@ export interface PersonalSendCardState {
   mentions?: { id: string; name?: string }[];
   targetId: string;
   openChatId?: string;
+  region?: "feishu" | "lark";
+  jumpUrl?: string;
   targetLabel?: string;
   targetOrg?: string;
   targetKind?: "chat" | "dm";
@@ -67,15 +69,17 @@ export function buildPersonalJumpUrl(target: {
   openChatId?: string;
   targetId: string;
   threadId?: string;
+  region?: "feishu" | "lark";
 }): string | undefined {
+  const host = target.region === "lark" ? "applink.larksuite.com" : "applink.feishu.cn";
   if (target.openChatId && target.threadId?.startsWith("omt_")) {
-    return `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(target.openChatId)}&open_thread_id=${encodeURIComponent(target.threadId)}`;
+    return `https://${host}/client/thread/open?open_chat_id=${encodeURIComponent(target.openChatId)}&open_thread_id=${encodeURIComponent(target.threadId)}`;
   }
   if (target.openChatId) {
-    return `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(target.openChatId)}`;
+    return `https://${host}/client/chat/open?openChatId=${encodeURIComponent(target.openChatId)}`;
   }
   if (/^\d+$/.test(target.targetId)) {
-    return `https://applink.feishu.cn/client/chat/open?chatId=${encodeURIComponent(target.targetId)}`;
+    return `https://${host}/client/chat/open?chatId=${encodeURIComponent(target.targetId)}`;
   }
   return undefined;
 }
@@ -118,10 +122,11 @@ export function renderFeishuPersonalSendCard(draft: PersonalSendCardState): Feis
       makeButton(m.personalSendCancelBtn, { onlyloops_action: "personal_send_cancel", draftId: draft.draftId }, "default"),
     );
   } else if (draft.status === "sent") {
-    const jumpUrl = buildPersonalJumpUrl({
+    const jumpUrl = draft.jumpUrl ?? buildPersonalJumpUrl({
       openChatId: draft.openChatId,
       targetId: draft.targetId,
       threadId: draft.threadId,
+      region: draft.region,
     });
     if (jumpUrl) {
       elements.push({

@@ -28,7 +28,7 @@ export type RecallPersonalMessageFn = (
 export const FEISHU_SEND_HELP = [
   "Usage:",
   "  onlyloops feishu send --as bot --to <oc_chat|om_msg> --text <text> [--reply-to <om_...>] [--in-thread]",
-  "  onlyloops feishu send --as me  --to <oc_|nativeId|user:uid|name> --text <text> [--reply-to <nativeId>] [--in-thread] [--mention <nativeNumericUid[:name]>]",
+  "  onlyloops feishu send --as me  --to <oc_|nativeId|user:uid|name> --text <text> [--reply-to <nativeId>] [--in-thread] [--mention <nativeNumericUid|exactName>]",
   "  onlyloops feishu send --as me  --json <<'EOF'",
   '  {"to":"...","text":"multiline...","replyTo":"<nativeId>","replyInThread":true,"mentions":[{"id":"<uid>","name":"Name"}]}',
   "  EOF",
@@ -36,7 +36,7 @@ export const FEISHU_SEND_HELP = [
   "  onlyloops feishu recall --as me  --message-id <nativeId>",
   "",
   "Rules: run as a single standalone bash command (no &&, ;, pipes, or subshells).",
-  "Mentions (--mention / JSON mentions[].id) require native numeric user IDs, not ou_... open IDs.",
+  "Mentions (--mention / JSON mentions[].id) accept native numeric user IDs or exact unique person names (not ou_... open IDs).",
   "Personal sends (--as me) always require owner confirmation on an owner-only ephemeral card.",
   "After a pending draft is created, reply with exact text NO_REPLY (never echo draft text into a public reply card).",
   "Do not supply approved, ownerActorId, accountId, sessionId, allowlist, or requireConfirmation.",
@@ -176,10 +176,41 @@ function validateJsonPayload(jsonRaw: string): ParsedAction {
 function isPersonalFeishuInvocation(command: string): boolean {
   const trimmed = command.trim();
   if (!/^onlyloops[ \t]+feishu[ \t]+(send|recall)(?:[ \t]|$)/.test(trimmed)) return false;
-  return (
-    /(?:^|[ \t])--as(?:[ \t]+|=)me(?:[ \t]|$)/.test(trimmed) ||
-    /(?:^|[ \t])(?:--help|-h)(?:[ \t]|$)/.test(trimmed)
-  );
+  if (/^onlyloops[ \t]+feishu[ \t]+send[ \t]+--as(?:[ \t]+|=)me[ \t]+--json[ \t]+<<'([A-Za-z0-9_]+)'\r?\n/.test(trimmed)) {
+    return true;
+  }
+  const tokens = tokenizeSimple(trimmed);
+  if (!tokens || tokens.length < 3 || tokens[0] !== "onlyloops" || tokens[1] !== "feishu") {
+    return false;
+  }
+  if (tokens[2] !== "send" && tokens[2] !== "recall") return false;
+  let explicitAs: string | undefined;
+  let hasHelp = false;
+  for (let i = 3; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    if (tok === "--help" || tok === "-h") {
+      hasHelp = true;
+    } else if (tok === "--as" && tokens[i + 1] !== undefined) {
+      explicitAs = tokens[++i];
+    } else if (tok.startsWith("--as=")) {
+      explicitAs = tok.slice(5);
+    } else if (
+      tok === "--to" ||
+      tok === "--text" ||
+      tok === "--reply-to" ||
+      tok === "--mention" ||
+      tok === "--message-id" ||
+      tok === "--json" ||
+      tok === "--profile" ||
+      tok === "--app-id"
+    ) {
+      // Skip the flag value so literals inside --text (e.g. "run --help") are never inspected as options.
+      if (i + 1 < tokens.length) i++;
+    }
+  }
+  if (explicitAs === "me") return true;
+  if (explicitAs === "bot") return false;
+  return hasHelp;
 }
 
 /**

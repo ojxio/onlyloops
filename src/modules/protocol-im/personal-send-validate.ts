@@ -284,7 +284,7 @@ async function resolveReplyStep(
     replyTo: anchor.nativeMessageId ?? anchor.openMessageId ?? replyToInput,
     rootId: anchor.rootNativeMessageId ?? anchor.rootOpenMessageId,
     threadId: anchor.threadId,
-    replyInThread: anchor.replyInThread ?? Boolean(replyInThreadInput),
+    replyInThread: Boolean(anchor.replyInThread || replyInThreadInput),
   };
 }
 
