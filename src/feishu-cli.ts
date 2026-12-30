@@ -42,6 +42,7 @@ export function parseFeishuArgs(args: string[]) {
     cwd: { type: "string" }, model: { type: "string", short: "m" },
     sandbox: { type: "string", short: "s" }, "no-net": { type: "boolean" },
     "no-native-cot": { type: "boolean" },
+    "no-model-display": { type: "boolean" },
     "app-id": { type: "string" }, "bot-provider": { type: "string" },
     "sessions-dir": { type: "string" }, "chats-file": { type: "string" }, "mentions-file": { type: "string" },
     "allow-chat": { type: "string", multiple: true }, "allow-user": { type: "string", multiple: true },
@@ -190,6 +191,7 @@ function runtimeArgs(opts: Options) {
   }
   if (opts["no-net"]) args.push("--no-net");
   if (opts["no-native-cot"]) args.push("--no-native-cot");
+  if (opts["no-model-display"]) args.push("--no-model-display");
   return args;
 }
 
@@ -460,6 +462,7 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
     messenger: bot && new LarkCliMessenger({ appId: bot.appId, runner: bot.runner }),
     nativeCot: !opts["no-native-cot"],
+    showModel: !opts["no-model-display"],
     mentionsPath: opts["mentions-file"] && path.resolve(opts["mentions-file"]),
     listModels: () => [...new Set(providers.flatMap(p => p.models.map(m => m.id)))],
     onError: error => console.error(error instanceof FeishuHistoryPermissionError ? error.message : "Feishu bridge operation failed."),

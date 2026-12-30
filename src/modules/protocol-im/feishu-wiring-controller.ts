@@ -198,6 +198,7 @@ export class FeishuWiringController<
           allowNetwork: existing?.allowNetwork,
           memoEnabled: parsed.memoEnabled ?? existing?.memoEnabled ?? false,
           nativeCot: existing?.nativeCot,
+          showModel: existing?.showModel,
           model: parsed.model ?? existing?.model,
         });
         this.deps.evictChatSessions(msg.chatId);
@@ -308,6 +309,7 @@ export class FeishuWiringController<
       allowNetwork: existing?.allowNetwork,
       memoEnabled,
       nativeCot: existing?.nativeCot,
+      showModel: existing?.showModel,
       model: typeof form.model === "string" ? form.model.trim() || undefined : existing?.model,
     });
     this.deps.evictChatSessions(action.chatId);

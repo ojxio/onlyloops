@@ -155,6 +155,7 @@ Startup options for up, install and start
   --sessions-dir <dir>              Default ~/.onlyloops/sessions
   --chats-file <path>               Default ~/.onlyloops/chats.json
   --no-native-cot                   Disable native CoT messages in all chats without showing progress
+  --no-model-display                Hide the model name in reply card footers in all chats
   --mentions-file <path>            Persist per-chat mention names and aliases (default in memory)
   --allow-chat <oc_...>             Repeatable. Alone, allows everyone in these chats
   --allow-user <ou_...>             Repeatable. Alone, allows these senders across chats

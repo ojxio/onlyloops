@@ -29,10 +29,11 @@ export async function deliverTerminalFallback(params: {
   outcome: "done" | "aborted" | "failed";
   answer: string;
   error: unknown;
+  showModel?: boolean;
   sendCard: (card: FeishuCard) => Promise<string>;
   onError: (error: unknown) => void;
 }): Promise<string> {
-  const { messenger, chatId, anchor, threadId, replyInThread, snapshot, outcome, answer, error, sendCard, onError } = params;
+  const { messenger, chatId, anchor, threadId, replyInThread, snapshot, outcome, answer, error, showModel, sendCard, onError } = params;
   let code = errorCode(error);
   const useThread = Boolean(threadId || (replyInThread && anchor));
   const trimmed = answer.trim();
@@ -67,5 +68,5 @@ export async function deliverTerminalFallback(params: {
     : outcome === "failed"
       ? `Task failed and the full answer could not be delivered${suffix}.`
       : `Task completed, but the full answer could not be delivered${suffix}.`;
-  return sendCard(renderFeishuFinalCard(fallbackSnapshot, notice));
+  return sendCard(renderFeishuFinalCard(fallbackSnapshot, notice, { showModel }));
 }

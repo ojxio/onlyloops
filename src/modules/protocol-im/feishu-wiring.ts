@@ -22,6 +22,7 @@ export interface ChatBinding {
   /** Enable per-chat persistent memo file at `<memosDir>/<chatId>.md`. */
   memoEnabled?: boolean;
   nativeCot?: boolean;
+  showModel?: boolean;
   /** Optional per-chat default model override. */
   model?: string;
   updatedAt: string;
@@ -179,6 +180,7 @@ export class ChatBindingStore {
           ...(typeof binding.allowNetwork === "boolean" ? { allowNetwork: binding.allowNetwork } : {}),
           ...(typeof binding.memoEnabled === "boolean" ? { memoEnabled: binding.memoEnabled } : {}),
           ...(typeof binding.nativeCot === "boolean" ? { nativeCot: binding.nativeCot } : {}),
+          ...(typeof binding.showModel === "boolean" ? { showModel: binding.showModel } : {}),
           ...(typeof binding.model === "string" && binding.model ? { model: binding.model } : {}),
           updatedAt: typeof binding.updatedAt === "string" ? binding.updatedAt : new Date().toISOString(),
         });

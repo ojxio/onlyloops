@@ -441,7 +441,7 @@ export function resolveFeishuCardMentions(
 export function renderFeishuFinalCard(
   s: IMTurnSnapshot,
   rawAnswer: string,
-  opts?: { mentions?: FeishuCardMention[] },
+  opts?: { mentions?: FeishuCardMention[]; showModel?: boolean },
 ): FeishuCard {
   const effectiveAnswer = opts?.mentions?.length ? resolveFeishuCardMentions(rawAnswer, opts.mentions).text : rawAnswer;
   const answer = parseStructuredAnswer(redact(effectiveAnswer));
@@ -478,7 +478,7 @@ export function renderFeishuFinalCard(
   }
   const footer = [
     s.status,
-    s.model && clip(s.model, 120),
+    opts?.showModel !== false && s.model && clip(s.model, 120),
     formatDuration(s.elapsedMs),
     `${s.toolCount} tools`,
     s.usage && `${(s.usage.inputTokens + s.usage.outputTokens).toLocaleString("en-US")} tokens`,

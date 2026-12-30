@@ -57,6 +57,7 @@ export interface FeishuBridgeOptions {
   createSession(sessionId: string, context?: FeishuSessionContext): FeishuSessionHost;
   reactions?: boolean;
   nativeCot?: boolean;
+  showModel?: boolean;
   replyInThread?: boolean;
   /** Require @mention for unanchored top-level group messages (default: true). Anchored threads admit follow-ups without @mention. */
   requireMention?: boolean;
@@ -82,6 +83,7 @@ export class FeishuSessionBridge {
   private readonly background = new Set<Promise<unknown>>();
   private readonly sessions = new Map<string, Conversation>();
   private readonly cotDisabledChats = new Set<string>();
+  private readonly modelDisplayDisabledChats = new Set<string>();
   private readonly chatModels = new Map<string, string>();
   private readonly unread = new Map<string, { count: number; after_ms: number; last_message_id?: string; mentions_others: boolean }>();
   private readonly history: FeishuHistory;
@@ -282,21 +284,29 @@ export class FeishuSessionBridge {
     return this.options.nativeCot !== false && Boolean(createCot && appendCot && completeCot);
   }
 
-  private cotEnabled(s: Conversation) {
-    if (!this.supportsCot()) return false;
-    if (s.chatType !== "p2p" && this.wiringCtrl) return this.wiringCtrl.getBinding(s.chatId)?.nativeCot !== false;
-    return !this.cotDisabledChats.has(s.chatId);
+  private chatFlag(s: Conversation, key: "nativeCot" | "showModel", disabled: Set<string>) {
+    return s.chatType !== "p2p" && this.wiringCtrl ? this.wiringCtrl.getBinding(s.chatId)?.[key] !== false : !disabled.has(s.chatId);
   }
-
-  private setCot(s: Conversation, nativeCot: boolean) {
+  private setChatFlag(s: Conversation, key: "nativeCot" | "showModel", value: boolean, disabled: Set<string>) {
     const wiring = s.chatType === "p2p" ? undefined : this.options.wiring;
-    if (wiring) {
-      const binding = wiring.store.get(s.chatId);
-      if (!binding?.wired) throw new Error("Chat is not wired");
-      const saved = wiring.store.set({ ...binding, nativeCot, updatedAt: new Date().toISOString() });
-      wiring.onBindingChange?.(saved);
-    } else if (nativeCot) this.cotDisabledChats.delete(s.chatId);
-    else this.cotDisabledChats.add(s.chatId);
+    if (!wiring) { if (value) disabled.delete(s.chatId); else disabled.add(s.chatId); return; }
+    const binding = wiring.store.get(s.chatId);
+    if (!binding?.wired) throw new Error("Chat is not wired");
+    const saved = wiring.store.set({ ...binding, [key]: value, updatedAt: new Date().toISOString() });
+    wiring.onBindingChange?.(saved);
+  }
+  private cotEnabled(s: Conversation) {
+    return this.supportsCot() && this.chatFlag(s, "nativeCot", this.cotDisabledChats);
+  }
+  private showModelEnabled(s: Conversation) {
+    return this.options.showModel !== false && this.chatFlag(s, "showModel", this.modelDisplayDisabledChats);
+  }
+  private async handleToggle(s: Conversation, cmd: string, argText: string, anchor: string | undefined, threadId: string | undefined, key: "nativeCot" | "showModel", disabled: Set<string>, enabled: boolean, title: string, status: (on: boolean) => string, unavailable: string) {
+    const arg = argText.trim().toLowerCase();
+    if (enabled && (arg === "on" || arg === "off")) this.setChatFlag(s, key, arg === "on", disabled);
+    const body = enabled ? status(this.chatFlag(s, key, disabled)) : unavailable;
+    await this.send(s, renderFeishuNoticeCard(body, { title, color: "blue" }), anchor, threadId);
+    return { status: "command" as const, sessionId: s.id, command: cmd };
   }
 
   private selectModel(s: Conversation, model: string) {
@@ -427,13 +437,12 @@ export class FeishuSessionBridge {
       return { status: "command", sessionId: s.id, command: "/stop" };
     }
     if (startsWithToken(commandText, "/cot")) {
-      const arg = commandText.slice(4).trim().toLowerCase();
-      const messages = getIMMessages(this.options.locale);
-      const supported = this.supportsCot();
-      if (supported && (arg === "on" || arg === "off")) this.setCot(s, arg === "on");
-      const body = supported ? messages.cotStatus(this.cotEnabled(s)) : messages.cotUnavailable;
-      await this.send(s, renderFeishuNoticeCard(body, { title: "CoT", color: "blue" }), msg.messageId, msg.threadId);
-      return { status: "command", sessionId: s.id, command: "/cot" };
+      const m = getIMMessages(this.options.locale);
+      return this.handleToggle(s, "/cot", commandText.slice(4), msg.messageId, msg.threadId, "nativeCot", this.cotDisabledChats, this.supportsCot(), "CoT", m.cotStatus, m.cotUnavailable);
+    }
+    if (startsWithToken(commandText, "/model-display")) {
+      const m = getIMMessages(this.options.locale);
+      return this.handleToggle(s, "/model-display", commandText.slice(14), msg.messageId, msg.threadId, "showModel", this.modelDisplayDisabledChats, this.options.showModel !== false, "Model display", m.modelDisplayStatus, m.modelDisplayDisabled);
     }
     if (startsWithToken(commandText, "/model")) {
       await this.handleModelCommand(s, commandText.slice(6), msg.messageId);
@@ -684,7 +693,7 @@ export class FeishuSessionBridge {
         if (terminalDelivered) return;
         const fallbackId = await deliverTerminalFallback({
           messenger, chatId: s.chatId, anchor, threadId, replyInThread: this.options.replyInThread,
-          snapshot: tracker.snapshot, outcome, answer, error: deliveryError,
+          snapshot: tracker.snapshot, outcome, answer, error: deliveryError, showModel: this.showModelEnabled(s),
           sendCard: card => this.send(s, card, anchor, threadId), onError: reportTerminalError,
         });
         terminalDelivered = true;
@@ -702,7 +711,7 @@ export class FeishuSessionBridge {
           return;
         }
         const mentions = await this.directory.forCard(s.chatId, this.options);
-        const card = renderFeishuFinalCard(tracker.snapshot, answer, { mentions });
+        const card = renderFeishuFinalCard(tracker.snapshot, answer, { mentions, showModel: this.showModelEnabled(s) });
         const outId = await this.send(s, card, anchor, threadId);
         terminalDelivered = true;
         this.recordBotMessage(s, outId);
