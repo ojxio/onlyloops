@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
-  createPersonalSendModule, FEISHU_SEND_HELP, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PERSONAL_SEND_COMMAND, PersonalSendLedger,
+  createPersonalSendModule, FEISHU_SEND_HELP, initQrLogin, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, parseCookieString, PERSONAL_SEND_COMMAND, PersonalSendLedger, pollQrLogin, savePersonalCredentialsFile, validateAndHydrateCredentials, type PersonalRegion,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
@@ -47,6 +47,7 @@ export function parseFeishuArgs(args: string[]) {
     "app-id": { type: "string" }, "bot-provider": { type: "string" },
     "sessions-dir": { type: "string" }, "chats-file": { type: "string" }, "mentions-file": { type: "string" },
     "personal-credentials": { type: "string" }, "personal-chats-file": { type: "string" },
+    region: { type: "string" }, "cookie-stdin": { type: "boolean" }, out: { type: "string" },
     as: { type: "string" }, to: { type: "string" }, text: { type: "string" },
     "reply-to": { type: "string" }, "in-thread": { type: "boolean" },
     mention: { type: "string", multiple: true }, "message-id": { type: "string" },
@@ -56,7 +57,7 @@ export function parseFeishuArgs(args: string[]) {
     if ([value].flat().some(v => typeof v === "string" && !v.trim())) throw new Error(`Empty --${key}`);
   }
   const [command = "", action, target] = positionals;
-  const commands = ["groups", "setup-card", "profile", "auth", "ids", "send", "recall", "start", "doctor", "up", "install", "status", "reload", "logs", "restart", "stop", "uninstall"];
+  const commands = ["groups", "setup-card", "profile", "auth", "ids", "send", "recall", "personal-login", "start", "doctor", "up", "install", "status", "reload", "logs", "restart", "stop", "uninstall"];
   if (command === "profile" && !values.help) {
     const valid = positionals.length === 1 || (action === "list" && positionals.length === 2) ||
       (action === "use" && positionals.length === 3 && target?.trim());
@@ -64,7 +65,7 @@ export function parseFeishuArgs(args: string[]) {
   } else if (!values.help && (positionals.length !== 1 || !commands.includes(command))) {
     throw new Error(`Usage: onlyloops feishu ${commands.join("|")} [options]`);
   }
-  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload", "send", "recall"].includes(command)) throw new Error("Unsupported --json command");
+  if (values.json && !["up", "groups", "setup-card", "doctor", "status", "reload", "send", "recall", "personal-login"].includes(command)) throw new Error("Unsupported --json command");
   if ((values.query || values.limit || values.cursor) && command !== "groups") throw new Error("Search options require groups");
   if (values.limit && (!/^\d+$/.test(values.limit) || +values.limit < 1 || +values.limit > 100)) throw new Error("Expected --limit 1..100");
   if (values.chat && command !== "setup-card") throw new Error("--chat requires setup-card");
@@ -81,6 +82,13 @@ export function parseFeishuArgs(args: string[]) {
   if (command !== "logs" && (values.follow || values.lines)) throw new Error("-n and -f require logs");
   const sendKeys = ["as", "to", "text", "reply-to", "in-thread", "mention"];
   const recallKeys = ["as", "message-id"];
+  const loginKeys = ["region", "cookie-stdin", "out"];
+  if (!values.help && Object.keys(values).some(key => loginKeys.includes(key)) && command !== "personal-login") {
+    throw new Error("Personal login options require onlyloops feishu personal-login");
+  }
+  if (values.region !== undefined && values.region !== "feishu" && values.region !== "lark") {
+    throw new Error("Expected --region feishu or lark");
+  }
   if (!values.help && Object.keys(values).some(key => sendKeys.includes(key) && command !== "send" && !(key === "as" && command === "recall"))) {
     throw new Error("Send options require onlyloops feishu send");
   }
@@ -88,7 +96,7 @@ export function parseFeishuArgs(args: string[]) {
     throw new Error("--message-id requires onlyloops feishu recall");
   }
   if (!["start", "up", "install", "doctor"].includes(command) && !values.help &&
-      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "owner", "json", ...(command === "send" ? sendKeys : []), ...(command === "recall" ? recallKeys : [])].includes(key))) {
+      Object.keys(values).some(key => !["profile", "lines", "follow", "app-id", "bot-provider", "query", "limit", "cursor", "chat", "owner", "json", ...(command === "send" ? sendKeys : []), ...(command === "recall" ? recallKeys : []), ...(command === "personal-login" ? loginKeys : [])].includes(key))) {
     throw new Error("Change startup options with onlyloops feishu up");
   }
   const appId = values["app-id"];
@@ -269,6 +277,15 @@ async function offerFeishuProvider(target: string) {
 async function dispatchFeishu(opts: Options, args: string[]) {
   if (opts.help && opts.command === "profile") return console.log(profileHelp);
   if (opts.help && (opts.command === "send" || opts.command === "recall")) return console.log(FEISHU_SEND_HELP);
+  if (opts.help && opts.command === "personal-login") {
+    return console.log([
+      "Usage: onlyloops feishu personal-login [--profile <name>] [--region feishu|lark] [--cookie-stdin] [--out <path>] [--json]",
+      "",
+      "Obtains Feishu/Lark Web personal credentials (pure TS, no Python/Avatar) and saves them with mode 0600.",
+      "Default mode prints a QR login payload and polls until confirmed on mobile.",
+      "Use --cookie-stdin to paste a Cookie header from stdin instead (never printed or logged).",
+    ].join("\n"));
+  }
   if (opts.help) { printSubcommandHelp("feishu"); return; }
   if (opts.command === "reload") {
     const outcome = requestHostReload();
@@ -360,6 +377,38 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   const identity = selector + (opts["bot-provider"] ? ` --bot-provider ${shellArg(opts["bot-provider"])}` : "");
   const messenger = new LarkCliMessenger(bot ? { appId: bot.appId, runner: bot.runner } : { profile });
   const search = `onlyloops feishu groups ${identity} --json`;
+  if (command === "personal-login") {
+    const region: PersonalRegion = opts.region === "lark" ? "lark" : "feishu";
+    const outPath = path.resolve(opts.out ?? path.join(resolveOnlyloopsHome(), "personal-send", `${encodeURIComponent(profile)}-credentials.json`));
+    let cookies;
+    if (opts["cookie-stdin"]) {
+      let raw = "";
+      for await (const chunk of process.stdin) raw += String(chunk);
+      cookies = parseCookieString(raw, region);
+    } else {
+      const qr = await initQrLogin({ region });
+      if (json) console.log(JSON.stringify({ event: "qr_ready", region, qr_content: qr.qrContent }));
+      else console.log(`Scan this QR payload with ${region === "lark" ? "Lark" : "Feishu"} mobile:\n${qr.qrContent}`);
+      cookies = await pollQrLogin({
+        session: qr,
+        onStatus: (status) => {
+          if (status === 2 && !json) console.error("Scanned; please confirm login on your phone.");
+        },
+      });
+    }
+    const creds = await validateAndHydrateCredentials({ cookies, region });
+    savePersonalCredentialsFile(outPath, creds);
+    if (json) {
+      emitResult("onlyloops feishu personal-login", {
+        code: "personal_credentials_saved",
+        data: { path: outPath, region, user_id: creds.user_id, has_app_key: Boolean(creds.app_key) },
+      });
+    } else {
+      console.log(`Saved personal credentials (mode 0600) to ${outPath} (user_id=${creds.user_id}).`);
+      console.log(`Next: onlyloops feishu up --owner ou_... --personal-credentials '${outPath.replaceAll("'", "'\\''")}'`);
+    }
+    return;
+  }
   if (command === "send" || command === "recall") {
     const identity = opts.as ?? "bot";
     if (identity !== "bot" && identity !== "me") {

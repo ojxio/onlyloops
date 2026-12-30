@@ -139,6 +139,7 @@ Commands
   restart, stop, uninstall          Manage the service (uninstall keeps logs)
   send --as bot|me ...              Send a message (bot via OpenAPI, me via owner-only confirmation card)
   recall --as bot|me ...            Recall a message (--message-id)
+  personal-login                    Obtain personal credentials (QR or --cookie-stdin, mode 0600)
   start, doctor                     Run in foreground or check bot access
 
   Group sessions can run read_unseen_scope_messages as a standalone Bash command to read unseen history.

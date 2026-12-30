@@ -336,8 +336,11 @@ Released under the [MIT License](LICENSE).
 onlyloops feishu send --as bot --to oc_CHAT --text "Hello" [--reply-to om_MSG] [--in-thread]
 onlyloops feishu recall --as bot --message-id om_MSG
 
+# First-time personal login (pure TS QR or --cookie-stdin, writes mode 0600)
+onlyloops feishu personal-login [--region feishu|lark] [--cookie-stdin] [--out <path>]
+
 # Opt in to native personal identity (requires --owner; zero Python/Avatar/OpenAPI --as user)
-onlyloops feishu up --owner ou_OWNER --personal-credentials ~/.onlyloops/personal-creds.json [--personal-chats-file chats-map.json]
+onlyloops feishu up --owner ou_OWNER --personal-credentials ~/.onlyloops/personal-send/default-credentials.json [--personal-chats-file chats-map.json]
 ```
 
 When `--personal-credentials` is configured, owner Feishu sessions also intercept:
