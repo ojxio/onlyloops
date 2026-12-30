@@ -17,6 +17,7 @@ import { FeishuReactionStateMachine } from "./feishu-reactions.js";
 import { FeishuMentionDirectory } from "./feishu-mentions.js";
 import { LarkCliMessenger, type LarkCliEventSource } from "./lark-cli.js";
 import { PersonalSendGate, type PersonalDraftRequest, type PersonalTransport } from "./personal-send.js";
+import type { PersonalScheduleRunner } from "./personal-schedule.js"; import type { PersonalSendStore } from "./personal-send-store.js";
 import { getIMMessages, type IMLocale } from "./i18n.js";
 import { deliverTerminalFallback } from "./feishu-delivery.js";
 import { FeishuOpenApiClient, type FeishuClientOptions, type FeishuMessenger, type FeishuQuotedMessage } from "./feishu-openapi.js";
@@ -33,7 +34,7 @@ export type FeishuInboundOutcome =
   | { status: "command"; sessionId: string; command: string }
   | { status: "wiring_handled" }
   | { status: "ready_replied"; sessionId: string }
-  | { status: "ignored"; reason: "addressed_elsewhere" | "duplicate" | "unmentioned_group" | "progress_card" | "empty_message" | "closing" };
+  | { status: "ignored"; reason: "addressed_elsewhere" | "duplicate" | "unmentioned_group" | "progress_card" | "own_personal_echo" | "empty_message" | "closing" };
 
 export type { FeishuSessionHost } from "./feishu-conversation.js";
 export interface FeishuSessionContext {
@@ -49,7 +50,8 @@ export interface FeishuBridgeOptions {
   withTurnContext?<T>(context: { chatId: string; messageId?: string }, run: () => Promise<T>): Promise<T>;
   messenger?: FeishuMessenger;
   profile?: string;
-  personalTransport?: PersonalTransport;
+  personalTransport?: PersonalTransport; personalGate?: PersonalSendGate; personalSchedule?: PersonalScheduleRunner;
+  personalStore?: PersonalSendStore; personalAccountId?: string; personalOwnerIds?: string[]; personalBotIds?: string[];
   personalTimeoutMs?: number;
   /** Hosts exposing the history command can skip automatic thread reads. */
   historyMode?: "on-demand" | "automatic";
@@ -121,20 +123,17 @@ export class FeishuSessionBridge {
         onError: options.onError,
       });
     }
-    if (options.personalTransport) {
-      this.personal = new PersonalSendGate({
-        messenger: this.messenger,
-        personalTransport: options.personalTransport,
-        timeoutMs: options.personalTimeoutMs,
-        onError: options.onError,
-      });
-    }
+    this.personal = options.personalGate ?? (options.personalTransport ? new PersonalSendGate({
+      messenger: this.messenger, personalTransport: options.personalTransport, accountId: options.personalAccountId,
+      ownerIds: options.personalOwnerIds ?? options.wiring?.ownerIds, botIds: options.personalBotIds,
+      store: options.personalStore, locale: options.locale, timeoutMs: options.personalTimeoutMs, onError: options.onError,
+      isAutoReplyGroup: id => (this.wiringCtrl?.getBinding(id)?.requireMention ?? this.options.requireMention ?? true) === false,
+      isAnchoredBotThread: id => this.anchors.isAnchoredThread(id),
+    }) : undefined);
   }
 
   private recordBotMessage(s: Conversation, messageId?: string) {
-    if (!messageId) return;
-    this.anchors.recordBotMessage(s.id, messageId);
-    addBounded(s.deliveredMessageIds, messageId);
+    if (!messageId) return; this.anchors.recordBotMessage(s.id, messageId); addBounded(s.deliveredMessageIds, messageId);
   }
 
   private rememberUnread(msg: FeishuMessage) {
@@ -203,6 +202,7 @@ export class FeishuSessionBridge {
     this.stop();
     for (const session of this.sessions.values()) this.stopTurn(session);
     await this.waitForBackgroundTasks();
+    await this.personal?.drain();
   }
   async sendAsMe(input: PersonalDraftRequest) {
     if (!this.personal) throw new Error("Personal send transport is not configured");
@@ -279,10 +279,7 @@ export class FeishuSessionBridge {
     this.options.gate.cancelSession(s.id);
   }
 
-  private supportsCot() {
-    const { createCot, appendCot, completeCot } = this.messenger;
-    return this.options.nativeCot !== false && Boolean(createCot && appendCot && completeCot);
-  }
+  private supportsCot() { const { createCot, appendCot, completeCot } = this.messenger; return this.options.nativeCot !== false && Boolean(createCot && appendCot && completeCot); }
 
   private chatFlag(s: Conversation, key: "nativeCot" | "showModel", disabled: Set<string>) {
     return s.chatType !== "p2p" && this.wiringCtrl ? this.wiringCtrl.getBinding(s.chatId)?.[key] !== false : !disabled.has(s.chatId);
@@ -295,12 +292,8 @@ export class FeishuSessionBridge {
     const saved = wiring.store.set({ ...binding, [key]: value, updatedAt: new Date().toISOString() });
     wiring.onBindingChange?.(saved);
   }
-  private cotEnabled(s: Conversation) {
-    return this.supportsCot() && this.chatFlag(s, "nativeCot", this.cotDisabledChats);
-  }
-  private showModelEnabled(s: Conversation) {
-    return this.options.showModel !== false && this.chatFlag(s, "showModel", this.modelDisplayDisabledChats);
-  }
+  private cotEnabled(s: Conversation) { return this.supportsCot() && this.chatFlag(s, "nativeCot", this.cotDisabledChats); }
+  private showModelEnabled(s: Conversation) { return this.options.showModel !== false && this.chatFlag(s, "showModel", this.modelDisplayDisabledChats); }
   private async handleToggle(s: Conversation, cmd: string, argText: string, anchor: string | undefined, threadId: string | undefined, key: "nativeCot" | "showModel", disabled: Set<string>, enabled: boolean, title: string, status: (on: boolean) => string, unavailable: string) {
     const arg = argText.trim().toLowerCase();
     if (enabled && (arg === "on" || arg === "off")) this.setChatFlag(s, key, arg === "on", disabled);
@@ -378,6 +371,7 @@ export class FeishuSessionBridge {
   }
 
   private async dispatch(msg: AdmittedMessage): Promise<FeishuInboundOutcome> {
+    if (this.personal?.isOwnPersonalEcho(msg.messageId)) return { status: "ignored", reason: "own_personal_echo" };
     let rawText = msg.text.trim();
     // Only the current human text or post body can carry a slash command.
     // Missing sender metadata, titles, cards, history and quoted text confer no authority.
@@ -746,7 +740,9 @@ export class FeishuSessionBridge {
     const toast = (type: "info" | "error", content: string) => ({ toast: { type, content } });
     if (!action) return toast("error", "Invalid action");
     try {
-      if ("draftId" in action) return await this.personal?.handleAction(action) ? toast("info", "Decision received") : toast("error", "Draft expired");
+      const m = getIMMessages(this.options.locale);
+      if ("draftId" in action) return await this.personal?.handleAction(action) ? toast("info", m.personalSendToastDecision) : toast("error", m.personalSendToastExpired);
+      if ("taskId" in action) return await this.options.personalSchedule?.handleCardAction(action) ? toast("info", m.personalSendToastDecision) : toast("error", m.personalSendToastExpired);
       if ("chatId" in action) {
         if (!this.wiringCtrl) return toast("error", "Wiring unavailable");
         return await this.wiringCtrl.handleCardAction(action);
