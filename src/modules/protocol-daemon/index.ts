@@ -9,7 +9,16 @@ import type { SandboxMode } from "../sandbox-guard/sandbox.js";
 
 import type { PeerContext, PeerExchangeBroker } from "../peer-exchange/index.js";
 import { handleMcpRpc, type McpBridgeManager } from "../mcp-bridge/index.js";
-import { SessionMesh, type SessionMeshOptions, type SessionSummary, type SessionSpec } from "../session-mesh/index.js";
+import {
+  SessionMesh,
+  type SessionMeshOptions,
+  type SessionRegistration,
+  type SessionSpec,
+  type SessionSummary,
+  type WakeItem,
+} from "../session-mesh/index.js";
+
+export { createLocalMeshHost, type LocalMeshHost, type LocalMeshHostOptions, type PreparedExternalSession } from "./local-mesh.js";
 
 export type ManagedSessionSummary = SessionSummary;
 export type ManagedSessionStatus = SessionSummary["status"];
@@ -22,6 +31,7 @@ export interface DaemonSessionFactory {
     model?: string;
     providerId?: string;
     sandboxMode?: SandboxMode;
+    parentSessionId?: string;
     sessionToken?: string;
     sessionEnv?: Record<string, string>;
   }): OnlyLoopsKernel;
@@ -32,18 +42,51 @@ export interface OnlyLoopsDaemonOptions {
   factory: DaemonSessionFactory;
   authToken?: string;
   defaultSandboxMode?: SandboxMode;
+  /** Restrict scoped session tokens to their own parent/child tree (recommended for shared multi-chat hosts). */
+  isolateSessionTrees?: boolean;
   peerBroker?: PeerExchangeBroker;
   peerContext?(sessionId: string): Omit<PeerContext, "sessionId" | "signal">;
   mcpBridge?: McpBridgeManager;
   meshOptions?: Omit<SessionMeshOptions, "createSession">;
 }
 
+export interface ExternalSessionRegistration {
+  sessionId: string;
+  sessionDir: string;
+  cwd: string;
+  name?: string;
+  sandboxMode?: SandboxMode;
+  kernel: SessionRegistration["kernel"];
+  sessionToken: string;
+  onWake?: (item: WakeItem) => void;
+  replaceExternal?: boolean;
+}
+
 interface ManagedSession {
-  kernel: OnlyLoopsKernel;
+  kernel: SessionRegistration["kernel"] & { cwd?: string };
   sseClients: Set<http.ServerResponse>;
   recentEvents: KernelEvent[];
   unsubscribe?: () => void;
+  external?: boolean;
 }
+
+const SCOPED_RPC_METHODS = new Set([
+  "sessions.peek",
+  "sessions.ask",
+  "sessions.spawn",
+  "sessions.steer",
+  "sessions.stop",
+  "sessions.wait",
+  "peers.list",
+  "peers.ask",
+  "peers.watch",
+  "peers.tell",
+  "mcp.servers",
+  "mcp.tools",
+  "mcp.call",
+  "mcp.resources",
+  "mcp.read",
+]);
 
 /**
  * Daemon-first control plane (App-Server).
@@ -61,8 +104,11 @@ export class OnlyLoopsDaemon {
   private readonly factory: DaemonSessionFactory;
   private readonly sessions = new Map<string, ManagedSession>();
   private readonly sessionTokens = new Map<string, string>();
+  private readonly tokenBySession = new Map<string, string>();
   private readonly defaultSandboxMode?: SandboxMode;
+  private readonly isolateSessionTrees: boolean;
   private daemonUrl?: string;
+  private unixSocketPath?: string;
   private server?: http.Server;
 
   constructor(options: OnlyLoopsDaemonOptions) {
@@ -72,9 +118,22 @@ export class OnlyLoopsDaemon {
     this.mcp = options.mcpBridge;
     this.peerContext = options.peerContext;
     this.defaultSandboxMode = options.defaultSandboxMode;
-    this.mesh = new SessionMesh({ ...options.meshOptions, createSession: spec => this.createRegistration(spec) });
+    this.isolateSessionTrees = Boolean(options.isolateSessionTrees);
+    const userOnExit = options.meshOptions?.onSessionExit;
+    this.mesh = new SessionMesh({
+      ...options.meshOptions,
+      createSession: spec => this.createRegistration(spec),
+      onSessionExit: sessionId => {
+        this.releaseManagedSession(sessionId);
+        userOnExit?.(sessionId);
+      },
+    });
     this.authToken = options.authToken ?? crypto.randomBytes(16).toString("hex");
     fs.mkdirSync(this.sessionsRoot, { recursive: true });
+  }
+
+  get url(): string | undefined {
+    return this.daemonUrl;
   }
 
   async listenTcp(port = 0, host = "127.0.0.1"): Promise<{ host: string; port: number; url: string }> {
@@ -86,10 +145,11 @@ export class OnlyLoopsDaemon {
     const addr = server.address();
     const actualPort = typeof addr === "object" && addr ? addr.port : port;
     this.daemonUrl = `http://${host.includes(":") ? `[${host}]` : host}:${actualPort}`;
+    this.unixSocketPath = undefined;
     return { host, port: actualPort, url: this.daemonUrl };
   }
 
-  async listenUnix(socketPath: string): Promise<{ socketPath: string }> {
+  async listenUnix(socketPath: string): Promise<{ socketPath: string; url: string }> {
     const resolved = path.resolve(socketPath);
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
     if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
@@ -98,16 +158,27 @@ export class OnlyLoopsDaemon {
       server.once("error", reject);
       server.listen(resolved, () => resolve());
     });
-    return { socketPath: resolved };
+    try {
+      fs.chmodSync(resolved, 0o600);
+    } catch {
+      // Best-effort on filesystems that ignore POSIX socket permissions.
+    }
+    this.unixSocketPath = resolved;
+    this.daemonUrl = `unix://${resolved}`;
+    return { socketPath: resolved, url: this.daemonUrl };
   }
 
   async close(): Promise<void> {
     this.sessionTokens.clear();
+    this.tokenBySession.clear();
     this.daemonUrl = undefined;
     this.peers?.close();
+    const kernelsToClose = Array.from(this.sessions.values())
+      .filter(s => !s.external)
+      .map(s => s.kernel.close?.());
     await Promise.allSettled([
       this.mesh.close(),
-      ...Array.from(this.sessions.values(), s => s.kernel.close?.()),
+      ...kernelsToClose,
       this.mcp?.close(),
     ]);
     for (const s of this.sessions.values()) {
@@ -116,9 +187,15 @@ export class OnlyLoopsDaemon {
       s.unsubscribe?.();
     }
     this.sessions.clear();
-    if (!this.server) return;
-    await new Promise<void>((resolve) => this.server!.close(() => resolve()));
-    this.server = undefined;
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = undefined;
+    }
+    if (this.unixSocketPath) {
+      const sock = this.unixSocketPath;
+      this.unixSocketPath = undefined;
+      try { fs.unlinkSync(sock); } catch { /* already removed */ }
+    }
   }
 
   listSessions(): ManagedSessionSummary[] {
@@ -127,6 +204,65 @@ export class OnlyLoopsDaemon {
 
   createManagedSession(params: SessionSpec): ManagedSessionSummary {
     return this.mesh.registerSession(this.createRegistration(params));
+  }
+
+  registerExternalSession(params: ExternalSessionRegistration): ManagedSessionSummary {
+    const cwd = path.resolve(params.cwd);
+    const managed: ManagedSession = {
+      kernel: params.kernel,
+      sseClients: new Set(),
+      recentEvents: [],
+      external: true,
+    };
+    const onRegistered = () => {
+      this.trackManagedSession(params.sessionId, params.sessionToken, managed);
+    };
+    return this.mesh.registerSession(
+      {
+        sessionId: params.sessionId,
+        sessionDir: params.sessionDir,
+        cwd,
+        name: params.name,
+        sandboxMode: params.sandboxMode ?? this.defaultSandboxMode,
+        kernel: params.kernel,
+        external: true,
+        onWake: params.onWake,
+        onRegistered,
+      },
+      { replaceExternal: params.replaceExternal ?? true },
+    );
+  }
+
+  private trackManagedSession(sessionId: string, sessionToken: string, managed: ManagedSession): void {
+    const prevToken = this.tokenBySession.get(sessionId);
+    if (prevToken) this.sessionTokens.delete(prevToken);
+    managed.unsubscribe = managed.kernel.subscribe?.((ev) => {
+      managed.recentEvents.push(ev);
+      if (managed.recentEvents.length > 200) managed.recentEvents.shift();
+
+      const payload = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`;
+      for (const res of managed.sseClients) {
+        res.write(payload);
+      }
+    });
+    this.sessions.set(sessionId, managed);
+    this.sessionTokens.set(sessionToken, sessionId);
+    this.tokenBySession.set(sessionId, sessionToken);
+  }
+
+  private releaseManagedSession(sessionId: string): void {
+    const token = this.tokenBySession.get(sessionId);
+    if (token) {
+      this.sessionTokens.delete(token);
+      this.tokenBySession.delete(sessionId);
+    }
+    const managed = this.sessions.get(sessionId);
+    if (!managed) return;
+    for (const client of managed.sseClients) client.end();
+    managed.sseClients.clear();
+    managed.unsubscribe?.();
+    managed.unsubscribe = undefined;
+    this.sessions.delete(sessionId);
   }
 
   private createRegistration(params: SessionSpec) {
@@ -150,6 +286,7 @@ export class OnlyLoopsDaemon {
       model: params.model,
       providerId: params.providerId,
       sandboxMode,
+      parentSessionId: params.parentSessionId,
     });
 
     const managed: ManagedSession = {
@@ -159,17 +296,7 @@ export class OnlyLoopsDaemon {
     };
 
     const onRegistered = () => {
-      managed.unsubscribe = kernel.subscribe((ev) => {
-        managed.recentEvents.push(ev);
-        if (managed.recentEvents.length > 200) managed.recentEvents.shift();
-
-        const payload = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`;
-        for (const res of managed.sseClients) {
-          res.write(payload);
-        }
-      });
-      this.sessions.set(sessionId, managed);
-      this.sessionTokens.set(sessionToken, sessionId);
+      this.trackManagedSession(sessionId, sessionToken, managed);
     };
     return { sessionId, cwd, sessionDir, name: params.name, sandboxMode, kernel, onRegistered };
   }
@@ -237,8 +364,9 @@ export class OnlyLoopsDaemon {
 
       if (action === "steer" && method === "POST") {
         try {
+          if (!managed.kernel.steer) return sendJson(res, 400, { error: "Session does not support steering" });
           const body = await readJsonBody(req);
-          const input = parseDaemonPromptBody(body, "message", managed.kernel.cwd);
+          const input = parseDaemonPromptBody(body, "message", managed.kernel.cwd ?? process.cwd());
           managed.kernel.steer(input);
           return sendJson(res, 200, { ok: true });
         } catch (err) {
@@ -255,7 +383,7 @@ export class OnlyLoopsDaemon {
         let promptInput: UserPromptInput;
         try {
           const body = await readJsonBody(req);
-          promptInput = parseDaemonPromptBody(body, "prompt", managed.kernel.cwd);
+          promptInput = parseDaemonPromptBody(body, "prompt", managed.kernel.cwd ?? process.cwd());
           if ((typeof promptInput === "string" && !promptInput.trim()) || (Array.isArray(promptInput) && promptInput.length === 0)) {
             return sendJson(res, 400, { error: "prompt or images is required" });
           }
@@ -276,10 +404,15 @@ export class OnlyLoopsDaemon {
       const id = rpc.id ?? null;
       const rpcMethod = String(rpc.method ?? "");
       const params = (rpc.params as Record<string, unknown> | undefined) ?? {};
+      const isolateTrees = Boolean(authSessionId && this.isolateSessionTrees);
       if (rpcMethod === "sessions.list") {
-        return sendJson(res, 200, { jsonrpc: "2.0", id, result: { sessions: this.listSessions() } });
+        return sendJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: { sessions: this.mesh.listSessions({ viewerSessionId: authSessionId, isolateTrees }) },
+        });
       }
-      if (authSessionId && !["sessions.peek", "sessions.ask", "sessions.spawn", "peers.list", "peers.ask", "peers.watch", "peers.tell", "mcp.servers", "mcp.tools", "mcp.call", "mcp.resources", "mcp.read"].includes(rpcMethod)) {
+      if (authSessionId && !SCOPED_RPC_METHODS.has(rpcMethod)) {
         return sendJson(res, 403, { error: "Session token requires a mesh RPC" });
       }
       const actor = (field: string) => {
@@ -310,8 +443,7 @@ export class OnlyLoopsDaemon {
             try {
               const waitFor = params.waitFor;
               if (waitFor !== undefined && waitFor !== "all" && waitFor !== "any") throw new Error("Invalid waitFor");
-              const waitMs = optionalNumber(params.waitMs, "waitMs");
-              if (waitMs !== undefined && (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 2147483647)) throw new Error("Invalid waitMs");
+              const waitMs = parseWaitMs(params.waitMs);
               const hostCtx = this.peerContext?.(sessionId);
               const reqChat = optionalText(params.chatId, "chatId");
               const chatId = hostCtx?.chatId ?? reqChat;
@@ -355,6 +487,7 @@ export class OnlyLoopsDaemon {
             result = this.mesh.peekSession(requiredText(params.sessionRef, "sessionRef"), {
               turns: optionalNumber(params.turns, "turns"),
               viewerSessionId: actor("viewerSessionId"),
+              isolateTrees,
             });
             break;
           case "sessions.ask":
@@ -362,8 +495,41 @@ export class OnlyLoopsDaemon {
               fromSessionId: requiredText(actor("fromSessionId"), "fromSessionId"),
               to: requiredText(params.to, "to"), question: requiredText(params.question, "question"),
               urgent: optionalBoolean(params.urgent, "urgent"), waitMs: optionalNumber(params.waitMs, "waitMs"),
+              isolateTrees,
             });
             break;
+          case "sessions.steer":
+            result = this.mesh.steerSession({
+              fromSessionId: actor("fromSessionId"),
+              to: requiredText(params.to, "to"),
+              message: requiredText(params.message, "message"),
+              isolateTrees,
+            });
+            break;
+          case "sessions.stop":
+            result = await this.mesh.stopSession({
+              fromSessionId: actor("fromSessionId"),
+              to: requiredText(params.to, "to"),
+              isolateTrees,
+            });
+            break;
+          case "sessions.wait": {
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            res.once("close", abort);
+            try {
+              result = await this.mesh.waitSession({
+                viewerSessionId: actor("viewerSessionId"),
+                to: requiredText(params.to, "to"),
+                waitMs: parseWaitMs(params.waitMs),
+                signal: controller.signal,
+                isolateTrees,
+              });
+            } finally {
+              res.off("close", abort);
+            }
+            break;
+          }
           case "sessions.spawn": {
             const parentSessionId = requiredText(actor("parentSessionId"), "parentSessionId");
             const requestedSandboxMode = parseSandboxMode(params.sandboxMode);
@@ -472,6 +638,11 @@ function optionalNumber(value: unknown, field: string) {
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`Invalid ${field}`);
   return value;
+}
+function parseWaitMs(value: unknown): number | undefined {
+  const n = optionalNumber(value, "waitMs");
+  if (n !== undefined && (!Number.isSafeInteger(n) || n < 0 || n > 2147483647)) throw new Error("Invalid waitMs");
+  return n;
 }
 function optionalBoolean(value: unknown, field: string) {
   if (value === undefined || typeof value === "boolean") return value;

@@ -34,7 +34,7 @@ import {
   createSessionCloser,
   createSessionExtensionsRuntime,
   installSessionSignalHandlers,
-  createIMAdapterModule,
+  createIMAdapterModule, createLocalMeshHost,
   createMeterXRayModule,
   discoverLocalProviders,
   discoverPromptTemplates,
@@ -256,8 +256,18 @@ async function main(): Promise<void> {
   }
 
   if (parsed.command === "acp" || parsed.command === "daemon") requireProvider();
+  const createMeshHost = (isolateSessionTrees: boolean, cleanups?: Array<() => Promise<void>>) =>
+    createLocalMeshHost({ sessionsRoot, defaultSandboxMode: sandboxMode, isolateSessionTrees, factory: {
+      createSession: ({ sessionId: id, cwd: scwd, sessionDir: sdir, model: m, providerId: p, sandboxMode: s, sessionToken, sessionEnv }) => {
+        const ext = createSessionExtensionsRuntime({ cwd: scwd, enabled: extensionsEnabled, allowProjectExtensions: projectTrustOverride, extraPaths: cliExtensionPaths, extraPathsBaseDir: cwd, autoLoad: true, onHookError: logExtHookError, onLoadError: logExtLoadError });
+        if (ext) cleanups?.push(ext.close);
+        return assembleKernel({ sessionId: id, sessionDir: sdir, cwd: scwd, memorySearchSessionsRoot: sessionsRoot, memorySearch: settings.memorySearch, model: m ?? model, providerId: p ?? providerId, reasoningEffort, promptCacheKey, contextWindow, maxTurns, sandboxMode: s ?? sandboxMode, allowNetwork, appendSystemPrompt, extraModules: ext ? [ext.module] : undefined, extraEnv: sessionEnv, extraSecrets: sessionToken ? [sessionToken] : undefined }).kernel;
+      },
+    } });
   if (parsed.command === "acp") {
     const cleanups: Array<() => Promise<void>> = [];
+    const acpMesh = createMeshHost(true, cleanups);
+    cleanups.push(() => acpMesh.close());
     const server = new AcpServer({
       sessionsRoot,
       onClose: async () => { await Promise.allSettled(cleanups.splice(0).map((fn) => fn())); },
@@ -286,23 +296,17 @@ async function main(): Promise<void> {
             }
             cleanups.push(extRuntime.close);
           }
+          const meshSession = await acpMesh.prepareAsync(sessionId);
           const assembled = assembleKernel({
-            sessionId,
-            sessionDir,
-            cwd: sessionCwd,
+            sessionId, sessionDir, cwd: sessionCwd,
             memorySearchSessionsRoot: sessionsRoot, memorySearch: settings.memorySearch,
-            model,
-            providerId,
-            reasoningEffort,
-            promptCacheKey,
-            contextWindow,
-            maxTurns,
-            sandboxMode,
+            model, providerId, reasoningEffort, promptCacheKey, contextWindow, maxTurns, sandboxMode,
             allowNetwork, appendSystemPrompt: sessionPrompt ?? appendSystemPrompt,
             extraModules: extRuntime ? [extRuntime.module] : undefined,
-            extraEnv: mcpRuntime?.extraEnv,
-            extraSecrets: mcpRuntime?.extraSecrets,
+            extraEnv: { ...mcpRuntime?.extraEnv, ...meshSession?.sessionEnv },
+            extraSecrets: [...(mcpRuntime?.extraSecrets ?? []), ...(meshSession ? [meshSession.sessionToken] : [])],
           });
+          if (meshSession) acpMesh.register({ sessionId, sessionDir, cwd: sessionCwd, sandboxMode, kernel: assembled.kernel, sessionToken: meshSession.sessionToken });
           const allProviders = assembled.discoveryRouter.router.listProviders();
           const scopedProviders = providerId
             ? allProviders.filter((p) => p.id === providerId || p.id.endsWith(`:${providerId}`))
@@ -478,27 +482,19 @@ async function main(): Promise<void> {
     oauthTokensPath: mcpOAuthTokensPath,
   });
 
+  const meshHost = createMeshHost(false);
+  const meshSession = await meshHost.prepareAsync(sessionId);
   const { kernel, discoveryRouter, treeMod, meterMod } = assembleKernel({
-    sessionId,
-    sessionDir,
-    cwd,
-    model,
-    providerId,
-    reasoningEffort,
-    promptCacheKey,
-    contextWindow,
-    maxTurns,
-    sandboxMode,
+    sessionId, sessionDir, cwd, model, providerId, reasoningEffort, promptCacheKey, contextWindow, maxTurns, sandboxMode,
     allowNetwork, appendSystemPrompt,
-    loadUserInstructions: loadUserInstructionsFlag,
-    loadProjectInstructions: loadProjectInstructionsFlag,
+    loadUserInstructions: loadUserInstructionsFlag, loadProjectInstructions: loadProjectInstructionsFlag,
     memorySearchSessionsRoot: sessionsRoot, memorySearch: parsed.flags["im-json"] || parsed.flags["feishu-json"] ? false : settings.memorySearch,
     extraModules,
-    extraEnv: mcpRuntime?.extraEnv,
-    extraSecrets: mcpRuntime?.extraSecrets,
+    extraEnv: { ...mcpRuntime?.extraEnv, ...meshSession?.sessionEnv },
+    extraSecrets: [...(mcpRuntime?.extraSecrets ?? []), ...(meshSession ? [meshSession.sessionToken] : [])],
   });
-
-  const closeSession = createSessionCloser({ kernel, extensionRegistry, mcpRuntime });
+  if (meshSession) meshHost.register({ sessionId, sessionDir, cwd, sandboxMode, kernel, sessionToken: meshSession.sessionToken });
+  const closeSession = createSessionCloser({ kernel, extensionRegistry, mcpRuntime, meshHost });
 
   if (promptInput !== undefined) {
     const clearSignals = installSessionSignalHandlers(closeSession);

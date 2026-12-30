@@ -34,7 +34,7 @@ const groups: Record<string, [string, string][]> = {
     ["tree <sessionId>", "Render JSONL tree of branches in a session"],
     ["fork <sessionId> [entryId]", "Fork a session branch into a new session"],
     ["xray <sessionId>", "Inspect model self-edits to transcript.json & tree"],
-    ["session <list|peek|ask|spawn>", "Communicate with live daemon sessions"],
+    ["session <list|peek|ask|spawn|steer|stop|wait>", "Manage and coordinate live sub-agent sessions"],
   ],
   "Integrations": [
     ["acp", "Run ACP v1 JSON-RPC server over stdio"],

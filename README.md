@@ -275,8 +275,15 @@ Ask OnlyLoops to add a capability or write an extension under `~/.onlyloops/exte
 # Single headless run inside OS native sandbox (Linux bwrap / macOS Seatbelt)
 onlyloops -p "Inspect this repository and summarize its test setup" --sandbox workspace-write
 
-# Daemon control plane (HTTP JSON-RPC + SSE)
+# Daemon control plane (HTTP JSON-RPC + SSE, or --socket /path/to.sock)
 onlyloops daemon --port 4180
+
+# Manage sub-agent sessions (auto-wired over a per-process Unix socket in CLI, ACP, and Feishu)
+onlyloops session spawn "Review the test failures" --name reviewer
+onlyloops session steer reviewer "Focus on tests/session-mesh.test.ts first"
+onlyloops session wait reviewer --wait-ms 30000
+onlyloops session peek reviewer --turns 3
+onlyloops session stop reviewer
 
 # Inspect background Bash jobs inside a session
 onlyloops jobs list

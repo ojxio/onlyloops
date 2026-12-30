@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OnlyLoopsDaemon, SessionMesh, type OnlyLoopsKernel, type RunResult, type SessionMeshOptions } from "../src/index.js";
+import { createLocalMeshHost, OnlyLoopsDaemon, SessionMesh, type OnlyLoopsKernel, type RunResult, type SessionMeshOptions } from "../src/index.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const fn of cleanups.splice(0).reverse()) fn(); vi.useRealTimers(); });
@@ -337,5 +337,177 @@ describe("session mesh", () => {
       expect(await rpc("ask", { fromSessionId: sessionId, to: "worker", question: "hello", waitMs: 100 })).toMatchObject({ status: "answered", answer: "reply to hello" });
       expect((await rpc("peek", { sessionRef: "worker", turns: 1 })).turns).toEqual([{ prompt: "hello", answer: "reply to hello" }]);
     } finally { await daemon.close(); }
+  });
+
+  it("steers an active direct child without aborting and rejects unauthorized callers", async () => {
+    const { mesh, add } = harness();
+    add("parent"); add("other");
+    const child = add("child", "worker", "parent");
+    expect(mesh.steerSession({ fromSessionId: "parent", to: "worker", message: "idle note" })).toEqual({
+      targetSessionId: "child", steered: false, active: false,
+    });
+    expect(child.steer).not.toHaveBeenCalled();
+
+    const release = child.hold();
+    const run = mesh.runTurn("child", "initial");
+    expect(() => mesh.steerSession({ fromSessionId: "other", to: "worker", message: "nope" })).toThrow(/direct parent/);
+    expect(() => mesh.steerSession({ fromSessionId: "parent", to: "parent", message: "self" })).toThrow(/Cannot steer self/);
+    expect(mesh.steerSession({ fromSessionId: "parent", to: "worker", message: "focus here" })).toEqual({
+      targetSessionId: "child", steered: true, active: true,
+    });
+    expect(child.steer).toHaveBeenCalledWith("focus here");
+    expect(child.abort).not.toHaveBeenCalled();
+    release();
+    await run;
+  });
+
+  it("stops a direct child idempotently, closes kernel, drains queue, and preserves exited peek", async () => {
+    const dir = temp();
+    const exited: string[] = [];
+    const closeFn = vi.fn(async () => {});
+    const childKernel = { ...kernel("child", dir), close: closeFn };
+    const parentKernel = kernel("parent", dir);
+    const mesh = new SessionMesh({
+      onSessionExit: id => exited.push(id),
+      createSession: () => ({ sessionId: "child", sessionDir: dir, cwd: dir, name: "worker", kernel: childKernel }),
+    });
+    cleanups.push(() => mesh.close());
+    mesh.registerSession({ sessionId: "parent", sessionDir: dir, cwd: dir, kernel: parentKernel });
+    mesh.registerSession({ sessionId: "other", sessionDir: dir, cwd: dir, kernel: kernel("other", dir) });
+
+    const release = childKernel.hold();
+    mesh.spawnSession({ parentSessionId: "parent", prompt: "long task", name: "worker" });
+    const queued = mesh.runTurn("child", "queued task");
+    const queuedRejected = expect(queued).rejects.toThrow(/Session exited/);
+    await expect(mesh.stopSession({ fromSessionId: "other", to: "worker" })).rejects.toThrow(/direct parent/);
+
+    const stopWait = mesh.waitSession({ viewerSessionId: "parent", to: "worker", waitMs: 5000 });
+    const stopPromise = mesh.stopSession({ fromSessionId: "parent", to: "worker" });
+    release();
+    const stopped = await stopPromise;
+    await queuedRejected;
+    expect(stopped).toEqual({ targetSessionId: "child", status: "exited", aborted: true, droppedQueued: 1 });
+    expect(childKernel.abort).toHaveBeenCalledTimes(1);
+    expect(closeFn).toHaveBeenCalledTimes(1);
+    expect(exited).toEqual(["child"]);
+    expect(mesh.peekSession("worker").session.status).toBe("exited");
+    expect(await stopWait).toMatchObject({ status: "settled", active: false, session: { status: "exited" } });
+    // Second stop is idempotent and no stray child_report wakes the parent.
+    expect(await mesh.stopSession({ fromSessionId: "parent", to: "worker" })).toEqual({
+      targetSessionId: "child", status: "exited", aborted: false, droppedQueued: 0,
+    });
+    await nextTick();
+    expect(parentKernel.run).not.toHaveBeenCalled();
+  });
+
+  it("waits on active and queued turns without polling and honors timeout and AbortSignal", async () => {
+    const { mesh, add } = harness();
+    add("parent");
+    const child = add("child", "worker", "parent");
+    expect(await mesh.waitSession({ viewerSessionId: "parent", to: "worker", waitMs: 0 })).toMatchObject({
+      status: "settled", active: false,
+    });
+
+    const release1 = child.hold();
+    const turn1 = mesh.runTurn("child", "first");
+    const release2 = child.hold();
+    const turn2 = mesh.runTurn("child", "second");
+
+    expect(await mesh.waitSession({ viewerSessionId: "parent", to: "worker", waitMs: 0 })).toMatchObject({
+      status: "timeout", active: true,
+    });
+    const ac = new AbortController();
+    const abortedWait = mesh.waitSession({ viewerSessionId: "parent", to: "worker", waitMs: 5000, signal: ac.signal });
+    ac.abort();
+    expect(await abortedWait).toMatchObject({ status: "timeout", active: true });
+
+    const waiting = mesh.waitSession({ viewerSessionId: "parent", to: "worker", waitMs: 5000 });
+    release1();
+    await turn1;
+    release2();
+    await turn2;
+    const settled = await waiting;
+    expect(settled.status).toBe("settled");
+    expect(settled.active).toBe(false);
+    expect(settled.turns.map(t => t.prompt)).toEqual(["first", "second"]);
+  });
+
+  it("isolates session trees on shared daemon and supports steer/wait/stop over Unix socket CLI", async () => {
+    const dir = temp();
+    const hostA = kernel("chat-a", dir);
+    const hostB = kernel("chat-b", dir);
+    const childKernels = new Map<string, ReturnType<typeof kernel> & { close: ReturnType<typeof vi.fn> }>();
+    const seenParents: Array<string | undefined> = [];
+    const meshHost = createLocalMeshHost({
+      sessionsRoot: dir,
+      isolateSessionTrees: true,
+      env: {},
+      factory: {
+        createSession: spec => {
+          seenParents.push(spec.parentSessionId);
+          const k = { ...kernel(spec.sessionId, spec.sessionDir), close: vi.fn(async () => {}) };
+          childKernels.set(spec.sessionId, k);
+          return k as unknown as OnlyLoopsKernel;
+        },
+      },
+    });
+    cleanups.push(() => { void meshHost.close(); });
+
+    const prepA = await meshHost.prepareAsync("chat-a");
+    const prepB = await meshHost.prepareAsync("chat-b");
+    expect(prepA?.daemonUrl.startsWith("unix://")).toBe(true);
+    const sockPath = prepA!.daemonUrl.slice("unix://".length);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(sockPath).mode & 0o777).toBe(0o600);
+    }
+    meshHost.register({ sessionId: "chat-a", sessionDir: dir, cwd: dir, kernel: hostA, sessionToken: prepA!.sessionToken });
+    meshHost.register({ sessionId: "chat-b", sessionDir: dir, cwd: dir, kernel: hostB, sessionToken: prepB!.sessionToken });
+
+    const capture = async (args: string[], flags: Record<string, string | boolean>) => {
+      const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await sessionCommand(args, flags);
+        return JSON.parse(String(spy.mock.calls.at(-1)?.[0] ?? "null"));
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const flagsA = { socket: sockPath, token: prepA!.sessionToken, from: "chat-a", json: true };
+    const flagsB = { socket: sockPath, token: prepB!.sessionToken, from: "chat-b", json: true };
+
+    const spawned = await capture(["spawn", "analyze repo"], { ...flagsA, name: "worker" });
+    expect(seenParents).toEqual(["chat-a"]);
+    const childId = spawned.sessionId as string;
+
+    // Tree isolation: chat-b cannot see, peek, steer, wait, or stop chat-a or its child.
+    expect((await capture(["list"], flagsA)).sessions.map((s: { sessionId: string }) => s.sessionId).sort()).toEqual(["chat-a", childId].sort());
+    expect((await capture(["list"], flagsB)).sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual(["chat-b"]);
+    await expect(capture(["peek", childId], flagsB)).rejects.toThrow(/not found/i);
+    await expect(capture(["steer", childId, "hi"], flagsB)).rejects.toThrow(/not found/i);
+    await expect(capture(["stop", childId], flagsB)).rejects.toThrow(/not found/i);
+
+    // Wait for child completion (external parent kernel.run is never raced by wake pump).
+    const waited = await capture(["wait", childId], { ...flagsA, "wait-ms": "2000" });
+    expect(waited).toMatchObject({ status: "settled", turns: [{ prompt: "analyze repo", answer: "reply to analyze repo" }] });
+    expect(hostA.run).not.toHaveBeenCalled();
+
+    // Stop child and verify socket cleanup on meshHost.close().
+    const stopped = await capture(["stop", childId], flagsA);
+    expect(stopped).toMatchObject({ targetSessionId: childId, status: "exited" });
+    expect(childKernels.get(childId)!.close).toHaveBeenCalledTimes(1);
+    await meshHost.close();
+    expect(fs.existsSync(sockPath)).toBe(false);
+  });
+
+  it("disables createLocalMeshHost when ONLYLOOPS_DAEMON_URL is already set", async () => {
+    const dir = temp();
+    const meshHost = createLocalMeshHost({
+      sessionsRoot: dir,
+      env: { ONLYLOOPS_DAEMON_URL: "http://127.0.0.1:4180" },
+      factory: { createSession: spec => kernel(spec.sessionId, spec.sessionDir) as unknown as OnlyLoopsKernel },
+    });
+    expect(meshHost.enabled).toBe(false);
+    expect(await meshHost.prepareAsync("parent")).toBeUndefined();
+    await meshHost.close();
   });
 });

@@ -83,10 +83,15 @@ export { AcpServer, type AcpServerOptions, type AcpSessionFactory } from "./modu
 
 export {
   OnlyLoopsDaemon,
+  createLocalMeshHost,
   type OnlyLoopsDaemonOptions,
   type ManagedSessionSummary,
   type ManagedSessionStatus,
   type DaemonSessionFactory,
+  type ExternalSessionRegistration,
+  type LocalMeshHost,
+  type LocalMeshHostOptions,
+  type PreparedExternalSession,
 } from "./modules/protocol-daemon/index.js";
 
 export * from "./modules/protocol-im/index.js";

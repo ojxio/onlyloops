@@ -16,11 +16,11 @@ import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
-  FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
+  createLocalMeshHost, FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
   loadOnlyloopsSettings, resolveOnlyloopsHome, resolveSessionDir,
-  type LarkCliEventOptions,
+  type LarkCliEventOptions, type SandboxMode,
 } from "./index.js";
 
 export { formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams };
@@ -459,6 +459,26 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   }
   const root = path.resolve(opts["sessions-dir"] ?? path.join(resolveOnlyloopsHome(), "sessions"));
   const gate = new ApprovalGate();
+  const guardian = createIMApprovalGuardian(gate);
+  const chatPolicies = new Map<string, { allowNetwork: boolean; sandboxMode: SandboxMode; model?: string; memorySearch: ReturnType<typeof resolveFeishuMemorySearchParams> }>();
+  const meshHost = createLocalMeshHost({
+    sessionsRoot: root,
+    isolateSessionTrees: true,
+    factory: {
+      createSession({ sessionId: childId, cwd: childCwd, sessionDir: childDir, model: m, sandboxMode: s, parentSessionId, sessionToken, sessionEnv }) {
+        const policy = parentSessionId ? chatPolicies.get(parentSessionId) : undefined;
+        const allowNetwork = policy ? policy.allowNetwork : !opts["no-net"];
+        const sandboxMode: SandboxMode = s ?? policy?.sandboxMode ?? opts.sandbox ?? "workspace-write";
+        return assembleKernel({
+          sessionId: childId, sessionDir: childDir, providers, cwd: childCwd,
+          model: m ?? policy?.model ?? model, sandboxMode, allowNetwork, guardian,
+          extraEnv: sessionEnv, extraSecrets: sessionToken ? [sessionToken] : undefined,
+          ...(policy?.memorySearch ?? { memorySearch: false }),
+        }).kernel;
+      },
+    },
+  });
+  await meshHost.start();
   const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
     messenger: bot && new LarkCliMessenger({ appId: bot.appId, runner: bot.runner }),
     nativeCot: !opts["no-native-cot"],
@@ -475,21 +495,40 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       }
       const cwd = path.resolve(opts.cwd ?? binding?.cwd ?? process.cwd());
       const memorySearchConfigured = context?.chatId ? loadOnlyloopsSettings({ cwd }).settings.memorySearch : false;
-      return assembleKernel({ ...resolveSessionDir(root, id), providers,
+      const memorySearch = resolveFeishuMemorySearchParams({
+        profile, chatId: context?.chatId, sessionsRoot: root, configured: memorySearchConfigured,
+      });
+      const resolved = resolveSessionDir(root, id);
+      const prepared = meshHost.prepare(id);
+      if (chatPolicies.size >= 1024 && !chatPolicies.has(id)) {
+        const oldest = chatPolicies.keys().next().value;
+        if (oldest !== undefined) chatPolicies.delete(oldest);
+      }
+      chatPolicies.set(id, { allowNetwork, sandboxMode, model: binding?.model ?? model, memorySearch });
+      const extraEnv = {
+        ...(context?.readUnseenScopeMessages ? { ONLYLOOPS_FEISHU_HISTORY_COMMAND: FEISHU_HISTORY_COMMAND } : {}),
+        ...prepared?.sessionEnv,
+      };
+      const kernel = assembleKernel({
+        ...resolved, providers,
         ...(context?.readUnseenScopeMessages ? {
           extraModules: [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })],
-          extraEnv: { ONLYLOOPS_FEISHU_HISTORY_COMMAND: FEISHU_HISTORY_COMMAND },
         } : {}),
+        ...(Object.keys(extraEnv).length ? { extraEnv } : {}),
+        ...(prepared ? { extraSecrets: [prepared.sessionToken] } : {}),
         cwd, model: binding?.model ?? model,
-        sandboxMode, allowNetwork, guardian: createIMApprovalGuardian(gate),
-        ...resolveFeishuMemorySearchParams({
-          profile,
-          chatId: context?.chatId,
-          sessionsRoot: root,
-          configured: memorySearchConfigured,
-        }),
+        sandboxMode, allowNetwork, guardian,
+        ...memorySearch,
       }).kernel;
+      if (prepared) {
+        meshHost.register({ sessionId: id, sessionDir: resolved.sessionDir, cwd, sandboxMode, kernel, sessionToken: prepared.sessionToken });
+      }
+      return kernel;
     },
   });
-  await serveFeishu(bridge, { profile, authorize, subscribe: bot?.subscribe, botIds: details.botIds });
+  try {
+    await serveFeishu(bridge, { profile, authorize, subscribe: bot?.subscribe, botIds: details.botIds });
+  } finally {
+    await meshHost.close();
+  }
 }

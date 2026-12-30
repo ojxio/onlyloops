@@ -317,9 +317,10 @@ export interface SessionCloserResources {
   kernel: Pick<OnlyLoopsKernel, "close">;
   extensionRegistry?: { dispose: () => Promise<void> };
   mcpRuntime?: { close: () => Promise<void> };
+  meshHost?: { close: () => Promise<void> };
 }
 
-/** Idempotent session teardown: closes the kernel before disposing extension/MCP runtimes. */
+/** Idempotent session teardown: closes the kernel before disposing extension/MCP/mesh runtimes. */
 export function createSessionCloser(resources: SessionCloserResources): () => Promise<void> {
   let closing: Promise<void> | undefined;
   return () => (closing ??= (async () => {
@@ -329,6 +330,7 @@ export function createSessionCloser(resources: SessionCloserResources): () => Pr
       await Promise.allSettled([
         resources.extensionRegistry?.dispose(),
         resources.mcpRuntime?.close(),
+        resources.meshHost?.close(),
       ]);
     }
   })());
