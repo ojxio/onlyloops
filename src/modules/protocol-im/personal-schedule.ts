@@ -40,6 +40,8 @@ export interface PersonalScheduleRunnerOptions {
   now?: () => number;
   isAutoReplyGroup?: (chatId: string) => boolean;
   isAnchoredBotThread?: (threadId: string) => boolean;
+  personalGate?: { recordSentEcho(receipt: { nativeMessageId?: string; messageId?: string }): void };
+  onVerifiedSend?: (receipt: PersonalSendReceipt) => void;
   onError?: (error: unknown) => void;
   onExecution?: (execution: PersonalExecutionRecord, task: PersonalTaskRecord) => void;
 }
@@ -64,6 +66,7 @@ export class PersonalScheduleRunner {
   private readonly botIds: Set<string>;
   private readonly now: () => number;
   private readonly inFlight = new Set<Promise<unknown>>();
+  private readonly reconcileCards = new Map<string, { taskId: string; chatId: string; cardMessageId: string }>();
   private timer?: NodeJS.Timeout;
   private ticking = false;
 
@@ -129,7 +132,7 @@ export class PersonalScheduleRunner {
       missGraceMs: this.options.missGraceMs ?? DEFAULT_MISS_GRACE_MS,
       targetId: verified.request.targetId,
       targetLabel: verified.request.targetLabel,
-      targetChatId: verified.request.targetId,
+      targetChatId: verified.request.openChatId ?? verified.request.targetId,
       payload: {
         text: verified.request.text,
         mentions: verified.request.mentions,
@@ -203,7 +206,7 @@ export class PersonalScheduleRunner {
       actorId: owner,
       targetId: verified.request.targetId,
       targetLabel: verified.request.targetLabel,
-      targetChatId: verified.request.targetId,
+      targetChatId: verified.request.openChatId ?? verified.request.targetId,
       payload: {
         text: verified.request.text,
         mentions: verified.request.mentions,
@@ -270,7 +273,11 @@ export class PersonalScheduleRunner {
       const task = store.getTask(action.taskId);
       if (!task || task.ownerActorId !== action.actorId) return false;
       const ver = store.getTaskVersion(action.taskId, action.version);
-      if (!ver || (ver.confirmChatId && ver.confirmChatId !== action.chatId) || (ver.confirmCardId && ver.confirmCardId !== action.cardMessageId)) {
+      if (
+        !ver ||
+        !ver.confirmChatId || !action.chatId || ver.confirmChatId !== action.chatId ||
+        !ver.confirmCardId || !action.cardMessageId || ver.confirmCardId !== action.cardMessageId
+      ) {
         return false;
       }
       const expired = store.expirePendingVersion(action.taskId, action.version, nowMs);
@@ -279,14 +286,27 @@ export class PersonalScheduleRunner {
     }
 
     if (action.kind === "personal_task_reconcile_sent" || action.kind === "personal_task_reconcile_skip") {
+      const bound = this.reconcileCards.get(action.executionId);
+      if (
+        !bound ||
+        bound.taskId !== action.taskId ||
+        !action.chatId || bound.chatId !== action.chatId ||
+        !action.cardMessageId || bound.cardMessageId !== action.cardMessageId
+      ) {
+        return false;
+      }
       const res = store.reconcileExecution({
         executionId: action.executionId,
+        taskId: action.taskId,
         actorId: action.actorId,
         resolution: action.kind === "personal_task_reconcile_sent" ? "confirmed_sent" : "confirmed_not_sent_skip",
         source: "owner_card_action",
         nowMs,
       });
-      if (res.ok) await deleteOld();
+      if (res.ok) {
+        this.reconcileCards.delete(action.executionId);
+        await deleteOld();
+      }
       return res.ok;
     }
 
@@ -303,12 +323,37 @@ export class PersonalScheduleRunner {
       const due = this.options.store.listDueTasks(nowMs, this.options.accountId);
       for (const task of due) {
         if (task.nextRunAtUtcMs === undefined) continue;
+        const activeVer = task.activeVersion !== undefined
+          ? this.options.store.getTaskVersion(task.taskId, task.activeVersion)
+          : undefined;
+        let ownershipOk = true;
+        if (activeVer && this.options.transport.resolveTarget) {
+          try {
+            const resolved = await this.options.transport.resolveTarget(activeVer.targetId, this.options.accountId);
+            const single = Array.isArray(resolved) ? (resolved.length === 1 ? resolved[0] : null) : resolved;
+            ownershipOk = Boolean(
+              single && single.id === activeVer.targetId && single.ownershipVerified === true &&
+              !single.isBotDm && !single.isMentionFreeGroup &&
+              !this.botIds.has(single.id) &&
+              !this.options.isAutoReplyGroup?.(single.id) &&
+              !(single.openChatId && this.options.isAutoReplyGroup?.(single.openChatId)),
+            );
+          } catch (error) {
+            this.options.onError?.(error);
+            ownershipOk = false;
+          }
+        }
         const claim = this.options.store.claimOnce({
           taskId: task.taskId,
           scheduledAtUtcMs: task.nextRunAtUtcMs,
           accountId: this.options.accountId,
           nowMs,
-          verifyTarget: (ver) => !this.options.isAutoReplyGroup?.(ver.targetId) && !this.botIds.has(ver.targetId),
+          verifyTarget: (ver) =>
+            ownershipOk &&
+            !this.botIds.has(ver.targetId) &&
+            !this.options.isAutoReplyGroup?.(ver.targetId) &&
+            !(ver.targetChatId && this.options.isAutoReplyGroup?.(ver.targetChatId)) &&
+            !(ver.payload?.threadId && this.options.isAnchoredBotThread?.(ver.payload.threadId)),
         });
         if (claim.outcome === "skipped_missed" && claim.execution && claim.task) {
           processed.push(claim.execution);
@@ -372,6 +417,8 @@ export class PersonalScheduleRunner {
             }
           }
           if (verified) {
+            this.options.personalGate?.recordSentEcho(verified);
+            this.options.onVerifiedSend?.(verified);
             updated = this.options.store.completeExecution(exec.executionId, "sent", {
               nativeMessageId: verified.nativeMessageId,
               messageId: verified.messageId,
@@ -407,6 +454,35 @@ export class PersonalScheduleRunner {
     this.stop();
     this.timer = setInterval(() => { void this.tick().catch((e) => this.options.onError?.(e)); }, intervalMs);
     this.timer.unref?.();
+  }
+
+  async draftReconcile(input: { executionId: string; ownerActorId: string; confirmChatId: string }): Promise<{ cardMessageId: string }> {
+    const owner = this.assertOwner(input.ownerActorId);
+    if (!isEphemeral(this.options.messenger)) {
+      throw new PersonalSendPreconditionError("Private reconciliation cards require Feishu ephemeral messaging", "ephemeral_unavailable");
+    }
+    const exec = this.options.store.getExecution(input.executionId);
+    if (!exec || exec.status !== "unknown") {
+      throw new PersonalSendPreconditionError("Execution is not in unknown state", "not_unknown");
+    }
+    const task = this.options.store.getTask(exec.taskId);
+    const ver = task ? this.options.store.getTaskVersion(exec.taskId, exec.version) : undefined;
+    if (!task || !ver || task.ownerActorId !== owner) {
+      throw new PersonalSendPreconditionError("Task not found or unauthorized", "owner_unauthorized");
+    }
+    const card = renderFeishuPersonalTaskCard({
+      taskId: task.taskId, version: exec.version, mode: "reconcile", executionId: exec.executionId,
+      accountId: task.accountId, accountLabel: this.options.accountLabel,
+      targetId: ver.targetId, targetLabel: ver.targetLabel, kind: task.kind,
+      timezone: task.timezone, schedule: task.schedule, status: "unknown", locale: this.options.locale,
+    });
+    const cardMessageId = await this.options.messenger.sendEphemeralCard(input.confirmChatId, owner, card);
+    if (this.reconcileCards.size >= 1024) {
+      const oldest = this.reconcileCards.keys().next().value;
+      if (oldest !== undefined) this.reconcileCards.delete(oldest);
+    }
+    this.reconcileCards.set(exec.executionId, { taskId: task.taskId, chatId: input.confirmChatId, cardMessageId });
+    return { cardMessageId };
   }
 
   stop(): void {

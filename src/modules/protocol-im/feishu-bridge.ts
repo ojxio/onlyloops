@@ -127,6 +127,8 @@ export class FeishuSessionBridge {
       messenger: this.messenger, personalTransport: options.personalTransport, accountId: options.personalAccountId,
       ownerIds: options.personalOwnerIds ?? options.wiring?.ownerIds, botIds: options.personalBotIds,
       store: options.personalStore, locale: options.locale, timeoutMs: options.personalTimeoutMs, onError: options.onError,
+      isAutoReplyGroup: id => (this.wiringCtrl?.getBinding(id)?.requireMention ?? this.options.requireMention ?? true) === false,
+      isAnchoredBotThread: id => this.anchors.isAnchoredThread(id),
     }) : undefined);
   }
 

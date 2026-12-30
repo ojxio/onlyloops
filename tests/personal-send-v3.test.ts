@@ -433,3 +433,183 @@ describe("personal-send v3: scheduled authorization, DST rules, concurrency & re
     expect(store.getTaskVersion(task.taskId, 1)?.payload).toBeUndefined();
   });
 });
+
+describe("personal-send v3: PR #46 review regressions", () => {
+  const stores: PersonalSendStore[] = [];
+  afterEach(() => {
+    while (stores.length) stores.pop()!.close();
+  });
+
+  it("pauses active recurring task on unknown / crash recovery and blocks resume until reconciled", async () => {
+    let clock = Date.UTC(2026, 11, 30, 1, 0, 0);
+    const store = new PersonalSendStore(":memory:");
+    stores.push(store);
+    const messenger = makeEphemeralMessenger();
+    const { transport, sendAsMe } = makeTransport();
+    const runner = new PersonalScheduleRunner({
+      store, transport, messenger, accountId: "acct-1", ownerIds: ["owner"], now: () => clock,
+    });
+
+    const { task, cardMessageId } = await runner.draftCreate({
+      ownerActorId: "owner", confirmChatId: "c", kind: "recurring",
+      timezone: "Asia/Shanghai", schedule: { kind: "daily", hour: 9, minute: 0 },
+      startAtUtcMs: clock, maxRuns: 5, to: "groupA", text: "Ping",
+    });
+    expect(await runner.handleCardAction({
+      kind: "personal_task_confirm", taskId: task.taskId, version: 1,
+      actorId: "owner", chatId: "c", cardMessageId,
+    })).toBe(true);
+
+    // Ambiguous send -> unknown MUST pause the parent recurring task immediately.
+    sendAsMe.mockRejectedValueOnce(new Error("network drop"));
+    const [exec] = await runner.tick();
+    expect(exec!.status).toBe("unknown");
+    expect(store.getTask(task.taskId)).toMatchObject({ status: "paused", nextRunAtUtcMs: undefined });
+    expect(store.resumeTask(task.taskId, "owner", clock + 1000)).toMatchObject({ ok: false, reason: "unresolved_unknown" });
+
+    // Even after advancing to next day, paused task must NOT fire.
+    clock = Date.UTC(2026, 11, 31, 1, 0, 0);
+    expect(await runner.tick()).toHaveLength(0);
+    expect(sendAsMe).toHaveBeenCalledTimes(1);
+
+    // Reconcile via draftReconcile + strict callback binding -> then resume works.
+    const recCard = await runner.draftReconcile({ executionId: exec!.executionId, ownerActorId: "owner", confirmChatId: "c" });
+    expect(await runner.handleCardAction({
+      kind: "personal_task_reconcile_sent", taskId: "wrong-task", executionId: exec!.executionId,
+      actorId: "owner", chatId: "c", cardMessageId: recCard.cardMessageId,
+    })).toBe(false);
+    expect(await runner.handleCardAction({
+      kind: "personal_task_reconcile_sent", taskId: task.taskId, executionId: exec!.executionId,
+      actorId: "owner", chatId: "c", cardMessageId: "wrong-card",
+    })).toBe(false);
+    expect(await runner.handleCardAction({
+      kind: "personal_task_reconcile_sent", taskId: task.taskId, executionId: exec!.executionId,
+      actorId: "owner", chatId: "c", cardMessageId: recCard.cardMessageId,
+    })).toBe(true);
+    expect(store.resumeTask(task.taskId, "owner", clock + 2000).ok).toBe(true);
+
+    // Simulate process crash while committing -> recoverOnStartup pauses active task.
+    clock = Date.UTC(2027, 0, 1, 1, 0, 0);
+    const claimed = store.claimOnce({ taskId: task.taskId, scheduledAtUtcMs: clock, accountId: "acct-1", nowMs: clock });
+    expect(claimed.outcome).toBe("claimed");
+    expect(store.getTask(task.taskId)!.status).toBe("active");
+    expect(store.recoverOnStartup(clock + 100).unknownExecutions).toBe(1);
+    expect(store.getTask(task.taskId)).toMatchObject({ status: "paused", nextRunAtUtcMs: undefined });
+    expect(store.resumeTask(task.taskId, "owner", clock + 200)).toMatchObject({ ok: false, reason: "unresolved_unknown" });
+  });
+
+  it("fails closed on missing confirmCardId/confirmChatId for approve and cancel", async () => {
+    const store = new PersonalSendStore(":memory:");
+    stores.push(store);
+    const now = Date.UTC(2026, 11, 30, 0, 0, 0);
+    const { task } = store.createTask({
+      accountId: "acct-1", ownerActorId: "owner", kind: "once",
+      timezone: "UTC", schedule: { kind: "once", runAtUtcMs: now + 60_000 },
+      startAtUtcMs: now, targetId: "chat-a", payload: { text: "hi" },
+      confirmChatId: "c", confirmExpiresAtMs: now + 120_000, nowMs: now,
+    });
+    // confirmCardId is NOT set yet -> MUST fail closed.
+    expect(store.approveTaskVersion({ taskId: task.taskId, version: 1, actorId: "owner", accountId: "acct-1", confirmChatId: "c", confirmCardId: "any", nowMs: now }))
+      .toMatchObject({ ok: false, reason: "card_mismatch" });
+    store.setVersionCardId(task.taskId, 1, "card-1");
+    expect(store.approveTaskVersion({ taskId: task.taskId, version: 1, actorId: "owner", accountId: "acct-1", confirmChatId: undefined, confirmCardId: "card-1", nowMs: now }))
+      .toMatchObject({ ok: false, reason: "chat_mismatch" });
+
+    const messenger = makeEphemeralMessenger();
+    const { transport } = makeTransport();
+    const runner = new PersonalScheduleRunner({ store, transport, messenger, accountId: "acct-1", ownerIds: ["owner"], now: () => now });
+    expect(await runner.handleCardAction({
+      kind: "personal_task_cancel", taskId: task.taskId, version: 1, actorId: "owner", chatId: "c", cardMessageId: undefined,
+    })).toBe(false);
+    expect(store.getTask(task.taskId)!.status).toBe("pending_confirm");
+  });
+
+  it("wires anti-loop guards in FeishuSessionBridge, re-checks ownership at due time, and tracks scheduled echoes", async () => {
+    const messenger = makeEphemeralMessenger();
+    const { transport, sendAsMe } = makeTransport();
+    const bridge = new FeishuSessionBridge({
+      messenger, personalTransport: transport, personalAccountId: "acct-1",
+      personalOwnerIds: ["owner"], requireMention: false,
+      gate: new ApprovalGate(), createSession: vi.fn(),
+    });
+    // Global requireMention=false -> auto-reply group blocked by default bridge wiring.
+    const blocked = await bridge.sendAsMe({ sessionId: "s", ownerActorId: "owner", chatId: "c", to: "groupA", text: "hi" });
+    expect(blocked).toMatchObject({ status: "failed", errorCode: "self_trigger_auto_group" });
+
+    // Scheduled runner re-verifies ownership at due time and records echo IDs.
+    let clock = Date.UTC(2026, 11, 30, 0, 50, 0);
+    const store = new PersonalSendStore(":memory:");
+    stores.push(store);
+    const gate = new PersonalSendGate({ messenger, personalTransport: transport, accountId: "acct-1", ownerIds: ["owner"], store });
+    const runner = new PersonalScheduleRunner({
+      store, transport, messenger, accountId: "acct-1", ownerIds: ["owner"], personalGate: gate, now: () => clock,
+    });
+    const { task, cardMessageId } = await runner.draftCreate({
+      ownerActorId: "owner", confirmChatId: "c", kind: "recurring",
+      timezone: "Asia/Shanghai", schedule: { kind: "daily", hour: 9, minute: 0 },
+      startAtUtcMs: clock, maxRuns: 3, to: "groupA", text: "Scheduled ping",
+    });
+    await runner.handleCardAction({ kind: "personal_task_confirm", taskId: task.taskId, version: 1, actorId: "owner", chatId: "c", cardMessageId });
+
+    // Successful scheduled send records echo ID.
+    clock = Date.UTC(2026, 11, 30, 1, 0, 0);
+    await runner.tick();
+    expect(gate.isOwnPersonalEcho("nat-1")).toBe(true);
+
+    // Ownership revoked before next day -> due-time re-check pauses task without sending.
+    (transport.resolveTarget as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ id: "chat-a", ownershipVerified: false });
+    clock = Date.UTC(2026, 11, 31, 1, 0, 0);
+    await runner.tick();
+    expect(sendAsMe).toHaveBeenCalledTimes(1);
+    expect(store.getTask(task.taskId)).toMatchObject({ status: "paused", nextRunAtUtcMs: undefined });
+  });
+
+  it("replays durable draftKey across restarts, jumps multi-day missed backlog, and rejects editing terminal tasks", async () => {
+    const store = new PersonalSendStore(":memory:");
+    stores.push(store);
+    const messenger = makeEphemeralMessenger();
+    const { transport, sendAsMe } = makeTransport();
+
+    const gate1 = new PersonalSendGate({ messenger, personalTransport: transport, accountId: "acct-1", ownerIds: ["owner"], store });
+    const first = await gate1.draft({ sessionId: "s1", turnKey: "t1", ownerActorId: "owner", chatId: "c", to: "groupA", text: "Hello" });
+    await gate1.handleAction({ kind: "personal_send_once", draftId: first.draftId!, actorId: "owner", chatId: "c", cardMessageId: first.cardMessageId! });
+    expect((await first.outcome)!.status).toBe("sent");
+
+    // Fresh gate instance simulating restart -> MUST replay durable sent receipt without re-drafting.
+    const gate2 = new PersonalSendGate({ messenger, personalTransport: transport, accountId: "acct-1", ownerIds: ["owner"], store });
+    const replayed = await gate2.draft({ sessionId: "s1", turnKey: "t1", ownerActorId: "owner", chatId: "c", to: "groupA", text: "Hello" });
+    expect(replayed).toMatchObject({ status: "replayed", reused: true, draftId: first.draftId });
+    expect(sendAsMe).toHaveBeenCalledTimes(1);
+
+    // Multi-day downtime -> single skipped_missed jumping directly past now.
+    const start = Date.UTC(2026, 11, 1, 0, 50, 0);
+    const { task } = store.createTask({
+      accountId: "acct-1", ownerActorId: "owner", kind: "recurring",
+      timezone: "Asia/Shanghai", schedule: { kind: "daily", hour: 9, minute: 0 },
+      startAtUtcMs: start, targetId: "chat-a", payload: { text: "daily" },
+      confirmChatId: "c", confirmExpiresAtMs: start + 120_000, nowMs: start,
+    });
+    store.setVersionCardId(task.taskId, 1, "card-x");
+    store.approveTaskVersion({ taskId: task.taskId, version: 1, actorId: "owner", accountId: "acct-1", confirmChatId: "c", confirmCardId: "card-x", nowMs: start });
+    const fiveDaysLater = Date.UTC(2026, 11, 6, 2, 0, 0);
+    const skip = store.claimOnce({ taskId: task.taskId, scheduledAtUtcMs: Date.UTC(2026, 11, 1, 1, 0, 0), accountId: "acct-1", nowMs: fiveDaysLater });
+    expect(skip.outcome).toBe("skipped_missed");
+    expect(skip.task!.nextRunAtUtcMs).toBe(Date.UTC(2026, 11, 7, 1, 0, 0));
+
+    // Completed task cannot be edited (P2).
+    const once = store.createTask({
+      accountId: "acct-1", ownerActorId: "owner", kind: "once",
+      timezone: "UTC", schedule: { kind: "once", runAtUtcMs: start + 60_000 },
+      startAtUtcMs: start, targetId: "chat-a", payload: { text: "once" },
+      confirmChatId: "c", confirmExpiresAtMs: start + 120_000, nowMs: start,
+    });
+    store.setVersionCardId(once.task.taskId, 1, "card-o");
+    store.approveTaskVersion({ taskId: once.task.taskId, version: 1, actorId: "owner", accountId: "acct-1", confirmChatId: "c", confirmCardId: "card-o", nowMs: start });
+    store.claimOnce({ taskId: once.task.taskId, scheduledAtUtcMs: start + 60_000, accountId: "acct-1", nowMs: start + 60_000 });
+    expect(store.getTask(once.task.taskId)!.status).toBe("completed");
+    expect(store.beginEditTask({
+      taskId: once.task.taskId, actorId: "owner", targetId: "chat-a",
+      payload: { text: "edited" }, confirmChatId: "c", confirmExpiresAtMs: start + 240_000, nowMs: start + 70_000,
+    })).toMatchObject({ ok: false, reason: "completed" });
+  });
+});

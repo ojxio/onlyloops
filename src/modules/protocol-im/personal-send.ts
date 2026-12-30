@@ -73,7 +73,7 @@ export interface PersonalDraftRequest {
 }
 
 export interface PersonalDraftStartResult {
-  status: "pending" | "failed";
+  status: "pending" | "replayed" | "unknown" | "failed";
   draftId?: string;
   reused?: boolean;
   cardMessageId?: string;
@@ -167,6 +167,11 @@ export class PersonalSendGate {
 
   isOwnPersonalEcho(messageId?: string): boolean {
     return Boolean(messageId && this.echoIds.has(messageId));
+  }
+
+  recordSentEcho(receipt: { nativeMessageId?: string; messageId?: string }): void {
+    addEcho(this.echoIds, receipt.nativeMessageId);
+    addEcho(this.echoIds, receipt.messageId);
   }
 
   /** Always returns false: recipient allowlists are disabled on this channel. */
@@ -324,6 +329,30 @@ export class PersonalSendGate {
       replyInThread: verified.request.replyInThread,
       mentions: verified.request.mentions,
     });
+
+    // Durable replay guard: never re-draft or resend a sent/committing/unknown ledger entry.
+    const durable = store?.findDraftByKey(draftKey);
+    if (durable && (durable.status === "sent" || durable.status === "committing" || durable.status === "unknown")) {
+      const outcomeStatus = durable.status === "sent" ? "sent" : "unknown";
+      const errorCode = outcomeStatus === "unknown" ? (durable.errorCode ?? "durable_unresolved") : undefined;
+      return {
+        status: outcomeStatus === "sent" ? "replayed" : "unknown",
+        draftId: durable.draftId,
+        reused: true,
+        targetId: durable.targetId,
+        errorCode,
+        outcome: Promise.resolve({
+          status: outcomeStatus,
+          draftId: durable.draftId,
+          targetId: durable.targetId,
+          accountId: durable.accountId,
+          nativeMessageId: durable.nativeMessageId,
+          messageId: durable.messageId,
+          clientMessageKey: durable.clientMessageKey,
+          errorCode,
+        }),
+      };
+    }
 
     // Same turn + identical draft reuses the existing pending private card.
     const existing = this.pendingBySession.get(input.sessionId);

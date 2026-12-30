@@ -196,6 +196,9 @@ export class PersonalSendStore {
       const e1 = this.db.prepare(
         "UPDATE personal_executions SET status='unknown', original_status=COALESCE(original_status, 'committing'), error_code=COALESCE(error_code, 'process_restart'), finished_at_ms=? WHERE status='committing'",
       ).run(nowMs);
+      this.db.prepare(
+        "UPDATE personal_tasks SET status='paused', next_run_at_utc=NULL, updated_at_ms=? WHERE status='active' AND task_id IN (SELECT task_id FROM personal_executions WHERE status IN ('committing', 'unknown'))",
+      ).run(nowMs);
       return {
         unknownDrafts: Number(d1.changes),
         unknownExecutions: Number(e1.changes),
@@ -373,10 +376,10 @@ export class PersonalSendStore {
       ).get(input.taskId, input.version);
       if (!verRow) return { ok: false, reason: "version_missing" };
       const ver = rowToVersion(verRow);
-      if (ver.confirmChatId && ver.confirmChatId !== input.confirmChatId) {
+      if (!ver.confirmChatId || !input.confirmChatId || ver.confirmChatId !== input.confirmChatId) {
         return { ok: false, reason: "chat_mismatch" };
       }
-      if (ver.confirmCardId && ver.confirmCardId !== input.confirmCardId) {
+      if (!ver.confirmCardId || !input.confirmCardId || ver.confirmCardId !== input.confirmCardId) {
         return { ok: false, reason: "card_mismatch" };
       }
       if (ver.confirmExpiresAtMs !== undefined && now > ver.confirmExpiresAtMs) {
@@ -424,7 +427,9 @@ export class PersonalSendStore {
       const task = this.getTask(input.taskId);
       if (!task) return { ok: false, reason: "not_found" };
       if (task.ownerActorId !== input.actorId) return { ok: false, reason: "unauthorized" };
-      if (task.status === "revoked") return { ok: false, reason: "revoked" };
+      if (task.status === "revoked" || task.status === "completed" || task.status === "expired") {
+        return { ok: false, reason: task.status };
+      }
       const maxRow = this.db.prepare(
         "SELECT MAX(version) AS mv FROM personal_task_versions WHERE task_id=?",
       ).get(input.taskId);
@@ -519,6 +524,10 @@ export class PersonalSendStore {
       if (task.status === "revoked") return { ok: false, reason: "revoked" };
       if (task.status !== "paused") return { ok: false, reason: "not_paused" };
       if (task.activeVersion === undefined) return { ok: false, reason: "no_active_version" };
+      const unresolved = this.db.prepare(
+        "SELECT COUNT(*) AS cnt FROM personal_executions WHERE task_id=? AND status IN ('committing', 'unknown')",
+      ).get(taskId);
+      if (Number(unresolved?.cnt ?? 0) > 0) return { ok: false, reason: "unresolved_unknown" };
       if (task.endAtUtcMs !== undefined && nowMs > task.endAtUtcMs) {
         this.db.prepare("UPDATE personal_tasks SET status='expired', updated_at_ms=? WHERE task_id=?").run(nowMs, taskId);
         return { ok: false, reason: "expired" };
@@ -598,9 +607,10 @@ export class PersonalSendStore {
       const runsClaimed = late ? task.runsClaimed : task.runsClaimed + 1;
       const hitMax = task.kind === "once"
         || (task.maxRuns !== undefined && runsClaimed >= task.maxRuns);
+      const nextAfter = late ? Math.max(input.scheduledAtUtcMs + 60_000, now + 1) : input.scheduledAtUtcMs + 60_000;
       const nextRun = hitMax
         ? undefined
-        : nextOccurrenceUtc(task.schedule, task.timezone, input.scheduledAtUtcMs + 60_000, task.endAtUtcMs);
+        : nextOccurrenceUtc(task.schedule, task.timezone, nextAfter, task.endAtUtcMs);
       const nextStatus: PersonalTaskStatus = nextRun === undefined ? "completed" : "active";
 
       this.db.prepare(
@@ -643,7 +653,13 @@ export class PersonalSendStore {
         nowMs,
         executionId,
       );
-      return this.getExecution(executionId);
+      const updated = this.getExecution(executionId);
+      if (status === "unknown" && updated?.status === "unknown") {
+        this.db.prepare(
+          "UPDATE personal_tasks SET status='paused', next_run_at_utc=NULL, updated_at_ms=? WHERE task_id=? AND status='active'",
+        ).run(nowMs, updated.taskId);
+      }
+      return updated;
     });
   }
 
@@ -653,6 +669,7 @@ export class PersonalSendStore {
    */
   reconcileExecution(input: {
     executionId: string;
+    taskId?: string;
     actorId: string;
     resolution: "confirmed_sent" | "confirmed_not_sent_skip";
     source: string;
@@ -662,6 +679,9 @@ export class PersonalSendStore {
     return this.tx(() => {
       const exec = this.getExecution(input.executionId);
       if (!exec) return { ok: false, reason: "not_found" };
+      if (input.taskId !== undefined && exec.taskId !== input.taskId) {
+        return { ok: false, reason: "task_mismatch" };
+      }
       const task = this.getTask(exec.taskId);
       if (!task || task.ownerActorId !== input.actorId) return { ok: false, reason: "unauthorized" };
       if (exec.status !== "unknown") return { ok: false, reason: "not_unknown" };

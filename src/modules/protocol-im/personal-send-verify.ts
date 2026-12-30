@@ -37,6 +37,7 @@ export interface PersonalReplyAnchor {
 export interface PersonalSendRequest {
   accountId: string;
   targetId: string;
+  openChatId?: string;
   targetLabel?: string;
   targetOrg?: string;
   targetKind?: "chat" | "dm";
@@ -292,6 +293,7 @@ export async function resolveAndVerifyPersonalRequest(
     request: {
       accountId: input.accountId,
       targetId: resolved.id,
+      openChatId: resolved.openChatId,
       targetLabel: resolved.label,
       targetOrg: resolved.organization,
       targetKind: resolved.kind,
