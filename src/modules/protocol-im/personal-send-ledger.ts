@@ -56,33 +56,47 @@ const BLOCKING_STATUSES = new Set<PersonalLedgerStatus>([
 export class PersonalSendLedger {
   private readonly entries = new Map<string, PersonalLedgerEntry>();
   private readonly echoIds = new Set<string>();
+  private corrupt = false;
 
   constructor(private readonly filePath?: string) {
     this.load();
   }
 
+  get isCorrupt(): boolean {
+    return this.corrupt;
+  }
+
   private load(): void {
     if (!this.filePath || !existsSync(this.filePath)) return;
     try {
-      const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as Partial<LedgerSnapshot>;
-      if (Array.isArray(parsed.entries)) {
-        for (const entry of parsed.entries.slice(-MAX_ENTRIES)) {
+      const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        this.corrupt = true;
+        return;
+      }
+      const snap = parsed as Partial<LedgerSnapshot>;
+      if (Array.isArray(snap.entries)) {
+        for (const entry of snap.entries.slice(-MAX_ENTRIES)) {
           if (entry && typeof entry.draftId === "string" && typeof entry.draftKey === "string") {
             this.entries.set(entry.draftId, entry);
           }
         }
       }
-      if (Array.isArray(parsed.echoIds)) {
-        for (const id of parsed.echoIds.slice(-MAX_ECHO_IDS)) {
+      if (Array.isArray(snap.echoIds)) {
+        for (const id of snap.echoIds.slice(-MAX_ECHO_IDS)) {
           if (typeof id === "string" && id) this.echoIds.add(id);
         }
       }
     } catch {
-      // Corrupt ledger fails safe without crashing startup.
+      // Preserve the corrupt file on disk and fail closed on any subsequent write.
+      this.corrupt = true;
     }
   }
 
   private persist(): void {
+    if (this.corrupt) {
+      throw new Error("Personal send ledger is corrupt; refusing to overwrite existing file");
+    }
     if (!this.filePath) return;
     mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
     const snapshot: LedgerSnapshot = {
@@ -109,6 +123,7 @@ export class PersonalSendLedger {
   }
 
   recoverOnStartup(nowMs = Date.now()): { unknown: number; expired: number } {
+    if (this.corrupt) return { unknown: 0, expired: 0 };
     let unknown = 0;
     let expired = 0;
     for (const entry of this.entries.values()) {
@@ -138,6 +153,7 @@ export class PersonalSendLedger {
     clientMessageKey: string;
     nowMs?: number;
   }): boolean {
+    if (this.corrupt) return false;
     const existing = this.findByKey(input.draftKey);
     if (existing && BLOCKING_STATUSES.has(existing.status)) return false;
     this.entries.set(input.draftId, {
@@ -156,6 +172,7 @@ export class PersonalSendLedger {
   }
 
   claimCommit(draftId: string, clientMessageKey: string, nowMs = Date.now()): boolean {
+    if (this.corrupt) return false;
     const entry = this.entries.get(draftId);
     if (!entry || entry.status !== "pending") return false;
     entry.status = "committing";
@@ -186,10 +203,10 @@ export class PersonalSendLedger {
     if (meta?.errorCode) entry.errorCode = meta.errorCode;
     entry.updatedAtMs = nowMs;
     if (status === "sent") {
-      this.addEcho(meta?.nativeMessageId);
-      this.addEcho(meta?.messageId);
+      if (meta?.nativeMessageId) addBounded(this.echoIds, meta.nativeMessageId, MAX_ECHO_IDS);
+      if (meta?.messageId) addBounded(this.echoIds, meta.messageId, MAX_ECHO_IDS);
     }
-    this.persist();
+    if (!this.corrupt) this.persist();
   }
 
   findByKey(draftKey: string): PersonalLedgerEntry | undefined {
@@ -205,9 +222,18 @@ export class PersonalSendLedger {
   }
 
   addEcho(id?: string): void {
-    if (!id) return;
-    addBounded(this.echoIds, id, MAX_ECHO_IDS);
-    this.persist();
+    this.addEchoes([id]);
+  }
+
+  addEchoes(ids: ReadonlyArray<string | undefined>): void {
+    if (this.corrupt) return;
+    let changed = false;
+    for (const id of ids) {
+      if (!id) continue;
+      addBounded(this.echoIds, id, MAX_ECHO_IDS);
+      changed = true;
+    }
+    if (changed) this.persist();
   }
 
   hasEcho(id?: string): boolean {

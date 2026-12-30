@@ -151,8 +151,7 @@ export class PersonalSendGate {
   recordSentEcho(receipt: { nativeMessageId?: string; messageId?: string }): void {
     if (receipt.nativeMessageId) addBounded(this.echoIds, receipt.nativeMessageId, MAX_ECHO_IDS);
     if (receipt.messageId) addBounded(this.echoIds, receipt.messageId, MAX_ECHO_IDS);
-    this.options.ledger?.addEcho(receipt.nativeMessageId);
-    this.options.ledger?.addEcho(receipt.messageId);
+    this.options.ledger?.addEchoes([receipt.nativeMessageId, receipt.messageId]);
   }
 
   stopAccepting(): void {
@@ -328,7 +327,8 @@ export class PersonalSendGate {
     }
 
     if (verified) {
-      this.recordSentEcho(verified);
+      if (verified.nativeMessageId) addBounded(this.echoIds, verified.nativeMessageId, MAX_ECHO_IDS);
+      if (verified.messageId) addBounded(this.echoIds, verified.messageId, MAX_ECHO_IDS);
       ledger?.finish(draftId, "sent", {
         nativeMessageId: verified.nativeMessageId,
         messageId: verified.messageId,

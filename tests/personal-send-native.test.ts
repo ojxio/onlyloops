@@ -497,6 +497,34 @@ describe("PR #48 refactor quality regressions", () => {
     expect(ledger.recordPending({ draftId: "d3", draftKey: "k1", accountId: "a", ownerActorId: "o", targetId: "t", clientMessageKey: "c3" })).toBe(true);
   });
 
+  it("refuses to overwrite a corrupt ledger file and coalesces finish() to one write", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ol-corrupt-ledger-"));
+    try {
+      const corruptFile = path.join(dir, "corrupt.json");
+      fs.writeFileSync(corruptFile, "{broken-json", "utf8");
+      const corrupt = new PersonalSendLedger(corruptFile);
+      expect(corrupt.isCorrupt).toBe(true);
+      expect(corrupt.recordPending({ draftId: "d1", draftKey: "k1", accountId: "a", ownerActorId: "o", targetId: "t", clientMessageKey: "c1" })).toBe(false);
+      expect(corrupt.claimCommit("d1", "c1")).toBe(false);
+      expect(fs.readFileSync(corruptFile, "utf8")).toBe("{broken-json");
+
+      const okFile = path.join(dir, "ok.json");
+      const okLedger = new PersonalSendLedger(okFile);
+      okLedger.recordPending({ draftId: "d1", draftKey: "k1", accountId: "a", ownerActorId: "o", targetId: "t", clientMessageKey: "c1" });
+      okLedger.claimCommit("d1", "c1");
+      const mtimeBefore = fs.statSync(okFile).ino;
+      okLedger.finish("d1", "sent", { nativeMessageId: "n1", messageId: "om_1" });
+      expect(okLedger.hasEcho("n1")).toBe(true);
+      expect(okLedger.hasEcho("om_1")).toBe(true);
+      expect(fs.statSync(okFile).ino).not.toBe(mtimeBefore);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("runs full bridge -> beforeBash -> ephemeral confirm click -> cmd=5/8 -> 0600 ledger -> recall (cmd=9) end to end", async () => {
     const fs = await import("node:fs");
     const os = await import("node:os");
