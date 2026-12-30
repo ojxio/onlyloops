@@ -420,7 +420,7 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
     if (!isNativeNumericId(trimmed)) {
       throw new PersonalSendDefiniteError("Native numeric message ID is required to recall", "message_id_invalid");
     }
-    await this.call(9, encodeDeleteMessageRequest(trimmed), "pre_send");
+    await this.call(9, encodeDeleteMessageRequest(trimmed), "send");
   }
 
   async verifyReceipt(query: { nativeMessageId?: string; targetId: string; accountId: string }): Promise<PersonalSendReceipt | null> {

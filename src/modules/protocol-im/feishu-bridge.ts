@@ -289,7 +289,7 @@ export class FeishuSessionBridge {
     const wiring = s.chatType === "p2p" ? undefined : this.options.wiring;
     if (!wiring) { if (value) disabled.delete(s.chatId); else disabled.add(s.chatId); return; }
     const binding = wiring.store.get(s.chatId); if (!binding?.wired) throw new Error("Chat is not wired");
-    wiring.onBindingChange?.(wiring.store.set({ ...binding, [key]: value, updatedAt: new Date().toISOString() }));
+    const saved = wiring.store.set({ ...binding, [key]: value, updatedAt: new Date().toISOString() }); wiring.onBindingChange?.(saved);
   }
   private cotEnabled(s: Conversation) { return this.supportsCot() && this.chatFlag(s, "nativeCot", this.cotDisabledChats); }
   private showModelEnabled(s: Conversation) { return this.options.showModel !== false && this.chatFlag(s, "showModel", this.modelDisplayDisabledChats); }

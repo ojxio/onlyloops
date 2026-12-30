@@ -157,6 +157,8 @@ Startup options for up, install and start
   --no-native-cot                   Disable native CoT messages in all chats without showing progress
   --no-model-display                Hide the model name in reply card footers in all chats
   --mentions-file <path>            Persist per-chat mention names and aliases (default in memory)
+  --personal-credentials <path>     Opt in to native personal sends (requires --owner <ou_...>)
+  --personal-chats-file <path>      Optional JSON map from oc_... chat IDs to native chat IDs
   --allow-chat <oc_...>             Repeatable. Alone, allows everyone in these chats
   --allow-user <ou_...>             Repeatable. Alone, allows these senders across chats
 Both filters must match when supplied together. Without filters, use wired chats or pair interactively if none exist.`,

@@ -359,6 +359,23 @@ describe("PR #48 CR regressions", () => {
     await expect(tRecall.recallMessage("om_invalid")).rejects.toMatchObject({ code: "message_id_invalid" });
     await tRecall.recallMessage("7725067415956065252");
     expect(seenRecall).toEqual([9]);
+
+    // Network failure on recallMessage (cmd=9) must be ambiguous (phase "send").
+    const tRecallErr = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      fetchImpl: vi.fn(async (url: string | URL | Request) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        throw new Error("recall timeout");
+      }) as unknown as typeof fetch,
+    });
+    await expect(tRecallErr.recallMessage("7725067415956065252")).rejects.toBeInstanceOf(PersonalSendAmbiguousError);
+
+    // PersonalSendGate with missing/empty ownerIds MUST fail closed.
+    const messenger = makeEphemeralMessenger();
+    const gateNoOwners = new PersonalSendGate({ messenger, personalTransport: tRecall, accountId: "7001001" });
+    expect(await gateNoOwners.draft({ sessionId: "s", ownerActorId: "anyone", chatId: "c", to: "9001", text: "hi" }))
+      .toMatchObject({ status: "failed", errorCode: "owner_unauthorized" });
+    expect(messenger.sendEphemeralCard).not.toHaveBeenCalled();
   });
 
   it("persists 0600 ledger across restart, converts committing to unknown, replays sent/unknown, and wires draftPersonalSend in bridge", async () => {

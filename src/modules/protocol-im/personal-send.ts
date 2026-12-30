@@ -287,7 +287,7 @@ export class PersonalSendGate {
     }
     const ownerActorId = input.ownerActorId?.trim();
     if (!ownerActorId) return { status: "failed", error: "Personal sends require a verified owner", errorCode: "owner_missing" };
-    if (this.ownerIds && !this.ownerIds.has(ownerActorId)) {
+    if (!this.ownerIds?.size || !this.ownerIds.has(ownerActorId)) {
       return { status: "failed", error: "Only the verified owner may send personal messages", errorCode: "owner_unauthorized" };
     }
     let resolvedAccount = (input.accountId ?? this.options.accountId ?? personalTransport.accountId ?? "").trim();

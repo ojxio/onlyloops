@@ -199,7 +199,7 @@ function runtimeArgs(opts: Options) {
 
 export function startArgs(opts: Options) {
   const args = runtimeArgs(opts);
-  for (const key of ["owner", "app-id", "bot-provider", "sessions-dir", "chats-file", "mentions-file", "allow-chat", "allow-user"] as const) {
+  for (const key of ["owner", "app-id", "bot-provider", "sessions-dir", "chats-file", "mentions-file", "personal-credentials", "personal-chats-file", "allow-chat", "allow-user"] as const) {
     for (const value of [opts[key]].flat()) if (value) args.push(`--${key}=${value}`);
   }
   return args;
@@ -461,9 +461,13 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   }
   const root = path.resolve(opts["sessions-dir"] ?? path.join(resolveOnlyloopsHome(), "sessions"));
   const gate = new ApprovalGate();
+  const personalOwnerIds = opts.owner ? [opts.owner] : wiring?.ownerIds.length ? wiring.ownerIds : undefined;
   let personalTransport: NativeFeishuPersonalTransport | undefined;
   let personalLedger: PersonalSendLedger | undefined;
   if (opts["personal-credentials"]) {
+    if (!personalOwnerIds?.length) {
+      throw new Error("--personal-credentials requires --owner <ou_...> so only the owner can authorize personal sends");
+    }
     const creds = loadPersonalCredentialsFile(path.resolve(opts["personal-credentials"]));
     let chatMap: Record<string, string> | undefined;
     if (opts["personal-chats-file"]) {
@@ -471,10 +475,9 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       if (!parsedMap || typeof parsedMap !== "object" || Array.isArray(parsedMap)) throw new Error("Invalid --personal-chats-file JSON object");
       chatMap = parsedMap as Record<string, string>;
     }
-    personalLedger = new PersonalSendLedger(path.join(resolveOnlyloopsHome(), "personal-send-ledger.json"));
+    personalLedger = new PersonalSendLedger(path.join(resolveOnlyloopsHome(), "personal-send", `${encodeURIComponent(profile)}.json`));
     personalTransport = new NativeFeishuPersonalTransport({ credentials: creds, chatMap });
   }
-  const personalOwnerIds = opts.owner ? [opts.owner] : undefined;
   const bridge = new FeishuSessionBridge({ profile, gate, wiring, historyMode: "on-demand", defaultModel: model,
     personalTransport, personalLedger, personalOwnerIds, personalBotIds: details.botIds,
     messenger: bot && new LarkCliMessenger({ appId: bot.appId, runner: bot.runner }),

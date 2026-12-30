@@ -13,7 +13,7 @@ afterEach(() => { vi.useRealTimers(); rmSync(home, { recursive: true, force: tru
 
 it("round trips startup options and pins a profile independently of argv order", () => {
   const opts = parseFeishuArgs(["--profile", "team", "up", "--allow-user=a", "--allow-user", "b", "--allow-chat=c",
-    "-m", "provider/model", "--cwd", "a b", "--no-net", "--no-native-cot", "--no-model-display", "-s", "read-only", "--sessions-dir=s", "--chats-file=f", "--mentions-file=people.json"]);
+    "-m", "provider/model", "--cwd", "a b", "--no-net", "--no-native-cot", "--no-model-display", "-s", "read-only", "--sessions-dir=s", "--chats-file=f", "--mentions-file=people.json", "--personal-credentials=creds.json", "--personal-chats-file=chats-map.json"]);
   const args = startArgs(opts);
   expect(parseFeishuArgs(["start", "--profile=team", ...args])).toEqual({ ...opts, command: "start" });
   expect(renderService(servicePaths("team", "linux", home), args)).toContain('"feishu" "start" "--profile=team"');
