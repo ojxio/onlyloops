@@ -125,7 +125,7 @@ export function assembleKernel(params: AssembleKernelParams): AssembledKernel {
   const skillsMod = createSkillsModule({
     includeDefaults: false,
     includeBuiltins: true,
-    includeCatalogInPrompt: params.builtinSkills ?? loadOnlyloopsSettings({ cwd: params.cwd, onlyloopsHome: params.onlyloopsHome }).settings.builtinSkills ?? false,
+    includeCatalogInPrompt: params.builtinSkills ?? loadOnlyloopsSettings({ cwd: params.loadProjectInstructions === false ? undefined : params.cwd, onlyloopsHome: params.onlyloopsHome }).settings.builtinSkills ?? false,
     catalogFormat: "compact",
   });
   const userInstructionsMod = createUserInstructionsModule({
