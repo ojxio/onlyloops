@@ -391,8 +391,37 @@ export class NativeFeishuPersonalTransport implements PersonalTransport {
       return null;
     }
     const groups = await this.searchGroups(trimmed);
-    if (!groups.length) return null;
-    return groups.map((g) => ({ id: g.id, label: g.title || g.id, kind: "chat" as const, ownershipVerified: true }));
+    if (groups.length) {
+      const verified: PersonalResolvedTarget[] = [];
+      for (const g of groups.slice(0, 10)) {
+        const checked = await this.verifyChatOwnership(g.id);
+        if (checked) {
+          verified.push({ ...checked, label: checked.label || g.title || g.id });
+        }
+      }
+      return verified.length ? verified : null;
+    }
+    const people = await this.searchPeople(trimmed);
+    if (!people.length) return null;
+    if (people.length > 1) {
+      return people.slice(0, 10).map((p) => ({
+        id: p.id,
+        label: p.title || p.id,
+        kind: "dm" as const,
+        ownershipVerified: false,
+      }));
+    }
+    const person = people[0]!;
+    if (!isNativeNumericId(person.id)) return null;
+    const dmPayload = await this.call(13, encodePutChatRequest(person.id), "pre_send");
+    const dmChatId = decodePutChatResponse(dmPayload);
+    if (!dmChatId || !isNativeNumericId(dmChatId)) return null;
+    return {
+      id: dmChatId,
+      label: person.title || `DM (${person.id})`,
+      kind: "dm",
+      ownershipVerified: true,
+    };
   }
 
   async resolveReply(replyTo: string, target: PersonalResolvedTarget): Promise<PersonalReplyAnchor | null> {

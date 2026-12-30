@@ -465,7 +465,6 @@ it.each(["once", "cancel"])("round-trips the %s decision through an owner-only e
   expect(buttons(statusCard)).toEqual([]);
   if (choice === "cancel") expect(personalTransport.sendAsMe).not.toHaveBeenCalled();
   else expect(personalTransport.sendAsMe).toHaveBeenCalledWith(expect.objectContaining({ targetId: "target", targetLabel: "Friend", text: draft.text, replyTo: "original", replyInThread: true, accountId: "acct-1" }));
-  expect(bridge.listPersonalTargetAllowlist()).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
 });
 

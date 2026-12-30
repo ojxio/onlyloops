@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 import { printSubcommandHelp } from "./cli-help.js";
 import {
   ApprovalGate, assembleKernel, ChatBindingStore, createFeishuHistoryModule, createIMApprovalGuardian,
-  createPersonalSendModule, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PERSONAL_SEND_DRAFT_COMMAND, PersonalSendLedger,
+  createPersonalSendModule, FEISHU_SEND_HELP, loadPersonalCredentialsFile, NativeFeishuPersonalTransport, PERSONAL_SEND_COMMAND, PersonalSendLedger,
   FEISHU_HISTORY_COMMAND, FeishuHistoryPermissionError,
   formatFeishuSearchScopeKey, resolveFeishuMemorySearchParams,
   discoverLocalProviders, FeishuSessionBridge, LarkCliEventSource, LarkCliMessenger,
@@ -47,13 +47,16 @@ export function parseFeishuArgs(args: string[]) {
     "app-id": { type: "string" }, "bot-provider": { type: "string" },
     "sessions-dir": { type: "string" }, "chats-file": { type: "string" }, "mentions-file": { type: "string" },
     "personal-credentials": { type: "string" }, "personal-chats-file": { type: "string" },
+    as: { type: "string" }, to: { type: "string" }, text: { type: "string" },
+    "reply-to": { type: "string" }, "in-thread": { type: "boolean" },
+    mention: { type: "string", multiple: true }, "message-id": { type: "string" },
     "allow-chat": { type: "string", multiple: true }, "allow-user": { type: "string", multiple: true },
   } });
   for (const [key, value] of Object.entries(values)) {
     if ([value].flat().some(v => typeof v === "string" && !v.trim())) throw new Error(`Empty --${key}`);
   }
   const [command = "", action, target] = positionals;
-  const commands = ["groups", "setup-card", "profile", "auth", "ids", "start", "doctor", "up", "install", "status", "reload", "logs", "restart", "stop", "uninstall"];
+  const commands = ["groups", "setup-card", "profile", "auth", "ids", "send", "recall", "start", "doctor", "up", "install", "status", "reload", "logs", "restart", "stop", "uninstall"];
   if (command === "profile" && !values.help) {
     const valid = positionals.length === 1 || (action === "list" && positionals.length === 2) ||
       (action === "use" && positionals.length === 3 && target?.trim());
@@ -348,6 +351,37 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
   const identity = selector + (opts["bot-provider"] ? ` --bot-provider ${shellArg(opts["bot-provider"])}` : "");
   const messenger = new LarkCliMessenger(bot ? { appId: bot.appId, runner: bot.runner } : { profile });
   const search = `onlyloops feishu groups ${identity} --json`;
+  if (command === "send" || command === "recall") {
+    const identity = opts.as ?? "bot";
+    if (identity !== "bot" && identity !== "me") {
+      throw new Error('Expected --as bot or --as me. Run `onlyloops feishu send --help`.');
+    }
+    if (identity === "me") {
+      throw new Error("Personal actions (--as me) must run inside an active owner Feishu session for ephemeral card confirmation.");
+    }
+    if (command === "recall") {
+      if (!opts["message-id"]) throw new Error("Missing --message-id <om_...>.");
+      if (!messenger.deleteMessage) throw new Error("Bot recall is unavailable for this messenger.");
+      await messenger.deleteMessage(opts["message-id"]);
+      if (json) emitResult("onlyloops feishu recall", { code: "recalled", data: { message_id: opts["message-id"], as: "bot" } });
+      else console.log(`Recalled ${opts["message-id"]} as bot.`);
+      return;
+    }
+    if (!opts.to || !opts.text?.trim()) {
+      throw new Error(FEISHU_SEND_HELP);
+    }
+    const mentions = (opts.mention ?? []).map(raw => {
+      const sep = raw.indexOf(":");
+      return sep > 0 ? { id: raw.slice(0, sep), name: raw.slice(sep + 1) } : { id: raw };
+    });
+    const receipt = opts["reply-to"]
+      ? await messenger.replyText?.(opts["reply-to"], opts.text, { replyInThread: opts["in-thread"], mentions })
+      : await messenger.sendText?.(opts.to, opts.text, { mentions });
+    if (!receipt?.messageId) throw new Error("Bot send returned no messageId.");
+    if (json) emitResult("onlyloops feishu send", { code: "sent", data: { message_id: receipt.messageId, as: "bot" } });
+    else console.log(`Sent ${receipt.messageId} as bot.`);
+    return;
+  }
   if (command === "groups") {
     const limit = Number(opts.limit ?? 10);
     const page = await groupPage(messenger, opts.query, limit, opts.cursor);
@@ -497,14 +531,14 @@ async function runFeishu(options: Options, profile: string, interactive: boolean
       const memorySearchConfigured = context?.chatId ? loadOnlyloopsSettings({ cwd }).settings.memorySearch : false;
       const extraModules = [
         ...(context?.readUnseenScopeMessages ? [createFeishuHistoryModule(context.readUnseenScopeMessages, { chatId: context.chatId })] : []),
-        ...(context?.draftPersonalSend ? [createPersonalSendModule(context.draftPersonalSend)] : []),
+        ...(context?.draftPersonalSend ? [createPersonalSendModule(context.draftPersonalSend, context.recallPersonalSend)] : []),
       ];
       return assembleKernel({ ...resolveSessionDir(root, id), providers,
         ...(extraModules.length ? { extraModules } : {}),
         ...(context?.readUnseenScopeMessages || context?.draftPersonalSend ? {
           runtimeState: {
             ...(context?.readUnseenScopeMessages ? { feishuHistoryCommand: FEISHU_HISTORY_COMMAND } : {}),
-            ...(context?.draftPersonalSend ? { personalSendCommand: PERSONAL_SEND_DRAFT_COMMAND } : {}),
+            ...(context?.draftPersonalSend ? { personalSendCommand: PERSONAL_SEND_COMMAND } : {}),
           },
         } : {}),
         cwd, model: binding?.model ?? model,

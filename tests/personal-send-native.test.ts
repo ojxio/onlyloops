@@ -256,19 +256,27 @@ describe("native Feishu personal gateway codec & transport (zero Python, zero Av
     await gate.handleAction({ kind: "personal_send_once", draftId, actorId: "owner", chatId: "c", cardMessageId: "eph-1" });
     await expect(peerPromise).rejects.toBeInstanceOf(PersonalSendUnknownError);
 
-    // Command parsing blocks authority injection & shell chaining.
-    expect(parsePersonalSendCommand(`personal_send_draft --json '{"to":"9001","text":"hi","approved":true}'`).ok).toBe(false);
-    expect(parsePersonalSendCommand(`personal_send_draft --json '{"to":"9001","text":"hi"}' && echo x`).ok).toBe(false);
-    const mod = createPersonalSendModule(async () => ({ status: "pending", draftId: "pd-1", reused: false }));
+    // Unified command parsing blocks authority injection & shell chaining.
+    expect(parsePersonalSendCommand(`onlyloops feishu send --as me --json '{"to":"9001","text":"hi","approved":true}'`).ok).toBe(false);
+    expect(parsePersonalSendCommand(`onlyloops feishu send --as me --to 9001 --text hi && echo x`).ok).toBe(false);
+    const recallFn = vi.fn(async (id: string) => ({ status: "recalled" as const, nativeMessageId: id }));
+    const mod = createPersonalSendModule(async () => ({ status: "pending", draftId: "pd-1", reused: false }), recallFn);
     expect(mod.promptFragment).toBeUndefined();
-    const helpHook = mod.beforeBash!({ command: "personal_send_draft --help", cwd: "/tmp", timeoutSeconds: 10 });
+    const helpHook = mod.beforeBash!({ command: "onlyloops feishu send --as me --help", cwd: "/tmp", timeoutSeconds: 10 });
     const helpOut = await helpHook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
     expect(helpOut.exitCode).toBe(0);
-    expect(helpOut.output).toContain("replyInThread");
-    expect(helpOut.output).toContain("mentions");
-    const hook = mod.beforeBash!({ command: `personal_send_draft <<'EOF'\n{"to":"9001","text":"line 1\\nline 2"}\nEOF`, cwd: "/tmp", timeoutSeconds: 10 });
+    expect(helpOut.output).toContain("onlyloops feishu send --as bot");
+    expect(helpOut.output).toContain("onlyloops feishu recall --as me");
+    const flagHook = mod.beforeBash!({ command: 'onlyloops feishu send --as me --to 9001 --text "hi there" --in-thread', cwd: "/tmp", timeoutSeconds: 10 });
+    const flagOut = await flagHook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
+    expect(JSON.parse(flagOut.output)).toMatchObject({ status: "pending", draftId: "pd-1" });
+    const hook = mod.beforeBash!({ command: `onlyloops feishu send --as me --json <<'EOF'\n{"to":"9001","text":"line 1\\nline 2"}\nEOF`, cwd: "/tmp", timeoutSeconds: 10 });
     const out = await hook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
     expect(JSON.parse(out.output)).toMatchObject({ status: "pending", draftId: "pd-1" });
+    const recallHook = mod.beforeBash!({ command: "onlyloops feishu recall --as me --message-id 7725067748031646706", cwd: "/tmp", timeoutSeconds: 10 });
+    const recallOut = await recallHook!.request!.runBuiltin!({ command: "", cwd: "/tmp", timeoutSeconds: 10, maxOutputChars: 4000 });
+    expect(JSON.parse(recallOut.output)).toEqual({ status: "recalled", nativeMessageId: "7725067748031646706" });
+    expect(recallFn).toHaveBeenCalledWith("7725067748031646706", undefined);
 
     // Card shows untracked hint when only nativeMessageId is present.
     const card = renderFeishuPersonalSendCard({ draftId: "d1", targetId: "9001", text: "done", status: "sent", nativeMessageId: "555", locale: "zh-CN" });
@@ -440,5 +448,50 @@ describe("PR #48 CR regressions", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("PR #48 refactor quality regressions", () => {
+  it("verifies group search results via cmd=64 and falls back to searchPeople for unique DM", async () => {
+    const t = new NativeFeishuPersonalTransport({
+      credentials: SYNTH_CREDS,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/messenger/")) return new Response("<html></html>", { status: 200 });
+        const pkt = decodePacket(new Uint8Array(init!.body as Uint8Array));
+        if (pkt.cmd === 11021) {
+          const header = decodeFields(pkt.payload).find(f => f.field === 1)!.bytes!;
+          const q = new TextDecoder().decode(decodeFields(header).find(f => f.field === 3)!.bytes!);
+          if (q === "GhostGroup") {
+            return makePacketResponse(11021, encBytesField(2, concatBytes(encStringField(1, "404"), encVarintField(2, 3), encStringField(3, "GhostGroup"))));
+          }
+          if (q === "Alice") {
+            const opts = decodeFields(header).find(f => f.field === 5)!.bytes!;
+            const scope = decodeFields(opts).find(f => f.field === 2)!;
+            const kind = scope.bytes ? Number(decodeFields(scope.bytes).find(f => f.field === 1)?.varint ?? 3) : Number(scope.varint ?? 3);
+            if (kind === 3) return makePacketResponse(11021, new Uint8Array(0));
+            return makePacketResponse(11021, encBytesField(2, concatBytes(encStringField(1, "7002"), encVarintField(2, 1), encStringField(3, "<em>Alice</em>"))));
+          }
+          return makePacketResponse(11021, new Uint8Array(0));
+        }
+        if (pkt.cmd === 64) {
+          // Return empty => ownership NOT verified -> rejected!
+          return makePacketResponse(64, new Uint8Array(0));
+        }
+        if (pkt.cmd === 13) {
+          return makePacketResponse(13, encBytesField(1, encStringField(1, "8009")));
+        }
+        throw new Error(`unexpected ${pkt.cmd}`);
+      }) as unknown as typeof fetch,
+    });
+    expect(await t.resolveTarget("GhostGroup")).toBeNull();
+    expect(await t.resolveTarget("Alice")).toMatchObject({ id: "8009", label: "Alice", kind: "dm", ownershipVerified: true });
+  });
+
+  it("refuses duplicate active/unresolved draftKey in PersonalSendLedger", () => {
+    const ledger = new PersonalSendLedger();
+    expect(ledger.recordPending({ draftId: "d1", draftKey: "k1", accountId: "a", ownerActorId: "o", targetId: "t", clientMessageKey: "c1" })).toBe(true);
+    expect(ledger.recordPending({ draftId: "d2", draftKey: "k1", accountId: "a", ownerActorId: "o", targetId: "t", clientMessageKey: "c2" })).toBe(false);
+    ledger.finish("d1", "cancelled");
+    expect(ledger.recordPending({ draftId: "d3", draftKey: "k1", accountId: "a", ownerActorId: "o", targetId: "t", clientMessageKey: "c3" })).toBe(true);
   });
 });

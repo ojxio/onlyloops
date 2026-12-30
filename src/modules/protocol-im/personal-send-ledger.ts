@@ -1,4 +1,11 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 export type PersonalLedgerStatus =
@@ -34,6 +41,12 @@ interface LedgerSnapshot {
 
 const MAX_ENTRIES = 512;
 const MAX_ECHO_IDS = 1024;
+const BLOCKING_STATUSES = new Set<PersonalLedgerStatus>([
+  "pending",
+  "committing",
+  "sent",
+  "unknown",
+]);
 
 /**
  * Minimal durable 0600 JSON ledger for immediate personal sends.
@@ -52,9 +65,9 @@ export class PersonalSendLedger {
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as Partial<LedgerSnapshot>;
       if (Array.isArray(parsed.entries)) {
-        for (const e of parsed.entries.slice(-MAX_ENTRIES)) {
-          if (e && typeof e.draftId === "string" && typeof e.draftKey === "string") {
-            this.entries.set(e.draftId, e);
+        for (const entry of parsed.entries.slice(-MAX_ENTRIES)) {
+          if (entry && typeof entry.draftId === "string" && typeof entry.draftKey === "string") {
+            this.entries.set(entry.draftId, entry);
           }
         }
       }
@@ -64,23 +77,26 @@ export class PersonalSendLedger {
         }
       }
     } catch {
-      // Corrupt ledger fails safe: do not silently drop path or crash host startup.
+      // Corrupt ledger fails safe without crashing startup.
     }
   }
 
   private persist(): void {
     if (!this.filePath) return;
-    const dir = path.dirname(this.filePath);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
     const snapshot: LedgerSnapshot = {
       version: 1,
       entries: [...this.entries.values()].slice(-MAX_ENTRIES),
       echoIds: [...this.echoIds.values()].slice(-MAX_ECHO_IDS),
     };
-    const tmp = `${this.filePath}.tmp`;
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(snapshot), { encoding: "utf8", mode: 0o600 });
     renameSync(tmp, this.filePath);
-    try { chmodSync(this.filePath, 0o600); } catch { /* ignore unsupported fs */ }
+    try {
+      chmodSync(this.filePath, 0o600);
+    } catch {
+      // Ignore unsupported filesystems.
+    }
   }
 
   private trimEntries(): void {
@@ -91,7 +107,6 @@ export class PersonalSendLedger {
     }
   }
 
-  /** On startup, convert in-flight `committing` entries to `unknown` and expire `pending` drafts. */
   recoverOnStartup(nowMs = Date.now()): { unknown: number; expired: number } {
     let unknown = 0;
     let expired = 0;
@@ -112,6 +127,7 @@ export class PersonalSendLedger {
     return { unknown, expired };
   }
 
+  /** Returns false if an active or unresolved record already exists for `draftKey`. */
   recordPending(input: {
     draftId: string;
     draftKey: string;
@@ -120,7 +136,9 @@ export class PersonalSendLedger {
     targetId: string;
     clientMessageKey: string;
     nowMs?: number;
-  }): void {
+  }): boolean {
+    const existing = this.findByKey(input.draftKey);
+    if (existing && BLOCKING_STATUSES.has(existing.status)) return false;
     this.entries.set(input.draftId, {
       draftId: input.draftId,
       draftKey: input.draftKey,
@@ -133,9 +151,9 @@ export class PersonalSendLedger {
     });
     this.trimEntries();
     this.persist();
+    return true;
   }
 
-  /** Atomically transition pending -> committing before outbound send. */
   claimCommit(draftId: string, clientMessageKey: string, nowMs = Date.now()): boolean {
     const entry = this.entries.get(draftId);
     if (!entry || entry.status !== "pending") return false;
@@ -149,7 +167,12 @@ export class PersonalSendLedger {
   finish(
     draftId: string,
     status: Exclude<PersonalLedgerStatus, "pending" | "committing">,
-    meta?: { nativeMessageId?: string; messageId?: string; clientMessageKey?: string; errorCode?: string },
+    meta?: {
+      nativeMessageId?: string;
+      messageId?: string;
+      clientMessageKey?: string;
+      errorCode?: string;
+    },
     nowMs = Date.now(),
   ): void {
     const entry = this.entries.get(draftId);
@@ -182,8 +205,9 @@ export class PersonalSendLedger {
 
   addEcho(id?: string): void {
     if (!id) return;
-    if (this.echoIds.has(id)) this.echoIds.delete(id);
-    else if (this.echoIds.size >= MAX_ECHO_IDS) {
+    if (this.echoIds.has(id)) {
+      this.echoIds.delete(id);
+    } else if (this.echoIds.size >= MAX_ECHO_IDS) {
       const oldest = this.echoIds.values().next().value;
       if (oldest !== undefined) this.echoIds.delete(oldest);
     }

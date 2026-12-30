@@ -36,6 +36,8 @@ export interface Conversation {
   queue: (TurnMessage & { resolve(): void; reject(error: unknown): void })[];
   busy: boolean;
   active?: {
+    turnId: string;
+    anchor?: string;
     threadId?: string;
     senderId?: string;
     stop: boolean;
